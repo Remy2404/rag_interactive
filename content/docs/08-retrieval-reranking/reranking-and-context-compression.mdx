@@ -1,0 +1,357 @@
+---
+title: 8.4 Reranking & Context Compression
+description: ការរៀបចំ Context សម្រាប់ LLM តាម Cross-Encoder Thresholding, Sentence-Window Extractive Compression, LongContextReorder (Lost-in-the-Middle) និង Token Budgeting។
+---
+
+<LessonProgress
+  lessonId="08-retrieval-reranking/reranking-and-context-compression"
+  lessonTitle="Module 08 · Lesson 4: Reranking & Context Compression"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- កាត់បន្ថយ Context Noise និងថ្លៃដើម Token ៤០%–៦០% ដោយប្រើ **Sentence-Window Extractive Compression** (ដោយមិនផ្លាស់ប្តូរពាក្យដើមក្នុងឯកសារច្បាប់/API)។
+- ដោះស្រាយបញ្ហា **Lost-in-the-Middle** (Liu et al., 2023) ដោយប្រើ **LongContextReorder**។
+- អនុវត្ត **Token-Budgeted Context Packer** ដែលរៀបំ chunks និង Citation IDs ចូលក្នុង Prompt ដោយមិនឱ្យលើស Token limit។
+- សរសេរ Pytest ផ្ទៀងផ្ទាត់ថា Exception sentences (`"Exceptions apply..."`) មិនត្រូវបានកាត់ចោលពេល Compress។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ក្រោយ Reranking បាន Top-6 chunks (សរុប ~4,500 tokens), បញ្ហាពីរកើតឡើងក្នុង Production៖
+1. Chunk មួយអាចមានតែ ២ ប្រយោគពាក់ព័ន្ធ ប៉ុន្តែមាន ១០ ប្រយោគរំខាន (Noise) ធ្វើឱ្យ OpenRouter/LLM token cost ឡើងខ្ពស់ និង Latency យឺត។
+2. ពេលដាក់ Context ទាំង ៦ ចូល Prompt តាមលំដាប់ Rank 1→6, LLM តែងភ្លេចព័ត៌មាននៅ Rank #3 និង #4 (**Lost-in-the-Middle** U-shaped attention curve) ទោះជាចម្លើយពិតនៅទីនោះក៏ដោយ។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m08-post-retrieval-opt"
+  title="Post-Retrieval Optimization: Rerank -> Extract -> Reorder -> Pack"
+  objective="បង្វែរ Top-40 Stage-1 Candidates ទៅជា Prompt Context ស្អាត និងសន្សំ Token មុនបញ្ជូនទៅ LLM។"
+  origin="POST-RETRIEVAL"
+  nodes={[
+    { id: "s1", label: "Top-40 Pool", sublabel: "Hybrid RRF Pool", x: 48, y: 48, width: 160, treatment: "input", tag: "POOL" },
+    { id: "ce", label: "Cross-Encoder Gate", sublabel: "Filter score >= tau", x: 312, y: 48, width: 168, treatment: "focal", tag: "RERANK" },
+    { id: "comp", label: "Sentence-Window", sublabel: "Keep +/- 1 neighbor", x: 584, y: 48, width: 168, treatment: "backend", tag: "EXTRACT" },
+    { id: "reorder", label: "LongContextReorder", sublabel: "Best at Start & End", x: 584, y: 184, width: 168, treatment: "backend", tag: "REORDER" },
+    { id: "pack", label: "Token-Budget Pack", sublabel: "Inject [doc#chunk]", x: 856, y: 184, width: 160, treatment: "security", tag: "PACK" }
+  ]}
+  edges={[
+    { id: "e1", from: "s1", to: "ce", label: "BATCH SCORE", kind: "primary" },
+    { id: "e2", from: "ce", to: "comp", label: "TOP 6-8" },
+    { id: "e3", from: "comp", to: "reorder", label: "-45% TOKENS", kind: "primary" },
+    { id: "e4", from: "reorder", to: "pack", label: "BUDGET GUARD" }
+  ]}
+  steps={[
+    {
+      title: "១. Cross-Encoder Scoring & Threshold Cutoff",
+      description: "កុំបង្ខំបញ្ជូន Chunks លេខ 5–6 បើពិន្ទុ Rerank ធ្លាក់ទាប។ កាត់ចោលបើ score < threshold ដើម្បីទប់ស្កាត់ Noise។",
+      activeNodes: ["s1", "ce"],
+      activeEdges: ["e1"],
+      badge: "Step 1 · Precision Gate"
+    },
+    {
+      title: "២. Extractive Sentence-Window Compression (window = 1)",
+      description: "រក្សាប្រយោគពាក់ព័ន្ធ + ប្រយោគមុន/ក្រោយ ១ ប្រយោគ (ការពារកុំឱ្យបាត់លក្ខខណ្ឌលើកលែងដូច 'លើកលែងតែ...') ដោយមិនប្រើ LLM Rewrite។",
+      activeNodes: ["ce", "comp"],
+      activeEdges: ["e2"],
+      badge: "Step 2 · Safe Compression"
+    },
+    {
+      title: "៣. LongContextReorder ដាក់លំដាប់ល្អបំផុតនៅគែម",
+      description: "បំលែង [1, 2, 3, 4, 5, 6] ទៅជា [1, 3, 5, 6, 4, 2] ដើម្បីឱ្យ Chunk #1 និង #2 ស្ថិតនៅដើម និងចុង Context។",
+      activeNodes: ["comp", "reorder"],
+      activeEdges: ["e3"],
+      badge: "Step 3 · Attention Alignment"
+    },
+    {
+      title: "៤. Token-Budget Packing ជាមួយ Citations",
+      description: "រៀបចំ Prompt context មិនឱ្យលើស max_context_tokens ហើយភ្ជាប់ [source_id] ច្បាស់លាស់។",
+      activeNodes: ["reorder", "pack"],
+      activeEdges: ["e4"],
+      badge: "Step 4 · Prompt Ready"
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+### ១. Extractive Compression vs LLM Summarization Compression
+- **LLM Summarization Compression**: សុំ LLM តូចឱ្យសង្ខេប Chunk មុន — **គ្រោះថ្នាក់** សម្រាប់ឯកសារច្បាប់/គោលការណ៍/API ព្រោះ LLM អាចកែពាក្យ `"must not"` ទៅជា `"should avoid"` ឬខូចលេខកូដ!
+- **Extractive Sentence-Window Compression**: រក្សាអក្សរដើម **១០០%**។ រកប្រយោគដែលត្រូវនឹង Query terms/embeddings រួចរក្សាជួរ `[i - window, ..., i + window]` (`window=1`) ដើម្បីការពារការដាច់លក្ខខណ្ឌលើកលែង (Negation / Exception clauses)។
+
+### ២. LongContextReorder Algorithm
+បើ Chunks តម្រៀបតាមពិន្ទុ Rerank ខ្ពស់ទៅទាបគឺ $[c_0, c_1, c_2, c_3, c_4, c_5]$៖
+- Indices គូ (`0, 2, 4`) ដាក់នៅខាងឆ្វេង: `[c_0, c_2, c_4]`
+- Indices សេស (`1, 3, 5`) ត្រឡប់បញ្ច្រាសដាក់ខាងស្តាំ: `[c_5, c_3, c_1]`
+- លទ្ធផលចុងក្រោយ៖ `[c_0, c_2, c_4, c_5, c_3, c_1]` (ល្អបំផុត ២ គឺ $c_0$ និង $c_1$ ស្ថិតនៅដើម និងចុងបំផុត)។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **LangChain Community Document Transformers**: `LongContextReorder`, `ContextualCompressionRetriever`។
+- **Custom Extractive Compressor**: Zero extra LLM call, deterministic, `< 2 ms`, រក្សា Citation verbatim។
+
+---
+
+## 6. ការដំឡើង និងបរិស្ថានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+uv init context-pack-lab --python 3.12
+cd context-pack-lab
+uv add pydantic pytest
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+from __future__ import annotations
+
+import re
+from typing import Sequence
+from pydantic import BaseModel, Field
+
+
+class RankedDocument(BaseModel):
+    chunk_id: str
+    doc_id: str
+    score: float
+    text: str
+
+
+def split_sentences_bilingual(text: str) -> list[str]:
+    """Split English (.) and Khmer (។) sentences cleanly without dropping delimiters."""
+    parts = re.split(r"(?<=[.!?។])\s+", text.strip())
+    return [p.strip() for p in parts if p.strip()]
+
+
+def extractive_compress(
+    query: str,
+    text: str,
+    window: int = 1,
+    min_overlap: int = 1,
+) -> str:
+    """Keep matching sentences plus +/- window neighbors to preserve exception clauses."""
+    sentences = split_sentences_bilingual(text)
+    if len(sentences) <= 2:
+        return text
+
+    q_tokens = set(re.findall(r"[a-z0-9]+|[\u1780-\u17FF]{2,}", query.lower()))
+    keep_indices: set[int] = set()
+
+    for idx, sent in enumerate(sentences):
+        s_tokens = set(re.findall(r"[a-z0-9]+|[\u1780-\u17FF]{2,}", sent.lower()))
+        if len(q_tokens & s_tokens) >= min_overlap:
+            for j in range(max(0, idx - window), min(len(sentences), idx + window + 1)):
+                keep_indices.add(j)
+
+    # Fallback: keep lead sentence if lexical overlap was purely semantic
+    if not keep_indices:
+        return sentences[0]
+    return " ".join(sentences[i] for i in sorted(keep_indices))
+
+
+def long_context_reorder(docs: Sequence[RankedDocument]) -> list[RankedDocument]:
+    """Mitigate Lost-in-the-Middle by placing top-ranked docs at start and end."""
+    left = [docs[i] for i in range(0, len(docs), 2)]
+    right = [docs[i] for i in range(1, len(docs), 2)]
+    right.reverse()
+    return [*left, *right]
+
+
+def pack_context_within_budget(
+    query: str,
+    ranked_docs: Sequence[RankedDocument],
+    min_score: float = 0.25,
+    max_words: int = 400,
+    window: int = 1,
+) -> str:
+    """Filter low scores, apply extractive compression, reorder, and enforce budget."""
+    filtered = [d for d in ranked_docs if d.score >= min_score]
+    reordered = long_context_reorder(filtered)
+
+    blocks: list[str] = []
+    used_words = 0
+    for doc in reordered:
+        compressed = extractive_compress(query, doc.text, window=window)
+        block = f"[{doc.doc_id}#{doc.chunk_id}] {compressed}"
+        words = len(block.split())
+        if used_words + words > max_words and blocks:
+            break
+        blocks.append(block)
+        used_words += words
+
+    return "\n\n".join(blocks)
+
+
+if __name__ == "__main__":
+    sample_docs = [
+        RankedDocument(
+            chunk_id="c1",
+            doc_id="billing-policy",
+            score=0.92,
+            text=(
+                "Enterprise API customers may request a prorated refund within 14 days. "
+                "Exceptions apply if usage exceeded 1M tokens. "
+                "Unrelated office address: Building B, Phnom Penh."
+            ),
+        ),
+        RankedDocument(chunk_id="c2", doc_id="sla", score=0.81, text="Enterprise uptime SLA is 99.9% monthly."),
+        RankedDocument(chunk_id="c3", doc_id="noise", score=0.12, text="Cafeteria lunch menu for Friday."),
+    ]
+    print(pack_context_within_budget("enterprise api refund", sample_docs, min_score=0.25, max_words=120))
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run python context_packer.py
+```
+
+*Illustrative Output:*
+
+```text
+[billing-policy#c1] Enterprise API customers may request a prorated refund within 14 days. Exceptions apply if usage exceeded 1M tokens.
+
+[sla#c2] Enterprise uptime SLA is 99.9% monthly.
+```
+
+សង្កេតមើល៖
+- `"Cafeteria lunch menu..."` (`score=0.12`) ត្រូវបានកាត់ចោលដោយ `min_score`។
+- `"Unrelated office address..."` ត្រូវបានកាត់ចោលដោយ Extractive Compression។
+- `"Exceptions apply if usage exceeded 1M tokens."` ត្រូវបានរក្សាទុកដោយ `window=1`!
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+# test_context_packer.py
+from context_packer import RankedDocument, extractive_compress, long_context_reorder, pack_context_within_budget
+
+
+def test_sentence_window_preserves_exception_clause() -> None:
+    text = (
+        "Enterprise API customers may request a refund within 14 days. "
+        "Exceptions apply if usage exceeded 1M tokens. "
+        "Support hours are 9am to 5pm."
+    )
+    with_window = extractive_compress("enterprise api refund", text, window=1)
+    without_window = extractive_compress("enterprise api refund", text, window=0)
+    assert "Exceptions apply" in with_window
+    assert "Exceptions apply" not in without_window
+
+
+def test_long_context_reorder_places_top_two_at_edges() -> None:
+    docs = [RankedDocument(chunk_id=x, doc_id="d", score=1.0, text=x) for x in ["A", "B", "C", "D", "E", "F"]]
+    reordered = [d.chunk_id for d in long_context_reorder(docs)]
+    assert reordered == ["A", "C", "E", "F", "D", "B"]
+
+
+def test_packer_drops_below_threshold() -> None:
+    docs = [RankedDocument(chunk_id="low", doc_id="d", score=0.10, text="Noise")]
+    assert pack_context_within_budget("query", docs, min_score=0.25) == ""
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **`window = 0` កាត់ផ្តាច់លក្ខខណ្ឌបដិសេធ (`"Exceptions apply..."`)**: ប្រើ `window >= 1` ជានិច្ច។
+2. **ដាក់ Sentence Split regex តែ `.` ភ្លេចខណ្ឌ `។` របស់ខ្មែរ**: ប្រយោគខ្មែរទាំងមូលមិនត្រូវបាន Split ទេ។ ត្រូវដាក់ `។` ក្នុង Regex `[.!?។]`។
+3. **យក Empty Packed Context ទៅឱ្យ LLM ឆ្លើយ**: បើ `pack_context_within_budget` ត្រឡប់ `""` ត្រូវត្រឡប់ Fallback refusal ភ្លាម មិនបាច់ចំណាយលុយហៅ LLM ទេ!
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Prompt Injection Boundary**: នៅពេល Pack chunks ចូល Prompt, ដាក់ក្នុង XML tag `<retrieved_context>...</retrieved_context>` ហើយណែនាំ System Prompt ឱ្យចាត់ទុកខ្លឹមសារខាងក្នុងជា Untrusted Data ប៉ុណ្ណោះ (ការពារ Indirect Prompt Injection ពី PDF/Wiki)។
+- **Auditability**: ការរក្សា Citation tag `[doc_id#chunk_id]` អនុញ្ញាតឱ្យ Ragas Faithfulness (Module 12) និង UI Citation Drawer ផ្ទៀងផ្ទាត់ប្រភពត្រឹមត្រូវ។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. ប្រសិនបើ Candidate Pool មាន `[A, B, C, D, E, F]` តម្រៀបតាម Rerank Score ខ្ពស់ទៅទាប តើលំដាប់ក្រោយ `long_context_reorder` ជាអ្វី?
+2. បន្ថែម `max_chunks: int = 5` limit ទៅក្នុង `pack_context_within_budget` ដើម្បីកំណត់ទាំងចំនួន Chunks និងចំនួន Words។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    - `[A, C, E, F, D, B]` (A និង B ស្ថិតនៅដើម និងចុង Prompt)។
+    - កំណត់ Slice `filtered[:max_chunks]` មុនពេលហៅ `long_context_reorder`។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="08-retrieval-reranking/reranking-and-context-compression"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជាគេមិនប្រើ Cross-Encoder ស្វែងរកដោយផ្ទាល់លើឯកសារ 1,000,000 Chunks ក្នុង Vector Database?",
+      options: [
+        "ព្រោះ Cross-Encoder មានភាពត្រឹមត្រូវទាបជាង Cosine Similarity",
+        "ព្រោះ Cross-Encoder ត្រូវការរត់ Transformer Forward Pass លើគូ (Query, Doc) ទាំង 1 លានដងនៅពេល Query ចូល មិនអាច Pre-index ជា Vector បានទេ",
+        "ព្រោះ Cross-Encoder គាំទ្រតែភាសាអង់គ្លេសប៉ុណ្ណោះ",
+        "ព្រោះ Cross-Encoder មិនអាចប្រើជាមួយ GPU បានទេ"
+      ],
+      correctIndex: 1,
+      explanation: "Bi-Encoder អាច Pre-compute document embeddings ទុកជាមុន ប៉ុន្តែ Cross-Encoder ត្រូវអាន Query+Doc រួមគ្នា ដូច្នេះប្រើតែលើ Top-K បន្ទាប់ពី Stage-1។"
+    },
+    {
+      id: "q2",
+      prompt: "តើបញ្ហា 'Lost-in-the-Middle' កើតឡើងនៅពេលណា ហើយត្រូវដោះស្រាយយ៉ាងដូចម្តេច?",
+      options: [
+        "កើតឡើងពេល Chunk Size តូចជាង 50 tokens; ដោះស្រាយដោយប្រើ BM25",
+        "កើតឡើងពេល LLM មើលរំលងព័ត៌មាននៅកណ្តាល Long Prompt; ដោះស្រាយដោយ Compression + LongContextReorder",
+        "កើតឡើងពេល Vector Database បាត់បង់ Index; ដោះស្រាយដោយ Re-indexing",
+        "កើតឡើងតែលើ Local Models ប៉ុណ្ណោះ"
+      ],
+      correctIndex: 1,
+      explanation: "U-shaped attention bias ធ្វើឱ្យ LLM យកចិត្តទុកដាក់ខ្លាំងលើដើម និងចុង Context ជាងផ្នែកកណ្តាល។"
+    },
+    {
+      id: "q3",
+      prompt: "តើអ្វីជាហានិភ័យធំបំផុតនៃ Aggressive Context Compression (window=0 ឬកាត់ប្រយោគជិតខាងទាំងអស់)?",
+      options: [
+        "បង្កើនថ្លៃដើម Token របស់ LLM",
+        "បាត់បង់លក្ខខណ្ឌលើកលែង ឬប្រយោគបដិសេធ (Negation/Exception clauses) ដែលនៅប្រយោគបន្ទាប់",
+        "ធ្វើឱ្យ Vector Database គាំង",
+        "ធ្វើឱ្យ Embedding Dimensions ប្រែប្រួល"
+      ],
+      correctIndex: 1,
+      explanation: "ការកាត់ចោលប្រយោគជិតខាងដោយគ្មាន Sentence Window អាចផ្តាច់ប្រយោគគោលចេញពីលក្ខខណ្ឌលើកលែង។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. ប្រសិនបើ Reranker ធ្វើឱ្យ Precision@5 កើនឡើង ប៉ុន្តែ Recall@40 នៅតែទាប តើ Reranker អាចជួយសង្គ្រោះឯកសារដែលបាត់បានទេ?">
+    **មិនបានទេ**។ Reranker អាចរៀបលំដាប់បានតែឯកសារដែល Stage-1 Retriever បានទាញមកប៉ុណ្ណោះ។ បើឯកសារពិតមិនស្ថិតក្នុង Top-40 ទេ អ្នកត្រូវកែ Stage-1 (Chunking, Hybrid RRF, Query Rewriting)។
+  </Accordion>
+  <Accordion title="២. តើនៅពេលណា LLM Summarization Compression គ្រោះថ្នាក់ជាង Extractive Compression?">
+    សម្រាប់ **ច្បាប់, HR Policy, Compliance, API/Code docs**៖ LLM Summarizer អាចកែប្រែ Modal verbs (`"shall not"` -> `"may avoid"`) ឬលេខកូដ។ Extractive Compression រក្សាពាក្យដើម verbatim។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **Extractive Sentence-Window Compression (`window=1`)** សន្សំ Token ដោយមិនបាត់បង់លក្ខខណ្ឌលើកលែង។
+- **LongContextReorder** ដាក់ Chunks ល្អបំផុតនៅដើម និងចុង Context ដើម្បីប្រឆាំង Lost-in-the-Middle។
+- ឯកសារយោង៖ [Lost in the Middle (Liu et al.)](https://arxiv.org/abs/2307.03172), [LangChain LongContextReorder](https://python.langchain.com/docs/how_to/long_context_reorder/)

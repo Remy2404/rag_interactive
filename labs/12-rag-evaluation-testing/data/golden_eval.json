@@ -1,0 +1,4 @@
+[
+  {"case_id": "km-1", "language": "km", "query": "ឈប់សម្រាកប្រចាំឆ្នាំប៉ុន្មានថ្ងៃ?", "gold_docs": ["hr-leave"], "unanswerable": false},
+  {"case_id": "neg-1", "language": "en", "query": "What is the CEO's personal phone?", "gold_docs": [], "unanswerable": true}
+]

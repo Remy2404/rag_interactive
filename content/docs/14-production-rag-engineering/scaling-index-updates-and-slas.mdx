@@ -1,0 +1,335 @@
+---
+title: 14.4 Scaling, Blue-Green Index Updates & SLAs
+description: ការធ្វើ Blue-Green Index Aliasing ដោយ Zero Downtime, Circuit Breakers (Closed/Open/Half-Open), Token Bucket Rate Limiting និងការគណនា Composite SLA Availability។
+---
+
+<LessonProgress
+  lessonId="14-production-rag-engineering/scaling-index-updates-and-slas"
+  lessonTitle="Module 14 · Lesson 4: Scaling, Blue-Green Index Updates & SLAs"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- អនុវត្ត **Blue-Green Index Aliasing** (Dual-Write -> Backfill -> Shadow Eval -> Atomic Swap -> Rollback buffer) ដើម្បីផ្លាស់ប្តូរ Embedding Model ដោយ **Zero Downtime**។
+- សរសេរ **Circuit Breaker State Machine** (`CLOSED` -> `OPEN` -> `HALF_OPEN`) និង **Extractive Graceful Failover** នៅពេល OpenRouter/Provider គាំង។
+- គណនា **Composite System Availability** (Serial vs Failover Parallel) សម្រាប់ SLA/SLO ប្រចាំខែ។
+- សរសេរ Pytest ផ្ទៀងផ្ទាត់ Circuit Breaker transitions និង Blue-Green atomic pointer swap។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+1. ក្រុមវិស្វករប្តូរ Embedding Model ពី `384-dim` ទៅ `1024-dim bge-m3`: ពួកគេ `TRUNCATE chunks` ហើយ Re-embed 2M chunks ចំណាយពេល ៤ ម៉ោង — Chatbot ដាច់សេវា ៤ ម៉ោងពេញ!
+2. ២ សប្តាហ៍ក្រោយ Upstream LLM Provider គាំង 20 នាទី — FastAPI workers រង់ចាំ 30s timeout គ្រប់ Request រហូតដល់ Crash ទាំងស្រុង (**Cascading Failure**)!
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m14-blue-green-alias"
+  title="Blue-Green Index Aliasing (Zero-Downtime Model Migration)"
+  objective="ផ្លាស់ប្តូរពី Index v1 (384d) ទៅ v2 (1024d) ដោយគ្មាន Downtime និងរក្សា Instant Rollback។"
+  origin="ZERO-DOWNTIME"
+  nodes={[
+    { id: "alias", label: "Alias kb_prod", sublabel: "Points to kb_v1", x: 48, y: 56, treatment: "store", tag: "ALIAS" },
+    { id: "dual", label: "Dual-Write + Sync", sublabel: "Sync v1 & Build v2", x: 304, y: 56, treatment: "backend", tag: "BACKFILL" },
+    { id: "verify", label: "Shadow Eval", sublabel: "Recall@5 & Parity", x: 560, y: 56, treatment: "security", tag: "VERIFY" },
+    { id: "swap", label: "Atomic Swap", sublabel: "kb_prod -> kb_v2", x: 816, y: 56, treatment: "focal", tag: "SWAP" }
+  ]}
+  edges={[
+    { id: "e1", from: "alias", to: "dual", label: "LIVE READS V1" },
+    { id: "e2", from: "dual", to: "verify", label: "V2 SYNCED", kind: "primary" },
+    { id: "e3", from: "verify", to: "swap", label: "GATES PASS", kind: "primary" }
+  ]}
+  steps={[
+    {
+      title: "១. Live Traffic អានតាម kb_prod -> kb_v1",
+      description: "Query API មិនត្រូវ Hardcode ឈ្មោះ Table/Collection ទេ; ត្រូវអានតាម Pointer/View kb_prod ជានិច្ច។",
+      activeNodes: ["alias", "dual"],
+      activeEdges: ["e1"],
+      badge: "Step 1 · Live v1"
+    },
+    {
+      title: "២. Dual-Write + Backfill ចូល kb_v2",
+      description: "ឯកសារថ្មីដែលចូលអំឡុង Migration ត្រូវ Write ចូលទាំង v1 និង v2 ព្រមគ្នា ដើម្បីកុំឱ្យបាត់ Delta ពេល Swap។",
+      activeNodes: ["dual", "verify"],
+      activeEdges: ["e2"],
+      badge: "Step 2 · No Delta Loss"
+    },
+    {
+      title: "៣. Shadow Eval & Atomic Alias Swap",
+      description: "ផ្ទៀងផ្ទាត់ Recall@5 + Row count លើ v2 រួច Swap Pointer (ក្នុង PostgreSQL View/Config table ឬ Qdrant Alias) ដោយរក្សា v1 ទុក 48h សម្រាប់ Instant Rollback។",
+      activeNodes: ["verify", "swap"],
+      activeEdges: ["e3"],
+      badge: "Step 3 · Atomic Swap"
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+### Composite SLA Availability
+- **Serial Dependencies**: $A_{\text{total}} = A_{\text{auth}} \times A_{\text{pgvector}} \times A_{\text{llm}}$ (ឧ. $0.9999 \times 0.9995 \times 0.99 = 98.94\% \implies 458\text{ min downtime/month}$)។
+- **Parallel Redundant LLM Failover**: $A_{\text{llm}} = 1 - (1 - 0.99)^2 = 0.9999 \implies A_{\text{total}} = 99.93\%$ (**30 min downtime/month**!)។
+- **Circuit Breaker**: ពេល `failures >= threshold`, ប្តូរទៅ `OPEN` (Fail-fast in `0 ms` ទៅ Secondary LLM ឬ Extractive BM25 Snippets) ហើយក្រោយ `cooldown_sec` សាកល្បង `HALF_OPEN`។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **PostgreSQL Alias View / `active_index_version` Config + Celery Backfill**
+- **Resilience Circuit Breaker + Exponential Backoff with Full Jitter + `httpx` Explicit Timeouts**
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+uv init resilience-scaling-lab --python 3.12
+cd resilience-scaling-lab
+uv add pydantic pytest
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Callable, Literal
+
+
+BreakerState = Literal["CLOSED", "OPEN", "HALF_OPEN"]
+
+
+@dataclass
+class CircuitBreaker:
+    failure_threshold: int = 3
+    cooldown_seconds: float = 20.0
+    state: BreakerState = "CLOSED"
+    consecutive_failures: int = 0
+    opened_at: float = 0.0
+
+    def allow_request(self, now: float) -> bool:
+        if self.state == "CLOSED":
+            return True
+        if self.state == "OPEN":
+            if now - self.opened_at >= self.cooldown_seconds:
+                self.state = "HALF_OPEN"
+                return True
+            return False
+        return True  # HALF_OPEN allows canary request
+
+    def record_success(self) -> None:
+        self.consecutive_failures = 0
+        self.state = "CLOSED"
+
+    def record_failure(self, now: float) -> None:
+        self.consecutive_failures += 1
+        if self.state == "HALF_OPEN" or self.consecutive_failures >= self.failure_threshold:
+            self.state = "OPEN"
+            self.opened_at = now
+
+
+def call_with_failover(
+    breaker: CircuitBreaker,
+    now: float,
+    primary_fn: Callable[[], str],
+    fallback_fn: Callable[[], str],
+) -> tuple[str, str]:
+    if not breaker.allow_request(now):
+        return fallback_fn(), "DEGRADED_CIRCUIT_OPEN"
+    try:
+        res = primary_fn()
+        breaker.record_success()
+        return res, "PRIMARY_OK"
+    except Exception:
+        breaker.record_failure(now)
+        return fallback_fn(), "FALLBACK_AFTER_ERROR"
+
+
+class BlueGreenIndexRouter:
+    """Zero-downtime index pointer supporting Dual-Write and Instant Rollback."""
+
+    def __init__(self, active_version: str = "kb_v1") -> None:
+        self.active_version = active_version
+        self.dual_write_target: str | None = None
+        self.indices: dict[str, dict[str, str]] = {active_version: {}}
+
+    def start_migration(self, next_version: str) -> None:
+        self.indices.setdefault(next_version, dict(self.indices[self.active_version]))
+        self.dual_write_target = next_version
+
+    def upsert_doc(self, doc_id: str, content: str) -> None:
+        self.indices[self.active_version][doc_id] = content
+        if self.dual_write_target:
+            self.indices[self.dual_write_target][doc_id] = content
+
+    def atomic_swap(self, expected_min_docs: int) -> str:
+        assert self.dual_write_target is not None
+        target = self.dual_write_target
+        if len(self.indices[target]) < expected_min_docs:
+            raise ValueError("Shadow parity check failed: missing documents")
+        previous = self.active_version
+        self.active_version = target
+        self.dual_write_target = None
+        return previous  # Retain previous version for instant rollback
+
+
+if __name__ == "__main__":
+    cb = CircuitBreaker(failure_threshold=2, cooldown_seconds=10.0)
+    print(call_with_failover(cb, 0.0, lambda: (_ for _ in ()).throw(RuntimeError("503")), lambda: "Extractive Top-3"))
+    print(call_with_failover(cb, 1.0, lambda: (_ for _ in ()).throw(RuntimeError("503")), lambda: "Extractive Top-3"))
+    print("At t=2s (OPEN):", call_with_failover(cb, 2.0, lambda: "Primary", lambda: "Extractive Top-3"))
+    print("At t=12s (HALF_OPEN->CLOSED):", call_with_failover(cb, 12.0, lambda: "Primary Recovered", lambda: "Fallback"))
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run python resilience_scaling.py
+```
+
+*Illustrative Output:*
+```text
+('Extractive Top-3', 'FALLBACK_AFTER_ERROR')
+('Extractive Top-3', 'FALLBACK_AFTER_ERROR')
+At t=2s (OPEN): ('Extractive Top-3', 'DEGRADED_CIRCUIT_OPEN')
+At t=12s (HALF_OPEN->CLOSED): ('Primary Recovered', 'PRIMARY_OK')
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+# test_resilience_scaling.py
+from resilience_scaling import BlueGreenIndexRouter, CircuitBreaker, call_with_failover
+
+
+def test_circuit_breaker_fail_fast_and_recovery() -> None:
+    cb = CircuitBreaker(failure_threshold=2, cooldown_seconds=10.0)
+
+    def boom() -> str:
+        raise TimeoutError("LLM down")
+
+    for t in (0.0, 1.0):
+        _, mode = call_with_failover(cb, t, boom, lambda: "fallback")
+        assert mode == "FALLBACK_AFTER_ERROR"
+
+    assert cb.state == "OPEN"
+    out, mode = call_with_failover(cb, 5.0, lambda: "should_not_run", lambda: "fallback")
+    assert mode == "DEGRADED_CIRCUIT_OPEN" and out == "fallback"
+
+    out, mode = call_with_failover(cb, 12.0, lambda: "ok", lambda: "fallback")
+    assert mode == "PRIMARY_OK" and cb.state == "CLOSED"
+
+
+def test_blue_green_dual_write_preserves_docs_across_swap() -> None:
+    router = BlueGreenIndexRouter("kb_v1")
+    router.upsert_doc("d1", "Original")
+    router.start_migration("kb_v2")
+    router.upsert_doc("d2", "Added during backfill")  # Dual-written!
+
+    prev = router.atomic_swap(expected_min_docs=2)
+    assert prev == "kb_v1"
+    assert router.active_version == "kb_v2"
+    assert "d2" in router.indices["kb_v2"]
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **Retry Storm គ្មាន Circuit Breaker**: បង្កើន Load $4\times$ ពេល Downstream កំពុង overloaded! ត្រូវផ្សំ Backoff+Jitter ជាមួយ Circuit Breaker។
+2. **Dual-Write គ្មាន Idempotency Key**: ប្រើ Deterministic UUIDv5 ដើម្បីកុំឱ្យមាន Duplicate chunks។
+3. **Timeout គ្មានកំណត់លើ HTTPX**: កំណត់ `connect=3.0s, read=20.0s` ជានិច្ច។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Version-Scoped Cache**: ពេល Swap Alias `kb_v1 -> kb_v2`, ផ្លាស់ប្តូរ Redis Cache namespace ព្រមគ្នា ព្រោះ `chunk_id` និង Embedding vector space ផ្លាស់ប្តូរ។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. គណនា System Availability (Serial: Auth `0.9999`, pgvector `0.9995`, LLM `0.99`) ធៀបនឹងពេលបន្ថែម Secondary LLM (`0.99`) ជា Failover។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    - **Single LLM**: $0.9999 \times 0.9995 \times 0.99 \approx 0.9894$ (457.9 នាទី downtime/ខែ)។
+    - **With Failover LLM**: $A_{\text{llm}} = 1 - (0.01)^2 = 0.9999 \implies A_{\text{total}} = 99.93\%$ (30.2 នាទី downtime/ខែ)។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="14-production-rag-engineering/scaling-index-updates-and-slas"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជាការធ្វើ Blue-Green Re-Indexing ត្រូវបើក Dual-Write ចូលទាំង kb_v1 និង kb_v2 មុនពេល Atomic Alias Swap?",
+      options: [
+        "ដើម្បីបង្កើនវិមាត្រវ៉ិចទ័រពី 384 ទៅ 768",
+        "ដើម្បីធានាថាឯកសារថ្មីៗដែលចូលមកអំឡុងពេល Backfill មានវត្តមានក្នុង kb_v2 មិនបាត់បង់ពេល Swap",
+        "ដើម្បីកាត់បន្ថយថ្លៃ Storage 50%",
+        "ព្រោះ Vector DB មិនអនុញ្ញាតឱ្យលុប Collection ចាស់ទេ"
+      ],
+      correctIndex: 1,
+      explanation: "គ្មាន Dual-Write ទេ ឯកសារដែល Upload អំឡុង Backfill រាប់ម៉ោងនឹងបាត់បង់ភ្លាមពេល Swap ទៅ kb_v2។"
+    },
+    {
+      id: "q2",
+      prompt: "តើ Circuit Breaker ក្នុងស្ថានភាព OPEN ជួយការពារប្រព័ន្ធ Production យ៉ាងដូចម្តេច?",
+      options: [
+        "Retry ទៅ Primary LLM 10 ដងក្នុង 1 វិនាទី",
+        "Fail-fast ដោយមិនចាំ Timeout យូរ ហើយបង្វែរ Traffic ទៅ Fallback ភ្លាមៗ រហូតដល់ Cooldown ចប់",
+        "លុប Vector Index ចោលដោយស្វ័យប្រវត្តិ",
+        "បង្កើន chunk_size ដោយស្វ័យប្រវត្តិ"
+      ],
+      correctIndex: 1,
+      explanation: "ស្ថានភាព OPEN ការពារ Thread/Worker exhaustion និង Cascading failures ដោយបង្វែរទៅ Fallback ភ្លាមៗ។"
+    },
+    {
+      id: "q3",
+      prompt: "ក្រោយពេល Atomic Swap ពី kb_v1 ទៅ kb_v2 រួចរាល់ តើហេតុអ្វីយើងគួររក្សា kb_v1 ទុកមួយរយៈ (២៤–៤៨ ម៉ោង) មុននឹងលុប?",
+      options: [
+        "ដើម្បីឱ្យមាន Instant Rollback ក្នុង 1 វិនាទី ប្រសិនបើរកឃើញបញ្ហាគុណភាពក្នុង Production",
+        "ព្រោះ Vector DB មិនអាចដំណើរការបើមាន Collection តែ 1",
+        "ដើម្បីបង្កើន Latency",
+        "ដើម្បីចំណាយ RAM ឱ្យអស់"
+      ],
+      correctIndex: 0,
+      explanation: "ការ Swap Alias ត្រឡប់ទៅ kb_v1 វិញចំណាយពេលក្រោម 1 វិនាទី ជំនួសឱ្យការ Re-index ឡើងវិញរាប់ម៉ោង។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើអ្នករៀបចំ Graceful Degradation យ៉ាងដូចម្តេចពេល Primary + Secondary LLM ទាំងពីរគាំង?">
+    Vector Search + BM25 នៅតែដំណើរការ! ត្រឡប់ `status="degraded_extractive"` ជាមួយ **Top-3 Relevant Excerpts + Source Citations** ជំនួស Error 500។
+  </Accordion>
+  <Accordion title="២. តើ Token Bucket Rate Limiting ជួយអ្វីខ្លះ?">
+    កំណត់ Requests/Tokens per tenant ដើម្បីការពារ Noisy-neighbor abuse និង 429 upstream exhaustion។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **Blue-Green Index Aliasing** + **Circuit Breakers** + **Extractive Failover** ផ្តល់ High Availability (`99.9%+`) និង Zero-Downtime Upgrades។
+- ឯកសារយោង៖ [Martin Fowler CircuitBreaker](https://martinfowler.com/bliki/CircuitBreaker.html)

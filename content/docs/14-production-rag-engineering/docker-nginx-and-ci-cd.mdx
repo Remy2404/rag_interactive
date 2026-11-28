@@ -1,0 +1,323 @@
+---
+title: 14.5 Docker, Nginx, Linux & GitHub Actions CI/CD
+description: ការរៀបចំ Production Deployment Stack ជាមួយ Multi-stage Dockerfiles, Docker Compose, Nginx SSE Reverse Proxy, Linux Healthchecks និង GitHub Actions CI/CD។
+---
+
+<LessonProgress
+  lessonId="14-production-rag-engineering/docker-nginx-and-ci-cd"
+  lessonTitle="Module 14 · Lesson 5: Docker, Nginx, Linux & GitHub Actions CI/CD"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- សរសេរ **Multi-stage `Dockerfile`** ដោយប្រើ `uv` (Python FastAPI/Celery) និង `pnpm` (Next.js standalone) ដើម្បីកាត់ទំហំ Image និងបិទ Root user (`USER appuser`)។
+- រៀបចំ **`docker-compose.yml`** ពេញលេញសម្រាប់ Production RAG (`nginx`, `web`, `api`, `worker`, `postgres` + `pgvector`, `redis`, `minio`) ជាមួយ Healthchecks និង Volumes។
+- កំណត់រចនាសម្ព័ន្ធ **Nginx Reverse Proxy** សម្រាប់ **SSE Streaming (`proxy_buffering off`)**, WebSockets/Upload size limits (`client_max_body_size 50M`) និង Security headers។
+- បង្កើត **GitHub Actions CI/CD Workflow** (Lint -> Typecheck -> Pytest -> Docker Build/Push) និង Tests ផ្ទៀងផ្ទាត់ Configs។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ពេល Deploy RAG System ទៅ Linux VPS / Cloud VM ដំបូង បញ្ហា ៤ កើតឡើងភ្លាមៗ៖
+1. Upload PDF 15MB បរាជ័យដោយ `Nginx 413 Request Entity Too Large` (Default Nginx limit គឺ `1MB`)!
+2. SSE Token streaming គាំង ៤ វិនាទីទើបលោតចេញទាំងដុំ ព្រោះ `Nginx proxy_buffering on` ជា Default!
+3. FastAPI ចាប់ផ្តើមមុន PostgreSQL រួចរាល់ -> Crash loop ពេល `docker compose up` ព្រោះខ្វះ `depends_on: condition: service_healthy`។
+4. Docker image ធំដល់ 4.5GB ព្រោះទុក `gcc`, build caches និង Run ជា `root`។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m14-docker-nginx"
+  title="Production Deployment Topology (Nginx + Docker Compose + GitHub Actions)"
+  objective="បង្ហាញពីការការពារ Internal Services ក្រោយ Nginx Reverse Proxy, Healthcheck Dependencies និង Automated CI/CD។"
+  origin="DOCKER & NGINX"
+  zones={[
+    { id: "z-edge", label: "EDGE & CI", nodeIds: ["gha", "nginx"] },
+    { id: "z-private", label: "PRIVATE DOCKER NETWORK", nodeIds: ["apps", "infra"] }
+  ]}
+  nodes={[
+    { id: "gha", label: "GitHub Actions CI", sublabel: "Test + Build Images", x: 48, y: 64, treatment: "external", tag: "CI/CD" },
+    { id: "nginx", label: "Nginx (80/443)", sublabel: "TLS + SSE + 50M Cap", x: 304, y: 64, treatment: "security", tag: "PROXY" },
+    { id: "apps", label: "Next + API + Celery", sublabel: "Non-root Multi-stage", x: 560, y: 64, treatment: "focal", tag: "APPS" },
+    { id: "infra", label: "pgvector+Redis+S3", sublabel: "Internal Network Only", x: 816, y: 64, treatment: "store", tag: "INFRA" }
+  ]}
+  edges={[
+    { id: "e1", from: "gha", to: "nginx", label: "DEPLOY GATE", kind: "link" },
+    { id: "e2", from: "nginx", to: "apps", label: "PROXY ROUTES", kind: "primary" },
+    { id: "e3", from: "apps", to: "infra", label: "HEALTHY DEPS", kind: "primary" }
+  ]}
+  steps={[
+    {
+      title: "១. GitHub Actions Quality Gate",
+      description: "រត់ pytest, pnpm typecheck/lint/build មុន Build Docker images — មិនឱ្យ Code ខូចឡើង Server។",
+      activeNodes: ["gha", "nginx"],
+      activeEdges: ["e1"],
+      badge: "Stage 1 · CI Gate"
+    },
+    {
+      title: "២. Nginx Edge Reverse Proxy",
+      description: "កំណត់ proxy_buffering off សម្រាប់ /api/v1/chat/stream, client_max_body_size 50M សម្រាប់ PDF Upload, និងមិន Expose Port 5432/6379 ចេញ Internet។",
+      activeNodes: ["nginx", "apps"],
+      activeEdges: ["e2"],
+      badge: "Stage 2 · Edge Proxy"
+    },
+    {
+      title: "៣. Non-Root Containers & Healthcheck Startup Ordering",
+      description: "api និង worker រង់ចាំ postgres (pg_isready) និង redis (redis-cli ping) healthy មុនចាប់ផ្តើម។",
+      activeNodes: ["apps", "infra"],
+      activeEdges: ["e3"],
+      badge: "Stage 3 · Orchestration"
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+- **Multi-Stage `uv` Dockerfile**: Stage 1 (`uv sync --frozen --no-dev`) ដំឡើង Dependencies ក្នុង `/app/.venv`; Stage 2 Copy តែ `.venv` + `src/` ចូល Slim Python image និង Run ក្រោម `USER appuser` (Least Privilege)។
+- **SSE Nginx Tuning**:
+  - `proxy_buffering off;`
+  - `proxy_cache off;`
+  - `proxy_http_version 1.1;`
+  - `proxy_read_timeout 120s;` (កុំឱ្យ Nginx ផ្តាច់ Stream មុន LLM ឆ្លើយចប់)។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **Docker Engine & Docker Compose v2**
+- **Nginx (`nginx:1.27-alpine`)**
+- **GitHub Actions + Linux systemd/ufw**
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+# ផ្ទៀងផ្ទាត់ Docker Compose syntax និង Nginx config ក្នុង Local
+docker compose config --quiet
+docker run --rm -v "$PWD/nginx.conf:/etc/nginx/conf.d/default.conf:ro" nginx:1.27-alpine nginx -t
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+### ១. Multi-Stage Backend `Dockerfile` (Python 3.12 + `uv`)
+
+```dockerfile
+FROM python:3.12-slim AS builder
+COPY --from=ghcr.io/astral-sh/uv:0.6 /uv /bin/uv
+WORKDIR /app
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev --no-install-project
+COPY src ./src
+RUN uv sync --frozen --no-dev
+
+FROM python:3.12-slim AS runtime
+RUN useradd --create-home --uid 10001 appuser
+WORKDIR /app
+COPY --from=builder /app/.venv /app/.venv
+COPY --from=builder /app/src /app/src
+ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1
+USER appuser
+HEALTHCHECK --interval=15s --timeout=3s --retries=3 CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+```
+
+### ២. Production `nginx.conf` (SSE & Upload Ready)
+
+```nginx
+server {
+    listen 80;
+    client_max_body_size 50M;
+
+    location /api/v1/chat/stream {
+        proxy_pass http://api:8000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 120s;
+    }
+
+    location /api/ {
+        proxy_pass http://api:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    location / {
+        proxy_pass http://web:3000;
+        proxy_set_header Host $host;
+    }
+}
+```
+
+### ៣. Python Config Validator Test (`verify_deploy_configs.py`)
+
+```python
+from __future__ import annotations
+
+
+def validate_nginx_sse_config(nginx_text: str) -> list[str]:
+    """Static verification check ensuring production Nginx config avoids common RAG pitfalls."""
+    errors: list[str] = []
+    if "proxy_buffering off;" not in nginx_text:
+        errors.append("Missing 'proxy_buffering off;' for SSE streaming")
+    if "client_max_body_size" not in nginx_text:
+        errors.append("Missing 'client_max_body_size' (default 1M blocks PDF uploads)")
+    if "proxy_read_timeout" not in nginx_text:
+        errors.append("Missing 'proxy_read_timeout' for long agentic/streaming responses")
+    return errors
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+docker compose up -d --build
+docker compose ps
+```
+
+*Illustrative `docker compose ps` Output:*
+```text
+NAME         STATUS
+rag-nginx    Up (healthy)
+rag-web      Up (healthy)
+rag-api      Up (healthy)
+rag-worker   Up (healthy)
+rag-pgvector Up (healthy)
+rag-redis    Up (healthy)
+rag-minio    Up (healthy)
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+# test_deploy_configs.py
+from verify_deploy_configs import validate_nginx_sse_config
+
+
+def test_nginx_config_has_sse_and_upload_guards() -> None:
+    good = """
+    server {
+        client_max_body_size 50M;
+        location /api/v1/chat/stream {
+            proxy_buffering off;
+            proxy_read_timeout 120s;
+        }
+    }
+    """
+    assert validate_nginx_sse_config(good) == []
+    assert len(validate_nginx_sse_config("server { location / {} }")) == 3
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **`413 Request Entity Too Large` ពេល Upload PDF**: Nginx Default limit គឺ `1MB` — កំណត់ `client_max_body_size 50M;`។
+2. **Expose Port `5432`, `6379` ទៅ `0.0.0.0` លើ Production Linux VPS**: បើក Firewall `ufw` តែ Port `80/443/22` ហើយរក្សា Postgres/Redis តែលើ Internal Docker network (`expose:` ជំនួស `ports:`)។
+3. **ភ្លេច Alembic Migration Before API Startup**: Run `alembic upgrade head` ក្នុង Entrypoint ឬ Pre-deploy CI step មុនចាប់ផ្តើម Workers ថ្មី។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Non-Root Container & Minimal Surface**: `USER appuser` ការពារ Container escape និង Image scanning (`trivy`) ក្នុង GitHub Actions។
+- **Graceful Shutdown**: Uvicorn + Celery ត្រូវទទួល `SIGTERM` ដើម្បីបញ្ចប់ Active streaming/indexing jobs មុន Kill container (`stop_grace_period: 30s`)។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. បន្ថែម `healthcheck` block ទៅក្នុង `docker-compose.yml` សម្រាប់សេវា `postgres` (`pgvector`) និង `redis` ដោយកំណត់ `depends_on` ឱ្យ `api` រង់ចាំ `service_healthy`។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    ```yaml
+    postgres:
+      image: pgvector/pgvector:pg17
+      healthcheck:
+        test: ["CMD-SHELL", "pg_isready -U rag -d ragdb"]
+        interval: 5s
+        retries: 10
+    api:
+      depends_on:
+        postgres:
+          condition: service_healthy
+    ```
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="14-production-rag-engineering/docker-nginx-and-ci-cd"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជាការ Upload ឯកសារ PDF 10MB តាម Nginx Reverse Proxy បរាជ័យដោយ HTTP 413 ទោះបី FastAPI អនុញ្ញាតដល់ 50MB ក៏ដោយ?",
+      options: [
+        "ព្រោះ Nginx មាន Default client_max_body_size ត្រឹម 1MB ប៉ុណ្ណោះ លុះត្រាតែអ្នកកំណត់ client_max_body_size 50M;",
+        "ព្រោះ Docker មិនគាំទ្រ PDF",
+        "ព្រោះ Redis កំណត់ទំហំ File",
+        "ព្រោះ uv មិនអាចអាន PDF"
+      ],
+      correctIndex: 0,
+      explanation: "Nginx បដិសេធ Request លើស 1MB មុនពេលវាទៅដល់ FastAPI ទៀតផង។"
+    },
+    {
+      id: "q2",
+      prompt: "តើ Directive ណាក្នុង Nginx ដែលចាំបាច់បំផុតដើម្បីឱ្យ FastAPI SSE Token Streaming បង្ហាញ Real-time លើ Browser?",
+      options: [
+        "gzip on;",
+        "proxy_buffering off;",
+        "autoindex on;",
+        "keepalive_timeout 0;"
+      ],
+      correctIndex: 1,
+      explanation: "proxy_buffering off បង្ខំឱ្យ Nginx បញ្ជូន SSE chunk ភ្លាមៗទៅ Client ដោយមិនរង់ចាំ Buffer ពេញ។"
+    },
+    {
+      id: "q3",
+      prompt: "ហេតុអ្វីបានជា docker-compose.yml គួរប្រើ expose ជំនួស ports: '5432:5432' សម្រាប់ PostgreSQL នៅលើ Cloud Linux Server?",
+      options: [
+        "ដើម្បីឱ្យ Frontend Next.js អាច Connect ត្រង់ពី Browser",
+        "ដើម្បីឱ្យ Database ស្ថិតក្នុង Internal Docker Network តែប៉ុណ្ណោះ មិនបើកចំហ Port 5432 ទៅ Public Internet",
+        "ដើម្បីបង្កើនទំហំ Embedding vectors",
+        "ព្រោះ Docker Compose មិនគាំទ្រ ports"
+      ],
+      correctIndex: 1,
+      explanation: "ការបិទ Public Port 5432/6379 ការពារ Brute-force និងការវាយប្រហារផ្ទាល់ពី Internet។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. ហេតុអ្វីត្រូវប្រើ Multi-Stage Docker Build ជាមួយ uv?">
+    កាត់បន្ថយទំហំ Image (មិនរក្សា Build tools/Caches ក្នុង Runtime image) និងបង្កើនល្បឿន CI/CD deployment ជាមួយ `uv sync --frozen`។
+  </Accordion>
+  <Accordion title="២. តើ Alembic Database Migrations គួរដំណើរការនៅពេលណាក្នុង Deployment?">
+    រត់ជា One-off Migration Job (`docker compose run --rm api alembic upgrade head`) មុន Rolling restart `api` និង `worker` (ជៀសវាង Multiple API replicas រត់ Migration ជាន់គ្នា)។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **Multi-stage Non-root Containers + Healthy `depends_on` + SSE-tuned Nginx + Automated CI/CD** បំលែងកូដ RAG ទៅជា Production Service ពេញលេញ។
+- ឯកសារយោង៖ [uv Docker Integration Guide](https://docs.astral.sh/uv/guides/integration/docker/), [Nginx Proxy Module Docs](https://nginx.org/en/docs/http/ngx_http_proxy_module.html)

@@ -1,0 +1,379 @@
+---
+title: 9.3 Streaming & Error Handling
+description: ការរចនា FastAPI SSE Streaming (sources -> delta -> error -> done), Similarity Score Threshold Gate, Backoff Retries និង Nginx Proxy Configuration។
+---
+
+<LessonProgress
+  lessonId="09-rag-pipeline-engineering/streaming-and-error-handling"
+  lessonTitle="Module 09 · Lesson 3: Streaming & Error Handling"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- បកស្រាយភាពខុសគ្នារវាង **TTFT (Time To First Token)** និង Total Generation Time ហើយរចនា **SSE (`text/event-stream`)** Protocol (`sources -> delta -> done/error`)។
+- អនុវត្ត **Two-Layer Safe Abstention** (Pre-generation Score Threshold Gate $\tau$ + Explicit Prompt Abstention)។
+- សរសេរ **FastAPI `StreamingResponse`** + **`httpx` / OpenRouter Streaming** ជាមួយ Exponential Backoff (`429/503` only) និង Mid-stream Error handling។
+- កំណត់ Nginx/Reverse Proxy headers (`X-Accel-Buffering: no`) ដើម្បីកុំឱ្យ Stream គាំង។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ប្រសិនបើ Backend រង់ចាំ LLM សរសេរចប់ 350 tokens (4–6 វិនាទី) ទើបត្រឡប់ JSON, Users ភាគច្រើនគិតថា Server គាំង។ លើសពីនេះ បើ Retrieval រកបានតែ Chunk score `0.22` (Out-of-Scope query) ហើយ Backend នៅតែហៅ LLM API, ក្រុមហ៊ុនទាំងបង់លុយ Token ទាំងទទួល Hallucinated answer។ SSE Streaming + Pre-LLM Threshold Gate ដោះស្រាយបញ្ហាទាំងពីរ។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m09-sse-streaming"
+  title="Streaming RAG Pipeline ជាមួយ Score Threshold Gate"
+  objective="បង្ហាញពីការសម្រេចចិត្ត Abstain មុនហៅ LLM ទល់នឹងការបញ្ជូន SSE Sources + Streaming Delta Tokens។"
+  origin="SSE STREAMING"
+  nodes={[
+    { id: "ret", label: "Hybrid Retrieve", sublabel: "Fetch Top-K + Scores", x: 48, y: 56, treatment: "input", tag: "RETRIEVE" },
+    { id: "gate", label: "Threshold Gate", sublabel: "max_score >= tau ?", x: 304, y: 56, treatment: "security", tag: "GATE" },
+    { id: "sse", label: "Emit Sources SSE", sublabel: "Citations (~30ms)", x: 560, y: 56, treatment: "focal", tag: "SSE" },
+    { id: "stream", label: "Stream / Abstain", sublabel: "Delta or Fallback", x: 816, y: 56, treatment: "external", tag: "STREAM" }
+  ]}
+  edges={[
+    { id: "e1", from: "ret", to: "gate", label: "TOP-K SCORES" },
+    { id: "e2", from: "gate", to: "sse", label: "PASS (>= TAU)", kind: "primary" },
+    { id: "e3", from: "sse", to: "stream", label: "OPENROUTER SSE", kind: "link" }
+  ]}
+  steps={[
+    {
+      title: "១. ទាញ Top-K Chunks និង Rerank Scores",
+      description: "Retriever + Cross-Encoder ប្រគល់បេក្ខជន និងពិន្ទុ Calibrated score (កុំប្រើ Raw RRF score សម្រាប់ Threshold!)។",
+      activeNodes: ["ret"],
+      activeEdges: [],
+      badge: "Step 1 · Retrieve"
+    },
+    {
+      title: "២. ត្រួតពិនិត្យ Threshold Gate (max_score >= tau)",
+      description: "បើ max_score < tau, Short-circuit Abstain ភ្លាមៗដោយបញ្ជូន event: abstain + done — ចំណេញ 100% នៃថ្លៃ LLM API។",
+      activeNodes: ["ret", "gate"],
+      activeEdges: ["e1"],
+      badge: "Step 2 · Cost & Safety Gate"
+    },
+    {
+      title: "៣. បញ្ជូន SSE 'sources' Event មុន Tokens",
+      description: "UI បង្ហាញឯកសារយោងក្នុងរយៈពេល 30-80 ms ខណៈកំពុងរង់ចាំ OpenRouter TTFT។",
+      activeNodes: ["gate", "sse"],
+      activeEdges: ["e2"],
+      badge: "Step 3 · Instant Citations"
+    },
+    {
+      title: "៤. Stream Tokens និងដោះស្រាយ Mid-Stream Error",
+      description: "ផ្ញើ event: delta តាម Token នីមួយៗ។ បើដាច់កណ្តាលទី ផ្ញើ event: error ច្បាស់លាស់ មិនត្រូវ Retry បង្ហូរពាក្យជាន់ពីក្រោយឡើយ។",
+      activeNodes: ["sse", "stream"],
+      activeEdges: ["e3"],
+      badge: "Step 4 · Resilient Stream"
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+1. **កុំប្រើ Raw RRF Score សម្រាប់ Threshold Gate**: ពិន្ទុ RRF អាស្រ័យលើ Rank (Rank #1 តែងបាន $\approx 0.016$ ទោះ Cosine ស្មើ `0.10` ក៏ដោយ)។ ត្រូវប្រើ **Dense Cosine Score** ឬ **Cross-Encoder Sigmoid Score**។
+2. **Retry Policy ត្រឹមត្រូវ**: Retry ជាមួយ Exponential Backoff + Jitter **តែមុន Stream ចាប់ផ្តើមបញ្ជូន `delta`** និងតែសម្រាប់ `429 Rate Limit` / `502-504` / `Timeout` ប៉ុណ្ណោះ (កុំ Retry `400`/`401`/`403`)។
+3. **Proxy Buffering Header**: FastAPI ត្រូវកំណត់ `headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}` ដើម្បីបង្ខំឱ្យ Nginx / Ingress បញ្ជូន SSE chunk ភ្លាមៗ។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **FastAPI `StreamingResponse`**: Async generator (`async def event_stream()`) មិន Block worker threads។
+- **Async `httpx` + OpenRouter Chat Completions (`stream=True`)**: Async connection pooling + explicit read/connect timeouts។
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+uv init streaming-rag-lab --python 3.12
+cd streaming-rag-lab
+uv add fastapi httpx pydantic pytest uvicorn
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import AsyncIterator, Callable, Sequence
+from fastapi import FastAPI
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+
+
+class Hit(BaseModel):
+    chunk_id: str
+    score: float
+    text: str
+
+
+def format_sse(event: str, payload: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+class TransientUpstreamError(RuntimeError):
+    pass
+
+
+async def retry_before_stream(
+    coro_factory: Callable[[], AsyncIterator[str]],
+    max_attempts: int = 3,
+    base_delay: float = 0.25,
+) -> AsyncIterator[str]:
+    """Retry connection establishment before yielding tokens to client."""
+    last_exc: Exception | None = None
+    for attempt in range(max_attempts):
+        try:
+            stream = coro_factory()
+            first_item = await anext(stream, None)
+
+            async def chained() -> AsyncIterator[str]:
+                if first_item is not None:
+                    yield first_item
+                async for item in stream:
+                    yield item
+
+            return chained()
+        except TransientUpstreamError as exc:
+            last_exc = exc
+            if attempt + 1 < max_attempts:
+                await asyncio.sleep(base_delay * (2**attempt))
+    raise last_exc or RuntimeError("Upstream stream failed")
+
+
+async def rag_sse_generator(
+    query: str,
+    hits: Sequence[Hit],
+    token_stream_factory: Callable[[], AsyncIterator[str]],
+    threshold: float = 0.45,
+) -> AsyncIterator[str]:
+    top_score = max((h.score for h in hits), default=0.0)
+    if not hits or top_score < threshold:
+        yield format_sse(
+            "abstain",
+            {"message": "មិនមានឯកសារគាំទ្រគ្រប់គ្រាន់ដើម្បីឆ្លើយសំណួរនេះទេ។", "top_score": top_score},
+        )
+        yield format_sse("done", {"abstained": True})
+        return
+
+    yield format_sse(
+        "sources",
+        {"sources": [{"chunk_id": h.chunk_id, "score": h.score} for h in hits]},
+    )
+
+    try:
+        stream = await retry_before_stream(token_stream_factory)
+        async for token in stream:
+            yield format_sse("delta", {"text": token})
+        yield format_sse("done", {"abstained": False})
+    except Exception as exc:
+        yield format_sse("error", {"message": str(exc), "retryable": True})
+
+
+app = FastAPI()
+
+
+@app.post("/api/v1/chat/stream")
+async def stream_chat(query: str) -> StreamingResponse:
+    async def mock_tokens() -> AsyncIterator[str]:
+        for tok in ["គោលការណ៍ ", "ឈប់សម្រាក ", "មាន ", "១៨ ថ្ងៃ។"]:
+            await asyncio.sleep(0.01)
+            yield tok
+
+    demo_hits = [Hit(chunk_id="hr-1", score=0.86, text="Annual leave is 18 days.")]
+    return StreamingResponse(
+        rag_sse_generator(query, demo_hits, mock_tokens),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run uvicorn streaming_rag:app --port 8000
+curl -N -X POST "http://127.0.0.1:8000/api/v1/chat/stream?query=leave"
+```
+
+*Illustrative SSE Output:*
+```text
+event: sources
+data: {"sources": [{"chunk_id": "hr-1", "score": 0.86}]}
+
+event: delta
+data: {"text": "គោលការណ៍ "}
+
+event: delta
+data: {"text": "ឈប់សម្រាក "}
+
+event: done
+data: {"abstained": false}
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+# test_streaming_rag.py
+import asyncio
+from fastapi.testclient import TestClient
+from streaming_rag import Hit, TransientUpstreamError, app, rag_sse_generator
+
+
+def test_abstains_immediately_without_calling_token_stream() -> None:
+    called = False
+
+    async def fail_if_called():
+        nonlocal called
+        called = True
+        yield "should-not-run"
+
+    async def collect() -> list[str]:
+        return [
+            ev
+            async for ev in rag_sse_generator(
+                "CEO phone?", [Hit(chunk_id="c1", score=0.18, text="Office")], fail_if_called, threshold=0.45
+            )
+        ]
+
+    events = asyncio.run(collect())
+    assert called is False
+    assert any("event: abstain" in e for e in events)
+    assert any('"abstained": true' in e for e in events)
+
+
+def test_emits_error_event_on_mid_stream_disconnect() -> None:
+    async def broken_stream():
+        yield "Part1 "
+        raise RuntimeError("Upstream socket closed")
+
+    async def collect() -> list[str]:
+        return [
+            ev
+            async for ev in rag_sse_generator(
+                "Policy?", [Hit(chunk_id="c1", score=0.90, text="Policy")], broken_stream, threshold=0.45
+            )
+        ]
+
+    events = asyncio.run(collect())
+    assert any("event: sources" in e for e in events)
+    assert any("event: delta" in e for e in events)
+    assert any("event: error" in e for e in events)
+    assert not any("event: done" in e for e in events)
+
+
+def test_fastapi_sse_headers() -> None:
+    client = TestClient(app)
+    res = client.post("/api/v1/chat/stream?query=leave")
+    assert res.status_code == 200
+    assert res.headers["x-accel-buffering"] == "no"
+    assert "event: sources" in res.text
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **Nginx / Cloudflare Buffer SSE Stream រហូតដល់ចប់**: ត្រូវបន្ថែម Header `X-Accel-Buffering: no` ក្នុង FastAPI និង `proxy_buffering off;` ក្នុង Nginx config (Module 14)។
+2. **Retry បន្ទាប់ពីបញ្ជូន `delta` ខ្លះទៅ Client រួចហើយ**: ធ្វើឱ្យ UI បង្ហាញពាក្យជាន់គ្នាដដែលៗ! Retry បានតែមុន Token ដំបូងប៉ុណ្ណោះ។
+3. **Sync `requests.post(..., stream=True)` ក្នុង `async def`**: វា Block FastAPI Event Loop ទាំងមូល! ត្រូវប្រើ `async with httpx.AsyncClient().stream(...)` ជានិច្ច។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Disconnecting Clients**: ពិនិត្យ `await request.is_disconnected()` ក្នុង Streaming loop ដើម្បីឈប់ហៅ/បង់ប្រាក់ឱ្យ OpenRouter ភ្លាមៗនៅពេល User ចុច Cancel ឬបិទ Browser tab។
+- **Error Sanitization**: ហាមបញ្ជូន Stack trace ឬ API Key headers ទៅក្នុង `event: error`; Log trace ក្នុង Server ហើយផ្ញើតែ Error code + Friendly message ទៅ Client។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. សាកល្បង Flaky stream factory ដែលបរាជ័យដោយ `TransientUpstreamError` ២ ដងដំបូងមុន `yield` ដំបូង រួចផ្ទៀងផ្ទាត់ថា `rag_sse_generator` នៅតែបញ្ជូន `delta` និង `done` ជោគជ័យ។
+2. ពន្យល់ពីផលប៉ះពាល់នៃការភ្លេច Calibrate `threshold` នៅពេលប្តូរពី `bge-m3` ទៅ `text-embedding-3-small`។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    - `retry_before_stream` នឹង Retry ចាប់ផ្តើម Stream រហូតដល់ ៣ ដងដោយមិនប៉ះពាល់ Client deltas។
+    - បើ Model ថ្មីមាន Cosine baseline ទាបជាង (ឧ. `0.38–0.52`) ហើយយើងរក្សា `tau = 0.55` ប្រព័ន្ធនឹងកើត **High False Abstention Rate** (បដិសេធសំណួរមានចម្លើយពិត)។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="09-rag-pipeline-engineering/streaming-and-error-handling"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជាការបញ្ជូន event: sources (Citations) មុន event: delta (LLM Tokens) ជា Best Practice ក្នុង Streaming RAG?",
+      options: [
+        "ដើម្បីលាក់បាំងប្រភពឯកសារពីអ្នកប្រើ",
+        "Retrieval ចប់ក្នុង ~20-50 ms មុន LLM ចាប់ផ្តើម Generate ដូច្នេះ UI អាចបង្ហាញឯកសារយោងភ្លាមៗ និងកាត់បន្ថយ Perceived Latency",
+        "ព្រោះ LLM មិនអាច Generate tokens បានទេបើមិនផ្ញើ SSE sources មុន",
+        "ដើម្បីកាត់បន្ថយទំហំ Embedding vector"
+      ],
+      correctIndex: 1,
+      explanation: "ការបញ្ជូន Citations ភ្លាមៗផ្តល់ Feedback រហ័សដល់អ្នកប្រើខណៈកំពុងរង់ចាំ TTFT របស់ LLM។"
+    },
+    {
+      id: "q2",
+      prompt: "តើអ្វីជាប្រយោជន៍ពីរយ៉ាងនៃ Similarity Score Threshold Gate (max_score < tau) មុនពេលហៅ LLM?",
+      options: [
+        "បង្កើនទំហំ Context Window 2 ដង",
+        "ការពារ Hallucination លើសំណួរក្រៅ Domain និងសន្សំថ្លៃដើម + Latency ដោយមិនហៅ LLM ពេល Retrieval ខ្សោយ",
+        "ប្តូរ Cosine Similarity ទៅជា BM25",
+        "លុប Chunks ចាស់ៗចេញពី Vector DB"
+      ],
+      correctIndex: 1,
+      explanation: "Short-circuit abstention ទប់ស្កាត់មិនឱ្យ Context គ្មានប្រយោជន៍ចូល LLM និងសន្សំ 100% នៃ LLM token cost សម្រាប់សំណួរ Out-of-Scope។"
+    },
+    {
+      id: "q3",
+      prompt: "នៅពេល Nginx ឬ Reverse Proxy នៅពីមុខ FastAPI SSE Endpoint តើបញ្ហាអ្វីដែលតែងកើតឡើង ហើយដោះស្រាយដូចម្តេច?",
+      options: [
+        "Nginx ប្តូរ JSON ទៅជា XML",
+        "Nginx Buffer response ធ្វើឱ្យ Tokens មិនហូរ Real-time រហូតដល់ចប់; ត្រូវបន្ថែម Header X-Accel-Buffering: no",
+        "Nginx លុប Authorization header",
+        "Nginx ធ្វើឱ្យ Python ប្រើ Python 2"
+      ],
+      correctIndex: 1,
+      explanation: "Header X-Accel-Buffering: no បិទ proxy buffering ភ្លាមៗសម្រាប់ SSE stream។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើ Score Threshold tau ដែលប្រើលើ Dense Cosine អាចយកទៅប្រើជាមួយ Hybrid RRF Score ដោយផ្ទាល់បានទេ?">
+    **មិនបានទេ!** RRF score អាស្រ័យលើ Rank (Rank 1 តែងបាន $\approx 0.016$) មិនមែន Absolute similarity ទេ។ ត្រូវ Gate លើ **Dense Cosine** ឬ **Cross-Encoder Logit/Sigmoid** ជានិច្ច។
+  </Accordion>
+  <Accordion title="២. តើអ្នករចនា Graceful Degradation យ៉ាងដូចម្តេចប្រសិនបើ Vector DB Down?">
+    កុំឱ្យ LLM ឆ្លើយស្មាន! កំណត់ Short timeout + Circuit Breaker (`2s`), Fallback ទៅ Redis/Lexical cache បើមាន, ឬត្រឡប់ `503 / degraded_mode` event យ៉ាងច្បាស់លាស់។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **SSE Streaming (`sources -> delta -> done/error`)** កាត់បន្ថយ Perceived Latency និងបង្ហាញ Citations មុន Tokens។
+- **`X-Accel-Buffering: no`**, **Async `httpx`**, និង **Pre-stream Retries** គឺជាស្តង់ដារ FastAPI Production Streaming។
+- ឯកសារយោង៖ [FastAPI StreamingResponse](https://fastapi.tiangolo.com/advanced/custom-response/#streamingresponse), [MDN Server-Sent Events](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events)

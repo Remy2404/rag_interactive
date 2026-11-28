@@ -1,0 +1,291 @@
+---
+title: FastAPI Clean Architecture & Dependency Injection
+description: រចនា FastAPI Modular Monolith (Router -> Service -> Repository), Dependency Injection, Domain Exceptions និង JSON Structured Logging
+---
+
+<LessonProgress
+  lessonId="02-python-backend-engineering/fastapi-clean-architecture"
+  lessonTitle="Module 02 · Lesson 2: FastAPI Clean Architecture & Dependency Injection"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- រៀបចំ **FastAPI Layered Architecture** (`Router -> Service -> Repository`) ដោយគ្មាន Layer Leakage។
+- ប្រើ **`Depends()`** និង `typing.Protocol` សម្រាប់ Dependency Injection ដើម្បីងាយ Swap Implementation និង Test។
+- បង្កើត **Domain Exception Handlers** ដែលបម្លែង Business Errors ទៅជា Clean HTTP Status Codes ដោយមិនលេច Stack Trace។
+- អនុវត្ត **Structured JSON Logging** ភ្ជាប់ `request_id` គ្រប់ Request តាម Middleware។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ក្នុង RAG Tutorial ភាគច្រើន គេសរសេរ SQL Queries, Chunking Logic និង OpenRouter API Calls ទាំងអស់នៅក្នុង Route Handler `@app.post("/chat")` តែមួយ។ នៅពេលកម្មវិធីធំឡើង៖
+- មិនអាច Unit Test Service Logic ដោយគ្មាន Database ឬ HTTP Server បានទេ។
+- ការផ្លាស់ប្តូរពី Qdrant ទៅ pgvector ប៉ះពាល់ API Routes ទាំងមូល។
+- Logs ជា Plaintext មិនអាច Search តាម `request_id` ឬ `user_id` ក្នុង Production បានឡើយ។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m02-fastapi-clean-arch"
+  title="FastAPI Clean Layer Dependency Direction"
+  objective="បង្ហាញការបំបែកទំនួលខុសត្រូវរវាង HTTP Router, Service Layer, Repository និង Exception Middleware។"
+  origin="CLEAN ARCH"
+  nodes={[
+    { id: "router", label: "FastAPI Router", sublabel: "HTTP + Depends()", x: 48, y: 112, treatment: "input", tag: "API" },
+    { id: "service", label: "RAG Service", sublabel: "Business Rules", x: 328, y: 112, treatment: "focal", tag: "SVC" },
+    { id: "repo", label: "Repository Port", sublabel: "Data / Vector Access", x: 640, y: 48, treatment: "store", tag: "REPO" },
+    { id: "exc", label: "Exception + Log", sublabel: "JSON + request_id", x: 640, y: 184, treatment: "security", tag: "ERROR" },
+  ]}
+  edges={[
+    { id: "e1", from: "router", to: "service", label: "VALID DTO", kind: "primary" },
+    { id: "e2", from: "service", to: "repo", label: "PROTOCOL CALL" },
+    { id: "e3", from: "service", to: "exc", label: "DOMAIN ERROR", kind: "dashed" },
+  ]}
+  steps={[
+    { id: "s1", title: "Router ទទួល HTTP Request", explanation: "ផ្ទៀងផ្ទាត់ Pydantic DTO និង Inject Service តាម Depends()។ ហាមសរសេរ SQL ក្នុង Router។", activeNodeIds: ["router"], activeEdgeIds: [], formula: "@router.post('/chat', response_model=ChatOut)" },
+    { id: "s2", title: "Service Orchestration", explanation: "Service Layer អនុវត្ត Business Rules (Retrieval + Threshold Check + Generation) ដោយពឹងលើ Abstract Protocol។", activeNodeIds: ["router", "service"], activeEdgeIds: ["e1"], formula: "service.answer(req, current_user)" },
+    { id: "s3", title: "Repository Data Access", explanation: "Repository អនុវត្ត SQL/pgvector តែប៉ុណ្ណោះ ហើយមិនស្គាល់ HTTP Status Codes ទេ។", activeNodeIds: ["service", "repo"], activeEdgeIds: ["e2"], formula: "repo.search_chunks(query_vec, acl)" },
+    { id: "s4", title: "Global Exception & JSON Logging", explanation: "Middleware ភ្ជាប់ X-Request-ID ហើយ Exception Handler បម្លែង DomainError ទៅ JSON Error ស្អាត។", activeNodeIds: ["service", "exc"], activeEdgeIds: ["e3"], formula: "{'error': 'not_found', 'request_id': '...'}" },
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+| Layer | តួនាទី (Responsibility) | ហាមធ្វើ (Forbidden) |
+|---|---|---|
+| **Router (`api/`)** | Parse HTTP, Auth `Depends`, Map Response | Raw SQL, Prompt strings, Business rules |
+| **Service (`services/`)** | Orchestrate RAG, ACL check, Citation rules | Returning `HTTPException` or `JSONResponse` |
+| **Repository (`repositories/`)** | SQLAlchemy / `pgvector` queries only | Calling LLM APIs or Celery tasks |
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **FastAPI (`APIRouter`, `Depends`, `Request`)**: Async web framework ជាមួយ OpenAPI schema generation ស្វ័យប្រវត្តិ។
+- **Python `logging` + `contextvars`**: Structured JSON logging ដោយរក្សា `request_id` ឆ្លងកាត់ `async/await`។
+
+---
+
+## 6. ការដំឡើង និងបរិស្ថានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+cd labs/02-python-backend-engineering
+uv sync
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+import json
+import logging
+import uuid
+from contextvars import ContextVar
+from typing import Protocol
+
+from fastapi import APIRouter, Depends, FastAPI, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+
+request_id_ctx: ContextVar[str] = ContextVar("request_id", default="-")
+logger = logging.getLogger("rag_api")
+
+
+class DomainError(Exception):
+    def __init__(self, code: str, message: str, status_code: int = 400) -> None:
+        self.code = code
+        self.message = message
+        self.status_code = status_code
+        super().__init__(message)
+
+
+class KnowledgeRepoProtocol(Protocol):
+    def count_published(self) -> int: ...
+
+
+class InMemoryKnowledgeRepo:
+    def count_published(self) -> int:
+        return 12
+
+
+class HealthService:
+    def __init__(self, repo: KnowledgeRepoProtocol) -> None:
+        self.repo = repo
+
+    def get_status(self) -> dict[str, int | str]:
+        count = self.repo.count_published()
+        if count < 0:
+            raise DomainError("invalid_state", "Negative knowledge count", status_code=500)
+        return {"status": "ok", "published_items": count}
+
+
+def get_health_service() -> HealthService:
+    return HealthService(repo=InMemoryKnowledgeRepo())
+
+
+class StatusOut(BaseModel):
+    status: str
+    published_items: int
+
+
+router = APIRouter(prefix="/api/v1", tags=["system"])
+
+
+@router.get("/status", response_model=StatusOut)
+def read_status(service: HealthService = Depends(get_health_service)) -> StatusOut:
+    return StatusOut(**service.get_status())
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(title="RAG Academy Backend")
+
+    @app.middleware("http")
+    async def attach_request_id(request: Request, call_next):
+        rid = request.headers.get("X-Request-ID", str(uuid.uuid4()))
+        token = request_id_ctx.set(rid)
+        try:
+            response = await call_next(request)
+            response.headers["X-Request-ID"] = rid
+            logger.info(json.dumps({"request_id": rid, "path": request.url.path, "status": response.status_code}))
+            return response
+        finally:
+            request_id_ctx.reset(token)
+
+    @app.exception_handler(DomainError)
+    async def domain_error_handler(_: Request, exc: DomainError) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"code": exc.code, "message": exc.message, "request_id": request_id_ctx.get()},
+        )
+
+    app.include_router(router)
+    return app
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run uvicorn src.fastapi_app:app --reload
+curl -i http://127.0.0.1:8000/api/v1/status
+```
+
+*Illustrative Output:*
+
+```json
+{"status":"ok","published_items":12}
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+from fastapi.testclient import TestClient
+
+def test_status_endpoint_returns_request_id():
+    app = create_app()
+    client = TestClient(app)
+    res = client.get("/api/v1/status")
+    assert res.status_code == 200
+    assert res.json()["published_items"] == 12
+    assert "X-Request-ID" in res.headers
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **Blocking Event Loop ក្នុង `async def` Route**: បើហៅ Synchronous `requests.post()` ឬ CPU-heavy `SentenceTransformer.encode()` ផ្ទាល់ក្នុង `async def` វានឹង Block Server ទាំងមូល! ត្រូវប្រើ `async` (`httpx.AsyncClient`) ឬប្រើ `def` route / `run_in_threadpool` / Celery Worker។
+2. **Raise `HTTPException` ក្នុង Service Layer**: ធ្វើឱ្យ Service ជាប់ជាមួយ HTTP មិនអាចយកទៅប្រើក្នុង Celery Worker ឬ CLI បានទេ។ ត្រូវ Raise `DomainError` វិញ។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Error Hygiene**: Global Exception Handler កុំត្រឡប់ Raw SQL ឬ Python Traceback ទៅ Client (បង្ការ Information Disclosure)។
+- **Correlation**: ផ្ញើ `X-Request-ID` ឆ្លងពី Next.js -> FastAPI -> OpenTelemetry -> Logs។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+បន្ថែម `KnowledgeNotFoundError(DomainError)` ដែលត្រឡប់ `status_code=404` ហើយតេស្តតាម `TestClient`។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    ```python
+    class KnowledgeNotFoundError(DomainError):
+        def __init__(self, item_id: str) -> None:
+            super().__init__("knowledge_not_found", f"Item {item_id} not found.", status_code=404)
+    ```
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="02-python-backend-engineering/fastapi-clean-architecture"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជា Service Layer គួរ Raise `DomainError` ជំនួសឱ្យ FastAPI `HTTPException`?",
+      options: [
+        "ដើម្បីឱ្យ Service Layer ឯករាជ្យពី HTTP ហើយអាចប្រើឡើងវិញក្នុង Celery Workers ឬ CLI បាន",
+        "ព្រោះ HTTPException មិនដំណើរការក្នុង FastAPI",
+        "ព្រោះ Python មិនគាំទ្រ HTTP 404",
+        "ដើម្បីលុប Logging"
+      ],
+      correctIndex: 0,
+      explanation: "Service Layer កាន់ Business Rules មិនគួរស្គាល់ HTTP Framework ទេ។"
+    },
+    {
+      id: "q2",
+      prompt: "តើមានអ្វីកើតឡើងបើអ្នកហៅ Synchronous `time.sleep(5)` ឬ `requests.get()` នៅក្នុង `async def` FastAPI endpoint?",
+      options: [
+        "FastAPI បង្កើនល្បឿន ៥ ដង",
+        "វា Block Event Loop ធ្វើឱ្យ Concurrent Requests ផ្សេងទៀតគាំងរង់ចាំទាំងអស់",
+        "វាប្តូរទៅ Celery ស្វ័យប្រវត្តិ",
+        "គ្មានផលប៉ះពាល់អ្វីទេ"
+      ],
+      correctIndex: 1,
+      explanation: "Async event loop រត់លើ Thread តែមួយ; Blocking I/O ក្នុង async def បង្អាក់ Requests ទាំងអស់។"
+    },
+    {
+      id: "q3",
+      prompt: "តើ `ContextVar` មានប្រយោជន៍អ្វីសម្រាប់ `request_id` ក្នុង Async FastAPI?",
+      options: [
+        "រក្សាតម្លៃ request_id ដាច់ដោយឡែកសម្រាប់ Async Task/Coroutine នីមួយៗដោយមិនលាយឡំគ្នា",
+        "ផ្ទុក Embeddings ក្នុង RAM",
+        "បង្កើត Database Migration",
+        "ជំនួស Redis"
+      ],
+      correctIndex: 0,
+      explanation: "ContextVar គឺជា Async-safe equivalent នៃ Thread-local storage។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើ `Depends()` ក្នុង FastAPI ជួយដល់ Automated Testing យ៉ាងដូចម្តេច?">
+    តាមរយៈ `app.dependency_overrides[get_service] = lambda: fake_service` យើងអាចជំនួស DB ឬ LLM Client ពិតដោយ Fake/Mock ក្នុង Integration Tests ដោយមិនប៉ះកូដ Production។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- រក្សា Dependency Direction **`Router -> Service -> Repository`** និងប្រើ **`Depends()` + `DomainError`**។
+- **Official References**: [FastAPI Dependencies](https://fastapi.tiangolo.com/tutorial/dependencies/) · [FastAPI Bigger Applications](https://fastapi.tiangolo.com/tutorial/bigger-applications/)

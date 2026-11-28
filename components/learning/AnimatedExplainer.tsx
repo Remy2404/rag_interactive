@@ -1,18 +1,21 @@
 "use client";
 
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useState } from "react";
 import { SimulationBadge, type DataOrigin } from "./SimulationBadge";
 import { StepControls, type PlaybackSpeed } from "./StepControls";
+import { useSafeReducedMotion } from "./useSafeReducedMotion";
 
 export interface ExplainerStep {
-  id: string;
+  id?: string;
   title: string;
-  explanation: string;
+  explanation?: string;
+  description?: string;
   formula?: string;
   inputPreview?: string;
   outputPreview?: string;
-  visualBars?: readonly { label: string; value: number; highlight?: boolean }[];
+  visualBars?: readonly { label: string; value: number; highlight?: boolean; color?: string }[];
+  metrics?: readonly { label: string; value: number; highlight?: boolean; color?: string }[];
 }
 
 interface AnimatedExplainerProps {
@@ -30,7 +33,7 @@ export function AnimatedExplainer({
   origin = "simulated-toy",
   intervalMs = 2800,
 }: AnimatedExplainerProps) {
-  const prefersReducedMotion = Boolean(useReducedMotion());
+  const prefersReducedMotion = useSafeReducedMotion();
   const [stepIndex, setStepIndex] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [speed, setSpeed] = useState<PlaybackSpeed>(1);
@@ -118,7 +121,7 @@ export function AnimatedExplainer({
           const isActive = idx === stepIndex;
           return (
             <button
-              key={step.id}
+              key={step.id ?? `step-${idx}`}
               type="button"
               role="tab"
               aria-selected={isActive}
@@ -142,7 +145,7 @@ export function AnimatedExplainer({
       <div className="p-4">
         <AnimatePresence mode="wait">
           <motion.div
-            key={activeStep.id}
+            key={activeStep.id ?? `active-${stepIndex}`}
             initial={prefersReducedMotion ? false : { opacity: 0, y: 6 }}
             animate={{ opacity: 1, y: 0 }}
             exit={prefersReducedMotion ? undefined : { opacity: 0, y: -4 }}
@@ -154,7 +157,7 @@ export function AnimatedExplainer({
                 ជំហានទី {stepIndex + 1}៖ {activeStep.title}
               </h4>
               <p className="mt-1.5 mb-0 text-sm leading-relaxed text-fd-foreground/90">
-                {activeStep.explanation}
+                {activeStep.explanation ?? activeStep.description}
               </p>
             </div>
 
@@ -190,34 +193,40 @@ export function AnimatedExplainer({
               </div>
             ) : null}
 
-            {activeStep.visualBars && activeStep.visualBars.length > 0 ? (
-              <div className="space-y-2 rounded-md border border-fd-border bg-fd-background p-3">
-                {activeStep.visualBars.map((bar) => {
-                  const pct = Math.max(0, Math.min(100, Math.round(bar.value * 100)));
-                  return (
-                    <div key={bar.label} className="space-y-1">
-                      <div className="flex items-center justify-between font-mono text-xs">
-                        <span className="text-fd-foreground">{bar.label}</span>
-                        <span className="text-fd-muted-foreground">{bar.value.toFixed(3)}</span>
+            {(() => {
+              const bars = activeStep.visualBars ?? activeStep.metrics;
+              if (!bars || bars.length === 0) return null;
+              return (
+                <div className="space-y-2 rounded-md border border-fd-border bg-fd-background p-3">
+                  {bars.map((bar) => {
+                    const isPct = bar.value > 1;
+                    const pct = Math.max(0, Math.min(100, Math.round(isPct ? bar.value : bar.value * 100)));
+                    return (
+                      <div key={bar.label} className="space-y-1">
+                        <div className="flex items-center justify-between font-mono text-xs">
+                          <span className="text-fd-foreground">{bar.label}</span>
+                          <span className="text-fd-muted-foreground">
+                            {isPct ? `${bar.value}` : bar.value.toFixed(3)}
+                          </span>
+                        </div>
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-fd-muted">
+                          <motion.div
+                            initial={prefersReducedMotion ? false : { width: 0 }}
+                            animate={{ width: `${pct}%` }}
+                            transition={{ duration: prefersReducedMotion ? 0 : 0.28 }}
+                            className="h-full rounded-full"
+                            style={{
+                              backgroundColor:
+                                bar.color ?? (bar.highlight ? "var(--rag-match)" : "var(--rag-accent)"),
+                            }}
+                          />
+                        </div>
                       </div>
-                      <div className="h-2 w-full overflow-hidden rounded-full bg-fd-muted">
-                        <motion.div
-                          initial={prefersReducedMotion ? false : { width: 0 }}
-                          animate={{ width: `${pct}%` }}
-                          transition={{ duration: prefersReducedMotion ? 0 : 0.28 }}
-                          className="h-full rounded-full"
-                          style={{
-                            backgroundColor: bar.highlight
-                              ? "var(--rag-match)"
-                              : "var(--rag-accent)",
-                          }}
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : null}
+                    );
+                  })}
+                </div>
+              );
+            })()}
           </motion.div>
         </AnimatePresence>
       </div>

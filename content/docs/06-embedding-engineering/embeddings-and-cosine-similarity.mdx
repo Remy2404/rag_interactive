@@ -1,0 +1,241 @@
+---
+title: Embeddings & Cosine Similarity in Practice (Flagship)
+description: បំប្លែងអត្ថបទខ្មែរ-អង់គ្លេសទៅជា Normalized Vectors ដោយ Sentence Transformers, គណនា Cosine Similarity និងបង្កើត Semantic Ranking
+---
+
+<LessonProgress
+  lessonId="06-embedding-engineering/embeddings-and-cosine-similarity"
+  lessonTitle="Module 06 · Lesson 1: Embeddings & Cosine Similarity in Practice"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀន Flagship នេះ អ្នកនឹងអាច៖
+
+- ពន្យល់ពីរបៀប **Vector Embeddings** ចាប់យកអត្ថន័យ Semantic ឆ្លងភាសា (ខ្មែរ-អង់គ្លេស) នៅពេល Keyword Search បរាជ័យ។
+- គណនា **Cosine Similarity** ($\cos\theta$) និងការពារ **Zero-Vector Edge Case** ក្នុង Python + NumPy។
+- ប្រើប្រាស់ **`SentenceTransformer("BAAI/bge-m3")`** ជាមួយ `normalize_embeddings=True` សម្រាប់ Batch Encoding។
+- រៀបចំ Embedding Service Interface ត្រៀមបញ្ជូនទៅ **PostgreSQL + `pgvector`**។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ឯកសារគោលការណ៍ក្រុមហ៊ុនសរសេរថា *"Customers can request a full refund within 14 days of purchase."* ប៉ុន្តែអតិថិជនសួរថា *"តើខ្ញុំអាចប្តូរយកប្រាក់វិញបានទេ?"* ឬ *"How do I get my money back?"*។ SQL `LIKE '%refund%'` បរាជ័យទាំងស្រុងព្រោះគ្មានពាក្យ `"refund"` ក្នុងសំណួរ — Vector Embeddings ដាក់ប្រយោគដែលមានអត្ថន័យដូចគ្នាឱ្យមានមុំ $\theta$ ជិត $0^\circ$ ($\cos\theta \to 1.0$)។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m06-cosine-ranking"
+  title="ពីអត្ថបទទៅជា Cosine Ranking"
+  objective="បង្ហាញលំហូរទិន្នន័យ ៤ ដំណាក់កាលក្នុង Semantic Retrieval។"
+  origin="SEMANTIC SEARCH"
+  nodes={[
+    { id: "query", label: "Query Text", sublabel: "User Input (km/en)", x: 48, y: 56, treatment: "input", tag: "QUERY" },
+    { id: "embed", label: "Encoder Model", sublabel: "Text -> Vector", x: 304, y: 56, treatment: "backend", tag: "MODEL" },
+    { id: "compare", label: "Cosine Scorer", sublabel: "cos(a,b) = a.b / |a||b|", x: 560, y: 56, treatment: "focal", tag: "COSINE" },
+    { id: "rank", label: "Top-K Context", sublabel: "Best Ranked Chunks", x: 816, y: 56, treatment: "store", tag: "TOP-K" },
+  ]}
+  edges={[
+    { id: "e1", from: "query", to: "embed", label: "TOKENIZE" },
+    { id: "e2", from: "embed", to: "compare", label: "VECTOR Q", kind: "primary" },
+    { id: "e3", from: "compare", to: "rank", label: "SORT DESC" },
+  ]}
+  steps={[
+    { id: "s1", title: "ទទួលសំណួរ (Raw Query)", explanation: "បញ្ចូលសំណួរជាភាសាធម្មជាតិ ខ្មែរ ឬអង់គ្លេស។", activeNodeIds: ["query"], activeEdgeIds: [], formula: 'query = "How do I get my money back?"' },
+    { id: "s2", title: "បំប្លែងទៅជា Normalized Vector", explanation: "SentenceTransformer បម្លែងអត្ថបទទៅជា Unit Vector q ∈ ℝ^1024។", activeNodeIds: ["query", "embed"], activeEdgeIds: ["e1"], formula: "q = model.encode(query, normalize_embeddings=True)" },
+    { id: "s3", title: "គណនា Cosine Similarity", explanation: "គណនា cos(θ) រវាង Query vector និង Document vectors ក្នុង Vector Store។", activeNodeIds: ["embed", "compare"], activeEdgeIds: ["e2"], formula: "cos(q, d₁) = 0.997 vs cos(q, d₂) = 0.214" },
+    { id: "s4", title: "រៀបលំដាប់ Top-K", explanation: "ជ្រើស Chunks ដែលមាន Cosine Score ខ្ពស់បំផុតបញ្ជូនទៅ RAG Pipeline។", activeNodeIds: ["compare", "rank"], activeEdgeIds: ["e3"], formula: "Top-1: Refund Policy (0.997)" },
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+<AnimatedExplainer
+  title="ការគណនា Cosine Similarity តាមជំហាន"
+  objective="មើលរបៀបបំបែករូបមន្តជា ៤ ជំហានច្បាស់លាស់ និងផ្ទៀងផ្ទាត់តម្លៃលេខពិត។"
+  origin="exact-math"
+  steps={[
+    { id: "dot", title: "1. Dot Product (a · b)", explanation: "គុណធាតុនៅទីតាំងដូចគ្នា រួចបូកបញ្ចូលគ្នា: (3×6) + (4×8) = 50។", formula: "a · b = 50", inputPreview: "a=[3,4], b=[6,8]", outputPreview: "dot = 50" },
+    { id: "norms", title: "2. L2 Norms", explanation: "‖a‖ = 5, ‖b‖ = 10។", formula: "‖a‖=5, ‖b‖=10", inputPreview: "a=[3,4], b=[6,8]", outputPreview: "‖a‖·‖b‖ = 50" },
+    { id: "divide", title: "3. Divide by Norms", explanation: "50 / 50 = 1.000 (ទិសដៅដូចគ្នាបេះបិទ ទោះ b វែងជាង a ពីរដង!)។", formula: "cos(θ) = 1.000", outputPreview: "Parallel!", visualBars: [{ label: "cos(a,b) [6,8]", value: 1.0, highlight: true }, { label: "cos(a,c) [-4,3]", value: 0.0, highlight: false }] },
+  ]}
+/>
+
+សាកល្បងអន្តរកម្មលើ 2D Semantic Space, Unit Circle និង Cosine vs Euclidean Lab ខាងក្រោម៖
+
+<EmbeddingPlot />
+
+<VectorPlayground />
+
+<CosineSimilarityLab />
+
+$$
+\cos(\theta) = \frac{\mathbf{a} \cdot \mathbf{b}}{\|\mathbf{a}\|_2 \, \|\mathbf{b}\|_2}, \qquad
+\text{cosine\_distance} = 1 - \cos(\theta) \in [0, 2]
+$$
+
+*(សម្រាប់ Linear Algebra Proofs លម្អិត សូមមើល [Appendix A1](/docs/appendices/vectors-and-linear-algebra))។*
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **`sentence-transformers`**: Library ស្តង់ដារសម្រាប់ Load និង Batch-encode Embedding Models (`BAAI/bge-m3`, `all-MiniLM-L6-v2`)។
+- **NumPy (`np.ndarray`)**: Vectorized scoring (`doc_embs @ query_emb`)។
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+cd labs/06-embedding-engineering
+uv sync
+```
+
+*(ស្គ្រីប Pure Python ដូចក្នុង `examples/embeddings_cosine_similarity.py` ក៏អាចរត់បានដោយគ្មាន GPU ដែរ)*
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+import math
+from typing import Sequence
+import numpy as np
+
+
+def safe_cosine(a: Sequence[float], b: Sequence[float]) -> float:
+    if len(a) != len(b):
+        raise ValueError(f"Dimension mismatch: {len(a)} != {len(b)}")
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(x * x for x in b))
+    if na == 0.0 or nb == 0.0:
+        return 0.0
+    raw = sum(x * y for x, y in zip(a, b)) / (na * nb)
+    return max(-1.0, min(1.0, raw))
+
+
+def encode_with_sentence_transformers(model_name: str, texts: list[str]) -> np.ndarray:
+    from sentence_transformers import SentenceTransformer
+
+    model = SentenceTransformer(model_name)
+    return model.encode(texts, batch_size=32, normalize_embeddings=True, show_progress_bar=False)
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run python ../../examples/embeddings_cosine_similarity.py
+cd labs/06-embedding-engineering && uv run pytest -v
+```
+
+*Illustrative Output:*
+
+```text
+#1: RAG Long Doc (3x scale)    cos=0.9981
+#2: RAG Architecture           cos=0.9981
+#3: Kubernetes Pod             cos=0.4523
+#4: Fish Amok Recipe           cos=0.2029
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+def test_safe_cosine_handles_zero_vector_and_scale():
+    assert safe_cosine([0.0, 0.0], [1.0, 2.0]) == 0.0
+    assert safe_cosine([1.0, 2.0], [3.0, 6.0]) == 1.0
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **ប្រៀបធៀប Vectors ពី Model ខុសគ្នា**: Model នីមួយៗមាន Latent Space ផ្សេងគ្នា — ហាម Mix embeddings ពី `bge-m3` និង `text-embedding-3-small`។
+2. **NaN ពេល `doc_embs @ query_emb`**: កើតពី Empty string ឬ Zero vector — ត្រូវ Filter empty strings មុន Encode។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- Load `SentenceTransformer` តែ ១ ដងក្នុង Worker/App Lifespan ហើយបើក `batch_size=32` ពេល Ingestion។
+- កំណត់ `normalize_embeddings=True` ជានិច្ចដើម្បីប្រើ Fast Inner Product។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+គណនា $\cos(\theta)$ រវាង $\mathbf{u}=[1,2,2]$ និង $\mathbf{v}=[2,0,-1]$ រួចសាកល្បងបង្កើត Zero Vector ក្នុង `<CosineSimilarityLab />`។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    $\mathbf{u}\cdot\mathbf{v} = 2 + 0 - 2 = 0 \implies \cos(\theta) = 0$ ($\theta = 90^\circ$, Orthogonal)។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="06-embedding-engineering/embeddings-and-cosine-similarity"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ប្រសិនបើវ៉ិចទ័រ A = [2, 1] និង B = [6, 3] តើ Cosine Similarity រវាង A និង B ស្មើប៉ុន្មាន?",
+      options: [
+        "0.333",
+        "1.000 ព្រោះ B គឺជា A គុណនឹង 3 (ទិសដៅដូចគ្នាបេះបិទ)",
+        "0.000",
+        "-1.000"
+      ],
+      correctIndex: 1,
+      explanation: "Cosine Similarity វាស់តែមុំរវាងវ៉ិចទ័រ។ ដោយ B = 3A មុំគឺ 0° ដូច្នេះ cos(0°) = 1.000។"
+    },
+    {
+      id: "q2",
+      prompt: "ហេតុអ្វីបានជាការប្រើ Dot Product លើវ៉ិចទ័រមិនទាន់ L2-normalize អាចបង្កកំហុសក្នុង RAG?",
+      options: [
+        "Dot product មិនគាំទ្រលេខវិជ្ជមាន",
+        "ឯកសារដែលមាន Norm ធំខ្លាំងអាចឈ្នះឯកសារដែលមានអត្ថន័យត្រូវជាង",
+        "Dot product យឺតជាង 10x",
+        "ត្រឡប់ជាដឺក្រេ"
+      ],
+      correctIndex: 1,
+      explanation: "a · b = ‖a‖‖b‖cos(θ) ដូច្នេះ Norm ធំអាចបង្ខូចលំដាប់ Ranking។"
+    },
+    {
+      id: "q3",
+      prompt: "តើមានអ្វីកើតឡើងនៅពេល Vector Embeddings ត្រូវបាន L2-normalized (‖v‖ = 1)?",
+      options: [
+        "Cosine Similarity ស្មើនឹង Dot Product (a · b)",
+        "Cosine ក្លាយជា 0",
+        "ប្រើ Vector DB មិនបាន",
+        "វិមាត្រកាត់មក 2"
+      ],
+      correctIndex: 0,
+      explanation: "ពេល ‖a‖=‖b‖=1 ភាគបែងស្មើ 1 ដូច្នេះ cos(θ) = a · b។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើអាចប្រៀបធៀប Embedding ពី OpenAI និង BGE-M3 ដោយ Cosine Similarity បានទេ?">
+    **មិនបានទេ**។ Model នីមួយៗមាន Latent Coordinate System ផ្ទាល់ខ្លួន។ ការប្តូរ Model ត្រូវ Re-embed Corpus ទាំងមូល។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **Cosine Similarity** វាស់ភាពស្រដៀងនៃទិសដៅអត្ថន័យ; ប្រើ `normalize_embeddings=True` ក្នុង **Sentence Transformers** ដើម្បីប្រើ Dot Product ល្បឿនលឿន។
+- **Official References**: [Sentence Transformers Docs](https://www.sbert.net/) · [NumPy `linalg.norm`](https://numpy.org/doc/stable/reference/generated/numpy.linalg.norm.html)

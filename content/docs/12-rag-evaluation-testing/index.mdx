@@ -1,0 +1,45 @@
+---
+title: Module 12 · RAG Evaluation & Testing
+description: វាស់វែង និងធានាគុណភាព RAG ដោយមិនស្មាន៖ Retrieval Metrics (Recall@K, MRR, NDCG), Ragas Faithfulness & Answer Relevance, Golden Datasets + LangSmith និង CI/CD Quality Gates។
+---
+
+# Module 12 · RAG Evaluation & Testing
+
+<LessonOutlineBanner
+  moduleLabel="Module 12 · Core Engineering"
+  status="Implemented"
+  estimatedMinutes={180}
+  prerequisites={["Module 09 (RAG Pipeline)", "Module 11 (Agentic RAG)"]}
+/>
+
+ការកែប្រែ Chunk Size, Embedding Model ឬ Prompt ដោយគ្មាន Quantitative Evaluation គឺជាការស្មានងងឹតងងល់។ នៅក្នុង Module នេះ អ្នកនឹងបង្កើត **Deterministic Retrieval Evaluators**, **Ragas LLM-as-Judge Pipeline**, **Golden Datasets (KM + EN)** និង **GitHub Actions CI Quality Gates**។
+
+## មេរៀនក្នុង Module 12
+
+<Cards>
+  <Card
+    title="12.1 Retrieval Metrics: Recall@K, MRR & NDCG"
+    description="ការគណនា Hit Rate, Recall@K, MRR និង NDCG@K លើ Retrieval outputs ជាមួយ Pytest regression tests។"
+    href="/docs/12-rag-evaluation-testing/retrieval-metrics-recall-mrr-ndcg"
+  />
+  <Card
+    title="12.2 Ragas Faithfulness & Answer Relevance"
+    description="RAG Triad Evaluation ជាមួយ Ragas & OpenRouter, Claim Decomposition និង False-Positive Prevention។"
+    href="/docs/12-rag-evaluation-testing/generation-faithfulness-and-relevance"
+  />
+  <Card
+    title="12.3 Golden Datasets & LangSmith Eval"
+    description="ការបង្កើត Curated + Synthetic Golden Datasets ខ្មែរ/អង់គ្លេស, Unanswerable Cases និង LangSmith Experiment Tracking។"
+    href="/docs/12-rag-evaluation-testing/golden-datasets-and-synthetic-eval"
+  />
+  <Card
+    title="12.4 CI/CD Regression Testing for RAG"
+    description="បង្កើត Pytest Quality Gates និង GitHub Actions Workflow ដើម្បីទប់ស្កាត់ Regression មុន Merge PR។"
+    href="/docs/12-rag-evaluation-testing/ci-regression-testing-for-rag"
+  />
+</Cards>
+
+## លំហាត់ប្រតិបត្តិ (Lab 12)
+
+- Lab folder: `labs/12-rag-evaluation-testing/`
+- រត់ Evaluation suite (`Recall@5`, `MRR`, `Faithfulness`, CI threshold gate) លើ Golden Dataset ខ្មែរ + អង់គ្លេស។

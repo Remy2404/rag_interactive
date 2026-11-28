@@ -1,18 +1,22 @@
 {
-  "title": "RAG Academy",
+  "title": "RAG Academy v2.0",
   "pages": [
     "index",
-    "01-ai-fundamentals",
-    "02-mathematics",
-    "03-embedding-engineering",
+    "01-ai-llm-rag-fundamentals",
+    "02-python-backend-engineering",
+    "03-database-storage-engineering",
     "04-document-engineering",
-    "05-vector-databases",
-    "06-basic-rag",
-    "07-advanced-rag",
-    "08-agentic-rag",
-    "09-rag-evaluation",
-    "10-production-rag",
-    "11-enterprise-capstone",
-    "12-advanced-ai-specialization"
+    "05-chunking-engineering",
+    "06-embedding-engineering",
+    "07-vector-database-search",
+    "08-retrieval-reranking",
+    "09-rag-pipeline-engineering",
+    "10-advanced-rag-engineering",
+    "11-agentic-rag-engineering",
+    "12-rag-evaluation-testing",
+    "13-fullstack-rag-engineering",
+    "14-production-rag-engineering",
+    "15-enterprise-rag-capstone",
+    "appendices"
   ]
 }

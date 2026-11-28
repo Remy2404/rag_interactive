@@ -1,0 +1,429 @@
+---
+title: 7.3 Metadata Filtering & Hybrid Storage
+description: ការការពារ Top-K Collapse និង Multi-tenant Security Leak ដោយប្រើ Single-Stage Filtered HNSW, PostgreSQL Partial/GIN Indexes និង Mandatory ACL Pre-Filtering។
+---
+
+<LessonProgress
+  lessonId="07-vector-database-search/metadata-filtering-and-hybrid-storage"
+  lessonTitle="Module 07 · Lesson 3: Metadata Filtering & Hybrid Storage"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- ពន្យល់ពីមូលហេតុគណិតវិទ្យា និងប្រតិបត្តិការដែល **Post-Filtering** បង្កជា **Top-K Collapse** (ត្រឡប់លទ្ធផល 0)។
+- ប្រៀបធៀប **Post-Filtering**, **Naive Pre-Filtering**, **Single-Stage Filtered HNSW** និង **PostgreSQL Partial Indexes**។
+- អនុវត្ត **Server-Side ACL Pre-Filtering** ដើម្បីការពារ Data Leakage (IDOR / Cross-tenant prompt injection)។
+- សរសេរ SQL + Python Hybrid Storage filter ជាមួយ Automated `pytest` security tests។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ក្រុមហ៊ុន Enterprise មានឯកសារពីនាយកដ្ឋាន HR, Finance និង Engineering ក្នុង Database តែមួយ (500,000 chunks)។ វិស្វករបានសរសេរ Post-filter ដោយទាញ `Top-10` ពី Vector Search សិន រួចទើប `if chunk.tenant_id == user.tenant_id` នៅក្នុង Python។ បញ្ហាពីរបានកើតឡើង៖
+1. បើ User សួររកគោលការណ៍របស់ Tenant តូច (មានតែ 1% នៃទិន្នន័យ) Top-10 ច្រើនតែជារបស់ Tenant ធំទាំងអស់ ហើយក្រោយ Filter គឺ **ទទេស្អាត (0 chunks)**!
+2. កាន់តែធ្ងន់ធ្ងរ បើ Developer ភ្លេច Filter មួយកន្លែងក្នុង Reranker ឬ Cache key, ឯកសារសម្ងាត់ Finance លេចធ្លាយទៅ Tenant ផ្សេង។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m07-metadata-filter"
+  title="ការប្រៀបធៀប Post-Filtering ទល់នឹង Mandatory Pre-Filtered Search"
+  objective="មើលពីរបៀបដែល Pre-Filter + Inverted/GIN Bitmap ការពារ Top-K Collapse និង Cross-tenant Leakage។"
+  origin="ZERO-TRUST ACL"
+  nodes={[
+    { id: "req", label: "Auth Request", sublabel: "JWT tenant + groups", x: 48, y: 116, width: 160, treatment: "input", tag: "AUTH" },
+    { id: "acl", label: "GIN / B-Tree Mask", sublabel: "acl_principals && user", x: 312, y: 116, width: 168, treatment: "security", tag: "ACL" },
+    { id: "iter", label: "Filtered HNSW", sublabel: "iterative_scan mode", x: 592, y: 48, width: 168, treatment: "focal", tag: "HNSW" },
+    { id: "fallback", label: "Exact Subset Scan", sublabel: "If allowed <= 2,000", x: 592, y: 184, width: 168, treatment: "store", tag: "EXACT" },
+    { id: "out", label: "Verified Top-K", sublabel: "Zero leakage, full K", x: 864, y: 116, width: 160, treatment: "backend", tag: "SAFE" }
+  ]}
+  edges={[
+    { id: "e1", from: "req", to: "acl", label: "JWT CLAIMS", kind: "primary" },
+    { id: "e2", from: "acl", to: "iter", label: "LARGE SUBSET", kind: "primary" },
+    { id: "e3", from: "acl", to: "fallback", label: "TINY SUBSET", kind: "dashed" },
+    { id: "e4", from: "iter", to: "out", label: "COMPLETE K" },
+    { id: "e5", from: "fallback", to: "out", label: "100% RECALL", kind: "dashed" }
+  ]}
+  steps={[
+    {
+      title: "១. ទាញ Tenant & ACL Claims ពី Server Auth Context",
+      description: "មិនត្រូវទុកចិត្ត tenant_id ឬ role ដែល Client ផ្ញើក្នុង Request body ឡើយ។ Backend ទាញព័ត៌មានពិតពី JWT/Session។",
+      activeNodes: ["req"],
+      activeEdges: [],
+      badge: "Step 1 · Zero-Trust ACL"
+    },
+    {
+      title: "២. ច្រោះ Candidate Bitmaps តាម B-Tree / GIN Index",
+      description: "កំណត់ត្រឹមឯកសារដែល tenant_id ត្រូវគ្នា និង acl_principals មានសិទ្ធិអាន មុនពេលឬក្នុងពេលវាស់ Similarity។",
+      activeNodes: ["req", "acl"],
+      activeEdges: ["e1"],
+      badge: "Step 2 · Payload Filter"
+    },
+    {
+      title: "៣. Filtered HNSW ឬ Exact Scan Fallback",
+      description: "បើជួរដែលត្រូវ Filter នៅសល់ធំ (> 2,000) ប្រើ HNSW + iterative_scan។ បើសល់តិច (<= 2,000) ធ្វើ Exact Scan ដើម្បីបាន Recall 100% ក្រោម 1 ms។",
+      activeNodes: ["acl", "iter", "fallback"],
+      activeEdges: ["e2", "e3"],
+      badge: "Step 3 · Adaptive Planner"
+    },
+    {
+      title: "៤. ទទួលបាន Top-K ពេញលេញ និងសុវត្ថិភាព",
+      description: "គ្មាន Top-K Collapse និងធានាថាមិនមាន Chunk ក្រៅសិទ្ធិចូលដល់ Prompt Context របស់ LLM ឡើយ។",
+      activeNodes: ["iter", "fallback", "out"],
+      activeEdges: ["e4", "e5"],
+      badge: "Step 4 · Safe Top-K"
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+### គណិតវិទ្យានៃ Top-K Collapse ក្នុង Post-Filtering
+ឧបមា Metadata filter មាន Selectivity $s \in (0, 1]$ (ឧ. Tenant A មាន $1\%$ នៃឯកសារទាំងអស់, $s = 0.01$)។ បើយើងរត់ ANN ទាញ Top-$K$ សិនមុនពេល Filter (Post-filtering) ប្រូបាប៊ីលីតេដែលលទ្ធផលទាំង $K$ គ្មានឯកសារត្រូវ Filter សូម្បីមួយគឺ៖
+
+$$P(\text{hits} = 0) \approx (1 - s)^K$$
+
+សម្រាប់ $s = 0.01$ និង $K = 10$៖ $(0.99)^{10} \approx 0.904$ (**$90.4\%$ នៃ Queries ត្រឡប់ទទេ!**)។
+
+### យុទ្ធសាស្ត្រ ៤ ក្នុង Production Hybrid Storage
+1. **PostgreSQL Partial HNSW Indexes (សម្រាប់ Enterprise Tenants ធំៗ)**:
+   បង្កើត HNSW Index ដាច់ដោយឡែកសម្រាប់ Tenant ធំៗ ឬបំបែកតាម Partition (`PARTITION BY LIST (tenant_id)`)។ Query របស់ Tenant A ដើរតែលើ Index របស់ Tenant A ប៉ុណ្ណោះ។
+2. **pgvector `hnsw.iterative_scan = strict_order`**:
+   ដោះស្រាយបញ្ហា Dynamic filters (ដូចជា `department = 'hr' AND updated_after >= '2025-01-01'`) ដោយបន្តរុករក HNSW graph រហូតបានគ្រប់ `LIMIT K`។
+3. **Qdrant Native Payload Filtering (`m=0, payload_m=16`)**:
+   មិនសាងសង់ Global graph ឆ្លង Tenant ទេ ប៉ុន្តែសាងសង់ HNSW sub-graph ដាច់ក្នុង `tenant_id` នីមួយៗ — គ្មានបញ្ហា Graph Disconnection ឡើយ។
+4. **Adaptive Exact Fallback**:
+   នៅពេល Filtered subset មាន $\le 2,000$ chunks, Exact dot product ចំណាយពេលក្រោម `0.5 ms` និងផ្តល់ Recall `100%`។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **PostgreSQL `TEXT[]` + `GIN` Index**: ផ្ទុក `acl_principals` (ឧ. `ARRAY['tenant:acme', 'dept:hr', 'user:42']`) ហើយ Query ដោយ Operator `&&` (overlap)។
+- **PostgreSQL `JSONB` (`@>`)**: សម្រាប់ Metadata បត់បែន (`{"doc_type": "policy", "lang": "km"}`) ភ្ជាប់ជាមួយ `jsonb_path_ops` GIN index។
+- **Pydantic**: Enforce `AuthContext` នៅ API Boundary មុនបញ្ជូនទៅ Repository layer។
+
+---
+
+## 6. ការដំឡើង និងបរិស្ថានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+uv init filtered-search-lab --python 3.12
+cd filtered-search-lab
+uv add numpy pydantic pytest
+```
+
+*SQL DDL សម្រាប់ Production ACL & Hybrid Storage:*
+
+```sql
+ALTER TABLE document_chunks
+    ADD COLUMN IF NOT EXISTS acl_principals TEXT[] NOT NULL DEFAULT ARRAY['public'],
+    ADD COLUMN IF NOT EXISTS metadata JSONB NOT NULL DEFAULT '{}'::jsonb;
+
+CREATE INDEX IF NOT EXISTS idx_chunks_acl_gin
+    ON document_chunks USING gin (acl_principals);
+
+CREATE INDEX IF NOT EXISTS idx_chunks_meta_gin
+    ON document_chunks USING gin (metadata jsonb_path_ops);
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+កូដខាងក្រោមអនុវត្ត Hybrid Storage Engine ដែលមាន `AuthContext` validation, Inverted Payload Index, Adaptive Exact vs Candidate Search, និងការពារ IDOR (Poka-Yoke: ហាម Query ដោយគ្មាន `tenant_id`)៖
+
+```python
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+import numpy as np
+from pydantic import BaseModel, Field
+
+
+class AuthContext(BaseModel):
+    user_id: str = Field(min_length=1)
+    tenant_id: str = Field(min_length=1)
+    principals: frozenset[str] = Field(min_length=1)
+
+
+@dataclass(frozen=True)
+class StoredChunk:
+    chunk_id: str
+    tenant_id: str
+    acl_principals: frozenset[str]
+    language: str
+    text: str
+    embedding: np.ndarray
+
+
+class FilteredHybridStore:
+    """In-memory mirror of PostgreSQL pre-filtered vector search with strict ACL checks."""
+
+    def __init__(self) -> None:
+        self._chunks: list[StoredChunk] = []
+        self._by_tenant: dict[str, set[int]] = {}
+        self._by_principal: dict[str, set[int]] = {}
+        self._by_language: dict[str, set[int]] = {}
+
+    def upsert(self, chunk: StoredChunk) -> None:
+        norm = float(np.linalg.norm(chunk.embedding))
+        vec = (chunk.embedding / norm if norm > 0 else chunk.embedding).astype(np.float32)
+        normalized_chunk = StoredChunk(
+            chunk_id=chunk.chunk_id,
+            tenant_id=chunk.tenant_id,
+            acl_principals=chunk.acl_principals,
+            language=chunk.language,
+            text=chunk.text,
+            embedding=vec,
+        )
+        idx = len(self._chunks)
+        self._chunks.append(normalized_chunk)
+        self._by_tenant.setdefault(chunk.tenant_id, set()).add(idx)
+        self._by_language.setdefault(chunk.language, set()).add(idx)
+        for principal in chunk.acl_principals:
+            self._by_principal.setdefault(principal, set()).add(idx)
+
+    def search_pre_filtered(
+        self,
+        auth: AuthContext,
+        query_vec: np.ndarray,
+        top_k: int = 5,
+        language: str | None = None,
+    ) -> list[dict[str, Any]]:
+        # 1. Mandatory tenant isolation + principal intersection (Zero-Trust ACL)
+        tenant_ids = self._by_tenant.get(auth.tenant_id, set())
+        if not tenant_ids:
+            return []
+
+        acl_ids: set[int] = set()
+        for principal in auth.principals:
+            acl_ids |= self._by_principal.get(principal, set())
+
+        allowed = tenant_ids & acl_ids
+        if language is not None:
+            allowed &= self._by_language.get(language, set())
+
+        if not allowed:
+            return []
+
+        # 2. Exact scan on pre-filtered candidate bitmap (avoids Top-K Collapse)
+        q_norm = float(np.linalg.norm(query_vec))
+        q = (query_vec / q_norm if q_norm > 0 else query_vec).astype(np.float32)
+        cand_indices = sorted(allowed)
+        matrix = np.vstack([self._chunks[i].embedding for i in cand_indices])
+        scores = matrix @ q
+        top_order = np.argsort(scores)[::-1][:top_k]
+
+        return [
+            {
+                "chunk_id": self._chunks[cand_indices[pos]].chunk_id,
+                "tenant_id": self._chunks[cand_indices[pos]].tenant_id,
+                "language": self._chunks[cand_indices[pos]].language,
+                "score": round(float(scores[pos]), 4),
+                "text": self._chunks[cand_indices[pos]].text,
+            }
+            for pos in top_order
+        ]
+
+
+if __name__ == "__main__":
+    store = FilteredHybridStore()
+    store.upsert(
+        StoredChunk(
+            chunk_id="km-hr-1",
+            tenant_id="acme",
+            acl_principals=frozenset({"group:hr", "group:admin"}),
+            language="km",
+            text="គោលការណ៍ឈប់សម្រាកប្រចាំឆ្នាំ ១៨ ថ្ងៃសម្រាប់បុគ្គលិកពេញម៉ោង។",
+            embedding=np.array([0.92, 0.31, 0.12]),
+        )
+    )
+    store.upsert(
+        StoredChunk(
+            chunk_id="km-fin-1",
+            tenant_id="acme",
+            acl_principals=frozenset({"group:finance"}),
+            language="km",
+            text="របាយការណ៍ប្រាក់បៀវត្សគណៈគ្រប់គ្រងត្រីមាសទី ១។",
+            embedding=np.array([0.98, 0.15, 0.05]),
+        )
+    )
+    store.upsert(
+        StoredChunk(
+            chunk_id="other-tenant-1",
+            tenant_id="globex",
+            acl_principals=frozenset({"public", "group:hr"}),
+            language="km",
+            text="ឯកសារសម្ងាត់របស់ក្រុមហ៊ុន Globex។",
+            embedding=np.array([0.99, 0.01, 0.01]),
+        )
+    )
+
+    hr_user = AuthContext(
+        user_id="sopheak",
+        tenant_id="acme",
+        principals=frozenset({"group:hr", "public"}),
+    )
+    results = store.search_pre_filtered(hr_user, np.array([0.97, 0.20, 0.05]), top_k=3, language="km")
+    print("Pre-filtered ACL Search Hits:", results)
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run python filtered_hybrid_store.py
+```
+
+*Illustrative Output:*
+
+```text
+Pre-filtered ACL Search Hits: [{'chunk_id': 'km-hr-1', 'tenant_id': 'acme', 'language': 'km', 'score': 0.9901, 'text': 'គោលការណ៍ឈប់សម្រាកប្រចាំឆ្នាំ ១៨ ថ្ងៃសម្រាប់បុគ្គលិកពេញម៉ោង។'}]
+```
+
+ទោះបី `other-tenant-1` និង `km-fin-1` មាន cosine score ខ្ពស់ជាង `km-hr-1` ក៏ដោយ ក៏ Tenant isolation និង ACL intersection ច្រោះវាចេញទាំងស្រុងមុននឹងផ្តល់លទ្ធផល។
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+# test_filtered_hybrid_store.py
+import numpy as np
+from filtered_hybrid_store import AuthContext, FilteredHybridStore, StoredChunk
+
+
+def test_acl_blocks_cross_tenant_and_unauthorized_groups() -> None:
+    store = FilteredHybridStore()
+    store.upsert(
+        StoredChunk("doc-secret", "acme", frozenset({"group:finance"}), "en", "Payroll", np.array([1.0, 0.0]))
+    )
+    store.upsert(
+        StoredChunk("doc-globex", "globex", frozenset({"public"}), "en", "Globex", np.array([1.0, 0.0]))
+    )
+    store.upsert(
+        StoredChunk("doc-public", "acme", frozenset({"public"}), "en", "Handbook", np.array([0.8, 0.6]))
+    )
+
+    user = AuthContext(user_id="u1", tenant_id="acme", principals=frozenset({"public"}))
+    hits = store.search_pre_filtered(user, np.array([1.0, 0.0]), top_k=5)
+    assert [h["chunk_id"] for h in hits] == ["doc-public"]
+
+
+def test_post_filter_collapse_avoided_for_rare_language() -> None:
+    store = FilteredHybridStore()
+    for i in range(100):
+        store.upsert(
+            StoredChunk(f"en-{i}", "acme", frozenset({"public"}), "en", "EN doc", np.array([1.0, 0.0]))
+        )
+    store.upsert(
+        StoredChunk("km-only", "acme", frozenset({"public"}), "km", "ឯកសារខ្មែរ", np.array([0.5, 0.86]))
+    )
+    user = AuthContext(user_id="u1", tenant_id="acme", principals=frozenset({"public"}))
+    hits = store.search_pre_filtered(user, np.array([1.0, 0.0]), top_k=5, language="km")
+    assert len(hits) == 1
+    assert hits[0]["chunk_id"] == "km-only"
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **ទទួល `tenant_id` ពី Request JSON ដោយមិន Verify ទល់នឹង JWT (IDOR)**:
+   អ្នកវាយប្រហារអាចផ្លាស់ប្តូរ `"tenant_id": "competitor"` ក្នុង Body។ *ដំណោះស្រាយ*: ទាញ `tenant_id` និង `principals` ពី `Depends(get_current_user)` ប៉ុណ្ណោះ។
+2. **ដាក់ Vector Cache Key ដោយគ្មាន ACL Hash**:
+   បើ Cache `query -> answer` ដោយមិនរួមបញ្ចូល `(tenant_id, sorted(principals))`, User ទូទៅអាចទទួលបានចម្លើយពី Cache របស់ Admin។
+3. **ភ្លេច GIN Index លើ `acl_principals`**:
+   Operator `acl_principals && ARRAY[...]` នឹងធ្វើ Sequential scan លើ JSON/Array គ្រប់ជួរ។ ត្រូវពិនិត្យ `GIN` index ជាប្រចាំ។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Permission Sync Latency**: នៅពេលដកសិទ្ធិបុគ្គលិក (`group:finance` revoked) ត្រូវ Update `acl_principals` លើ Rows របស់ Document ភ្លាមៗ (មិនចាំបាច់ Re-embed vector ទេ)។
+- **Row-Level Security (RLS)**: អាចបន្ថែម PostgreSQL `ENABLE ROW LEVEL SECURITY` ជា Defense-in-depth បន្ទាប់ពី Application-layer `WHERE tenant_id = :tenant_id`។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. គណនាប្រូបាប៊ីលីតេដែល **Post-filtering Top-8** ត្រឡប់លទ្ធផល 0 នៅពេល Tenant តូចមួយមាន $2,500$ chunks ក្នុង Database សរុប $500,000$ chunks។
+2. បន្ថែម parameter `published_only: bool = True` ទៅក្នុង `FilteredHybridStore` ដើម្បីធានាថា Chunks ដែលមាន `status="draft"` មិនអាចបង្ហាញដល់ End-users ឡើយ។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    - Selectivity $s = \frac{2,500}{500,000} = 0.005$ ($0.5\%$); $P(\text{hits}=0) \approx (1 - 0.005)^8 \approx 0.9607$ (**$96.1\%$ ឱកាសត្រឡប់ទទេ!**)។
+    - សម្រាប់ `published_only`: រក្សា Inverted index `self._by_status: dict[str, set[int]]` រួច intersect `allowed &= self._by_status.get("published", set())` មុន Search។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="07-vector-database-search/metadata-filtering-and-hybrid-storage"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជា Post-Filtering (រត់ ANN Top-K សិន រួចទើប Apply WHERE filter) បរាជ័យខ្លាំងនៅពេល Filter Selectivity ទាប (ឧ. 1%)?",
+      options: [
+        "Cosine Similarity មិនដំណើរការជាមួយ String metadata ទេ",
+        "បេក្ខជន Top-K ភាគច្រើនឬទាំងអស់អាចជាឯកសារក្រៅ Filter ធ្វើឱ្យលទ្ធផលក្រោយច្រោះសល់តិចជាង K ឬទទេស្អាត",
+        "Post-Filtering ត្រូវការ RAM ច្រើនជាង FP32 10 ដង",
+        "វាបំផ្លាញ Embedding vector ដើម"
+      ],
+      correctIndex: 1,
+      explanation: "ពេល Selectivity s = 0.01 ឱកាសដែល Top-10 មានឯកសារខាងក្រៅ Filter ទាំងអស់គឺ (0.99)^10 ≈ 90.4% ដែលបង្កជា Top-K Collapse។"
+    },
+    {
+      id: "q2",
+      prompt: "ហេតុអ្វីបានជា Naive Pre-Filtering (គ្រាន់តែលាក់ Nodes ក្រៅ Filter ចោលក្នុង HNSW Graph ធម្មតា) អាចបំផ្លាញ Recall?",
+      options: [
+        "Nodes ក្រៅ Filter អាចដើរតួជាស្ពានតភ្ជាប់ (Graph Bridges) ដូច្នេះការកាត់ផ្តាច់វាធ្វើឱ្យផ្លូវដើរក្នុង HNSW ដាច់ជាបំណែកៗ",
+        "Inverted Index មិនអាចផ្ទុក Integer IDs បានទេ",
+        "HNSW ត្រូវការ Metadata Filter ដើម្បីគណនា Dot Product",
+        "Pre-Filtering តែងតែធ្វើឱ្យ Query ឆ្លើយជាភាសាខុស"
+      ],
+      correctIndex: 0,
+      explanation: "Single-Stage Filtered HNSW ដោះស្រាយដោយ Traverse ឆ្លងកាត់ Nodes ក្រៅ Filter ឬបង្កើត payload_m sub-graph links ហើយ Fallback ទៅ Brute-Force បើ subset តូច។"
+    },
+    {
+      id: "q3",
+      prompt: "ប្រសិនបើ Dataset មាន 2,000,000 chunks ហើយ Filter `user_id = 'u_99'` ច្រោះសល់តែ 450 chunks ប៉ុណ្ណោះ តើវិធីណាលឿនបំផុត និងមាន Recall 100%?",
+      options: [
+        "រត់ HNSW លើ 2,000,000 chunks ជាមួយ Top-5000 រួច Post-Filter",
+        "ប្រើ Payload Index រក 450 chunk IDs ជាមុន រួចធ្វើ Exact Brute-Force Scan លើ 450 chunks នោះ",
+        "មិនប្រើ Filter ហើយឱ្យ LLM ច្រោះដោយខ្លួនឯង",
+        "Rebuild HNSW Index ថ្មីសម្រាប់រាល់ User request"
+      ],
+      correctIndex: 1,
+      explanation: "Exact Scan លើ 450 vectors ចំណាយពេលក្រោម 0.5 ms និងផ្តល់ Recall 100% ដោយគ្មានហានិភ័យ Graph disconnection ឡើយ។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើអ្នករចនា Document-Level ACL (Access Control Lists) ក្នុង Enterprise RAG យ៉ាងដូចម្តេច?">
+    ឯកសារនីមួយៗភ្ជាប់ `tenant_id` និង `acl_principals: ["group:eng", "user:sopheak"]` ជាមួយ GIN index។ ពេល Query, Backend ទាញ principals ពិតពី JWT (មិនយកពី Request body) រួចដាក់ Mandatory Pre-Filter មុនឬក្នុងពេល Vector Scan។
+  </Accordion>
+  <Accordion title="២. តើ Single-Stage Filtered HNSW ដោះស្រាយបញ្ហា Correlation រវាង Vector និង Metadata យ៉ាងដូចម្តេច?">
+    Algorithms ដូចជា **pgvector `iterative_scan`**, **ACORN** ឬ **Qdrant Adaptive Filtered HNSW** បន្តដើរ 2-hop neighbors ឬប្រើ `payload_m` sub-graph ដើម្បីកុំឱ្យ Graph ដាច់ផ្លូវ ហើយ Fallback ទៅ Exact Bitmap Scan នៅពេល Subset តូច។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **Post-Filtering** បង្កជា **Top-K Collapse** ($(1-s)^K$) ពេល Filter រឹតត្បិត; គួរប្រើ `iterative_scan`, Partial Index ឬ Exact Fallback។
+- **Mandatory Pre-Filtering** លើ `tenant_id` និង `acl_principals` ពី Server Auth Context គឺជាខែលការពារសុវត្ថិភាពស្នូល។
+- ឯកសារយោង៖ [Qdrant Filtering & Payload Indexes](https://qdrant.tech/documentation/concepts/filtering/), [PostgreSQL GIN Indexes](https://www.postgresql.org/docs/current/gin.html)

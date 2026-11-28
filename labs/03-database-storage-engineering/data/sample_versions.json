@@ -1,0 +1,4 @@
+[
+  {"tenant_id": "acme", "doc_key": "hr-policy-km", "version": 1, "status": "published", "text": "បុគ្គលិកទទួលបាន ១៨ ថ្ងៃឈប់សម្រាក។"},
+  {"tenant_id": "acme", "doc_key": "hr-policy-km", "version": 2, "status": "draft", "text": "DRAFT: ២៥ ថ្ងៃ (មិនទាន់អនុម័ត)។"}
+]

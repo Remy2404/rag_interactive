@@ -1,0 +1,55 @@
+---
+title: Module 14 · Production RAG Engineering
+description: ប្រតិបត្តិការ Production RAG៖ Redis Caching & Model Tiering, PII & ACL Security, OpenTelemetry + Prometheus + Grafana + LangSmith, Blue-Green Index Scaling, Docker + Nginx + CI/CD និង System Architecture។
+---
+
+# Module 14 · Production RAG Engineering
+
+<LessonOutlineBanner
+  moduleLabel="Module 14 · Core Engineering"
+  status="Implemented"
+  estimatedMinutes={240}
+  prerequisites={["Module 12 (RAG Evaluation)", "Module 13 (Full-Stack RAG)"]}
+/>
+
+ប្រព័ន្ធ RAG ដែលដំណើរការល្អលើ Laptop អាចដួលរលំនៅពេលមាន User ៥០០ នាក់ប្រើព្រមគ្នា ចំណាយថ្លៃ LLM ហួសកំណត់ ឬលេចធ្លាយទិន្នន័យសម្ងាត់។ នៅក្នុង Module នេះ អ្នកនឹងបំពាក់សមាសធាតុ Production Operations ទាំងអស់៖ **Redis Caching**, **PII Redaction & Zero-Trust ACLs**, **OpenTelemetry + Prometheus + Grafana + LangSmith**, **Blue-Green Index Migrations**, និង **Docker Compose + Nginx + Linux + GitHub Actions Deployment**។
+
+## មេរៀនក្នុង Module 14
+
+<Cards>
+  <Card
+    title="14.1 Latency, Redis Caching & Cost Optimization"
+    description="Exact Cache, ACL-Scoped Semantic Cache (Redis), OpenRouter Model Routing និង SLA Tail Latency។"
+    href="/docs/14-production-rag-engineering/latency-caching-and-cost-optimization"
+  />
+  <Card
+    title="14.2 Security, PII Redaction & ACL Filtering"
+    description="Input/Output Guardrails, Regex/Presidio PII Redaction, Indirect Prompt Injection Defense និង Zero-Trust ACLs។"
+    href="/docs/14-production-rag-engineering/security-pii-and-acl-filtering"
+  />
+  <Card
+    title="14.3 Observability: OTel, Prometheus, Grafana & LangSmith"
+    description="Distributed Tracing (OpenTelemetry), Prometheus RED Metrics, Grafana Dashboards និង Feedback Loops។"
+    href="/docs/14-production-rag-engineering/observability-tracing-and-feedback"
+  />
+  <Card
+    title="14.4 Scaling, Blue-Green Index Updates & SLAs"
+    description="Zero-Downtime Blue-Green Alias/Index Swaps, Connection Pooling, Circuit Breakers និង SLO Error Budgets។"
+    href="/docs/14-production-rag-engineering/scaling-index-updates-and-slas"
+  />
+  <Card
+    title="14.5 Docker, Nginx, Linux & GitHub Actions CI/CD"
+    description="Multi-stage Dockerfiles, Docker Compose Production Stack, Nginx Reverse Proxy (SSE) និង Automated Deployments។"
+    href="/docs/14-production-rag-engineering/docker-nginx-and-ci-cd"
+  />
+  <Card
+    title="14.6 End-to-End RAG System Architecture"
+    description="ស្ថាបត្យកម្ម Enterprise FAQ RAG ទាំងស្រុងជាមួយ SystemArchitectureDiagram ពី Nginx/UI រហូតដល់ Celery និង pgvector។"
+    href="/docs/14-production-rag-engineering/end-to-end-rag-system-architecture"
+  />
+</Cards>
+
+## លំហាត់ប្រតិបត្តិ (Lab 14)
+
+- Lab folder: `labs/14-production-rag-engineering/`
+- អនុវត្ត ACL-safe Cache + PII Redactor + Prometheus Metrics Exporter + Docker/Nginx validation tests។

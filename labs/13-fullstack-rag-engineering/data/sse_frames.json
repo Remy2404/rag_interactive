@@ -1,0 +1,5 @@
+[
+  "event: sources\ndata: {\"sources\": [{\"chunk_id\": \"hr-1\", \"score\": 0.91}]}\n\n",
+  "event: delta\ndata: {\"text\": \"សួស្តី! បុគ្គលិក\"}\n\n",
+  "event: done\ndata: {\"abstained\": false}\n\n"
+]

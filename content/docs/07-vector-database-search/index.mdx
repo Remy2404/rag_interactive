@@ -1,0 +1,45 @@
+---
+title: Module 07 · Vector Database & Search Engineering
+description: រចនា និងប្រតិបត្តិការ Vector Indexes (HNSW, IVFFlat, pgvector, Qdrant) ជាមួយ Metadata Filtering, Memory Budgeting និង Hybrid Storage។
+---
+
+# Module 07 · Vector Database & Search Engineering
+
+<LessonOutlineBanner
+  moduleLabel="Module 07 · Core Engineering"
+  status="Implemented"
+  estimatedMinutes={180}
+  prerequisites={["Module 03 (PostgreSQL & pgvector)", "Module 06 (Embedding Engineering)"]}
+/>
+
+នៅក្នុង Module នេះ អ្នកនឹងបំលែង `pgvector` ពីតារាងសាកល្បងទៅជា Search Infrastructure ដែលធន់នឹង Traffic ពិតប្រាកដ៖ ចាប់ពីការជ្រើសរើស **HNSW vs IVFFlat**, ការគណនា **RAM / Index Build Time**, ការបង្ការ **Post-Filtering Empty Results** រហូតដល់ការប្រៀបធៀប **PostgreSQL + pgvector vs Qdrant**។
+
+## មេរៀនក្នុង Module 07
+
+<Cards>
+  <Card
+    title="7.1 ANN Algorithms (HNSW & IVFFlat)"
+    description="ការផ្លាស់ប្តូរពី Exact Scan O(N) ទៅ HNSW Graph និង IVFFlat Clustering ព្រមទាំង Recall vs Latency tuning។"
+    href="/docs/07-vector-database-search/ann-algorithms-hnsw-ivf"
+  />
+  <Card
+    title="7.2 pgvector Indexes & Operations"
+    description="ការបង្កើត CREATE INDEX CONCURRENTLY, maintenance_work_mem, hnsw.ef_search និង Vacuum/Reindex operations។"
+    href="/docs/07-vector-database-search/pgvector-indexes-and-operations"
+  />
+  <Card
+    title="7.3 Metadata Filtering & Hybrid Storage"
+    description="Pre-filtering, Post-filtering, Iterative Scan និង Partial Indexes សម្រាប់ Multi-tenant ACLs។"
+    href="/docs/07-vector-database-search/metadata-filtering-and-hybrid-storage"
+  />
+  <Card
+    title="7.4 pgvector, Qdrant & Vector Stores"
+    description="Architecture comparison, connection pooling, payload indexing និងការសម្រេចចិត្តជ្រើសរើស Vector Store។"
+    href="/docs/07-vector-database-search/pgvector-qdrant-and-vector-stores"
+  />
+</Cards>
+
+## លំហាត់ប្រតិបត្តិ (Lab 07)
+
+- Lab folder: `labs/07-vector-database-search/`
+- បង្កើត `HNSW` index, measure Recall@10 vs `ef_search`, benchmark pre-filter vs iterative scan លើទិន្នន័យ FAQ ជាភាសាខ្មែរ និងអង់គ្លេស។

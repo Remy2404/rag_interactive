@@ -1,0 +1,5 @@
+[
+  {"id": "km-leave", "text": "ការឈប់សម្រាកប្រចាំឆ្នាំសម្រាប់បុគ្គលិក", "topic": "hr"},
+  {"id": "en-leave", "text": "Annual paid vacation leave for employees", "topic": "hr"},
+  {"id": "en-vpn", "text": "Configure WireGuard VPN and hardware MFA", "topic": "security"}
+]

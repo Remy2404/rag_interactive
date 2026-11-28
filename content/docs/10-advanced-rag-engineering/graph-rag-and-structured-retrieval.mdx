@@ -1,0 +1,345 @@
+---
+title: 10.3 GraphRAG & Structured Retrieval
+description: ស្ថាបត្យកម្ម GraphRAG (Entity-Relation Graph Traversal & Community Summaries) និង Read-Only Text-to-SQL Routing ជាមួយ AST Security Guardrails។
+---
+
+<LessonProgress
+  lessonId="10-advanced-rag-engineering/graph-rag-and-structured-retrieval"
+  lessonTitle="Module 10 · Lesson 3: GraphRAG & Structured Retrieval"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- វិភាគមូលហេតុដែល Flat Vector Chunk Search បរាជ័យលើសំណួរ **Global Summarization**, **Connected Multi-Hop** និង **Exact Aggregations (`SUM`/`COUNT`/`AVG`)**។
+- ពន្យល់ស្ថាបត្យកម្ម **GraphRAG** (Entity-Relation Extraction, Leiden Communities, Local vs Global Search)។
+- រចនា **Read-Only Text-to-SQL Routing** ជាមួយ Table Allowlist, `SELECT`-only AST check និង Tenant RLS۔
+- សរសេរ Entity-Graph K-Hop Traversal & Safe SQL Validator ក្នុង Python + Pytest។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ប្រព័ន្ធ Vector RAG តែងបរាជ័យលើសំណួរ ៣ ប្រភេទ៖
+1. **Global Theme**: *"តើនិន្នាការត្អូញត្អែរធំៗទូទាំងសារអតិថិជន ១០,០០០ ច្បាប់មានអ្វីខ្លះ?"* (Top-5 chunks មើលមិនឃើញព្រៃឈើទាំងមូល)។
+2. **Connected Entity Hop**: *"Vendor ណាផ្គត់ផ្គង់ឱ្យគម្រោងគ្រប់គ្រងដោយ Finance ហើយធ្លាប់ពន្យារពេល?"* (ព័ត៌មានរាយប៉ាយលើ ៣ ឯកសារ)។
+3. **Exact Aggregation**: *"តើចំណូលសរុប (`SUM`) នៃត្រីមាសទី ១ ឆ្នាំ 2026 ស្មើប៉ុន្មាន?"* (Vector Search មិនអាចបូកលេខ DB បានទេ)។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m10-graph-sql"
+  title="Hybrid GraphRAG & Structured SQL Architecture"
+  objective="តម្រង់ទិសសំណួរទៅ Vector Search, Knowledge Graph Traversal ឬ Parameterized Read-Only SQL តាមរចនាសម្ព័ន្ធទិន្នន័យ។"
+  origin="GRAPH & SQL"
+  nodes={[
+    { id: "q", label: "Query Analyzer", sublabel: "Classify Query Shape", x: 48, y: 116, width: 160, treatment: "input", tag: "ROUTE" },
+    { id: "graph", label: "Knowledge Graph", sublabel: "Entities + 2-Hop", x: 352, y: 48, width: 168, treatment: "focal", tag: "GRAPH" },
+    { id: "sql", label: "Read-Only SQL", sublabel: "AST Guard + SELECT", x: 352, y: 184, width: 168, treatment: "security", tag: "SQL" },
+    { id: "synth", label: "Answer Synthesizer", sublabel: "Merge Grounded Facts", x: 660, y: 116, width: 168, treatment: "backend", tag: "SYNTH" }
+  ]}
+  edges={[
+    { id: "e1", from: "q", to: "graph", label: "MULTI-HOP", kind: "primary" },
+    { id: "e2", from: "q", to: "sql", label: "NEED METRICS", kind: "link" },
+    { id: "e3", from: "graph", to: "synth", label: "ENTITY PATHS", kind: "primary" },
+    { id: "e4", from: "sql", to: "synth", label: "VERIFIED ROWS", kind: "link" }
+  ]}
+  steps={[
+    {
+      title: "១. វិភាគប្រភេទសំណួរ (Global vs Relational vs Numeric)",
+      description: "Query Analyzer សម្គាល់ថាតើត្រូវការ Entity-hop traversal, Community summaries ឬ SQL aggregation។",
+      activeNodes: ["q"],
+      activeEdges: [],
+      badge: "Step 1 · Route"
+    },
+    {
+      title: "២. Knowledge Graph Traversal (Local / Global)",
+      description: "ដើរ 1-2 hops តាម Entities (Vendor -> Project -> Department) ឬ Map-Reduce លើ Community Summaries។",
+      activeNodes: ["q", "graph"],
+      activeEdges: ["e1"],
+      badge: "Step 2 · Graph"
+    },
+    {
+      title: "៣. Validated Read-Only Text-to-SQL",
+      description: "រត់ Query ដែលឆ្លងកាត់ SELECT-only AST Guardrail, Table Allowlist, LIMIT និង Tenant isolation។",
+      activeNodes: ["graph", "sql"],
+      activeEdges: ["e2"],
+      badge: "Step 3 · SQL Guard"
+    },
+    {
+      title: "៤. សំយោគចម្លើយចុងក្រោយ",
+      description: "រួមបញ្ចូល Entity paths + Numeric rows ទៅជាចម្លើយដែលផ្ទៀងផ្ទាត់បាន 100%។",
+      activeNodes: ["sql", "synth"],
+      activeEdges: ["e3"],
+      badge: "Step 4 · Synthesize"
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+### ១. GraphRAG Local vs Global Search
+- **Indexing**: ទាញ `(Subject, Relation, Object)` triplets -> រួមបញ្ចូល Entity Resolution (`"OpenAI"` == `"OpenAI Inc."`) -> បង្កើត Communities (Leiden) -> សង្ខេប Communities ទុកជាមុន។
+- **Local Search**: K-hop traversal ជុំវិញ Entity គោលដៅ + Chunks ពាក់ព័ន្ធ (ល្អសម្រាប់ Multi-hop)។
+- **Global Search**: Map-Reduce លើ Community Summaries (ល្អសម្រាប់ Corpus-wide themes)។
+- **Cost Warning**: Indexing GraphRAG ចំណាយ LLM calls ច្រើន ($10\times$–$50\times$ ជាង Vector RAG); កុំប្រើវាបើ Fact Lookup ធម្មតាគ្រប់គ្រាន់ហើយ!
+
+### ២. Text-to-SQL Defense-in-Depth
+ហាមពឹងលើ Prompt `"Only write SELECT queries"` តែមួយមុខ! ត្រូវការស្រទាប់ការពារ ៤៖
+1. Read-Only PostgreSQL Role (`GRANT SELECT ON ...`)।
+2. SQL AST Validation (`sqlglot`) អនុញ្ញាតតែ Single `SELECT` statement និង Tables ក្នុង Allowlist។
+3. Mandatory `LIMIT` injection + `statement_timeout = '3s'`។
+4. Row-Level Security (`tenant_id`) នៅកម្រិត Database Session។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **PostgreSQL Recursive CTE / Graph Table (`edges(src, rel, dst)`)** ឬ **LightRAG / Microsoft GraphRAG** (សម្រាប់ Graph workloads)។
+- **`sqlglot`** (Python SQL AST parser) សម្រាប់ Validation ជំនួស Regex។
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+uv init graph-sql-lab --python 3.12
+cd graph-sql-lab
+uv add pydantic pytest
+# Optional AST validator សម្រាប់ Production SQL:
+# uv add sqlglot
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+from __future__ import annotations
+
+import re
+from collections import defaultdict, deque
+from pydantic import BaseModel
+
+
+class GraphEdge(BaseModel):
+    src: str
+    relation: str
+    dst: str
+
+
+class MiniKnowledgeGraph:
+    """In-memory property graph supporting bounded K-hop traversal against super-node explosion."""
+
+    def __init__(self, edges: list[GraphEdge]) -> None:
+        self.adj: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        for e in edges:
+            self.adj[e.src].append((e.relation, e.dst))
+            self.adj[e.dst].append((f"rev_{e.relation}", e.src))
+
+    def k_hop_paths(
+        self,
+        start_entity: str,
+        max_hops: int = 2,
+        max_degree_per_node: int = 20,
+    ) -> list[str]:
+        if start_entity not in self.adj:
+            return []
+        visited = {start_entity}
+        queue: deque[tuple[str, int]] = deque([(start_entity, 0)])
+        triplets: list[str] = []
+
+        while queue:
+            node, depth = queue.popleft()
+            if depth >= max_hops:
+                continue
+            for rel, nbr in self.adj[node][:max_degree_per_node]:
+                triplets.append(f"({node}) -[{rel}]-> ({nbr})")
+                if nbr not in visited:
+                    visited.add(nbr)
+                    queue.append((nbr, depth + 1))
+        return triplets
+
+
+ALLOWED_TABLES = {"sales_orders", "faq_analytics"}
+FORBIDDEN_SQL_KEYWORDS = re.compile(
+    r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|GRANT|CREATE|EXEC|ATTACH|COPY)\b",
+    re.IGNORECASE,
+)
+
+
+def validate_readonly_sql(sql: str, allowed_tables: set[str] = ALLOWED_TABLES) -> str:
+    """Validate LLM-generated SQL before execution (SELECT-only, allowlist tables, enforce LIMIT)."""
+    cleaned = sql.strip().rstrip(";")
+    if not cleaned.upper().startswith("SELECT"):
+        raise ValueError("Only SELECT queries are permitted")
+    if ";" in cleaned or "--" in cleaned or "/*" in cleaned:
+        raise ValueError("Multiple statements and SQL comments are disallowed")
+    if FORBIDDEN_SQL_KEYWORDS.search(cleaned):
+        raise ValueError("Forbidden DDL/DML keyword detected")
+
+    # Verify every FROM/JOIN table exists in allowlist
+    referenced = re.findall(r"\b(?:FROM|JOIN)\s+([a-zA-Z_][a-zA-Z0-9_]*)", cleaned, re.IGNORECASE)
+    if not referenced:
+        raise ValueError("Query must reference an allowlisted table")
+    for tbl in referenced:
+        if tbl.lower() not in allowed_tables:
+            raise ValueError(f"Table '{tbl}' is not in allowlist")
+
+    if not re.search(r"\bLIMIT\s+\d+\b", cleaned, re.IGNORECASE):
+        cleaned = f"{cleaned} LIMIT 100"
+    return cleaned
+
+
+if __name__ == "__main__":
+    kg = MiniKnowledgeGraph([
+        GraphEdge(src="Finance_Dept", relation="MANAGES", dst="Project_Apollo"),
+        GraphEdge(src="Project_Apollo", relation="USES_VENDOR", dst="CloudHost_KH"),
+        GraphEdge(src="CloudHost_KH", relation="HAD_INCIDENT", dst="Delay_Q1"),
+    ])
+    print("2-Hop Graph Context:", kg.k_hop_paths("Finance_Dept", max_hops=2))
+    safe_sql = validate_readonly_sql("SELECT region, SUM(amount) FROM sales_orders GROUP BY region")
+    print("Validated SQL:", safe_sql)
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run python graph_sql_router.py
+```
+
+*Illustrative Output:*
+```text
+2-Hop Graph Context: ['(Finance_Dept) -[MANAGES]-> (Project_Apollo)', '(Project_Apollo) -[USES_VENDOR]-> (CloudHost_KH)']
+Validated SQL: SELECT region, SUM(amount) FROM sales_orders GROUP BY region LIMIT 100
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+# test_graph_sql_router.py
+import pytest
+from graph_sql_router import GraphEdge, MiniKnowledgeGraph, validate_readonly_sql
+
+
+def test_k_hop_discovers_indirect_vendor_link() -> None:
+    kg = MiniKnowledgeGraph([
+        GraphEdge(src="Finance", relation="MANAGES", dst="Apollo"),
+        GraphEdge(src="Apollo", relation="USES", dst="VendorX"),
+    ])
+    paths = kg.k_hop_paths("Finance", max_hops=2)
+    assert any("VendorX" in p for p in paths)
+
+
+def test_sql_validator_blocks_injection_and_non_allowlisted_tables() -> None:
+    with pytest.raises(ValueError):
+        validate_readonly_sql("DROP TABLE sales_orders")
+    with pytest.raises(ValueError):
+        validate_readonly_sql("SELECT * FROM users")  # Sensitive table not allowlisted
+    with pytest.raises(ValueError):
+        validate_readonly_sql("SELECT * FROM sales_orders; DELETE FROM sales_orders")
+
+    ok = validate_readonly_sql("SELECT COUNT(*) FROM sales_orders")
+    assert ok.endswith("LIMIT 100")
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **ប្រើ Regex តែមួយមុខក្នុង Production Text-to-SQL**: Regex អាចត្រូវគេបំភាន់ដោយ Nested CTE ឬ SQL Dialect tricks; ក្នុង Production ត្រូវប្រើ `sqlglot` AST Parser + Read-Only DB Role + RLS។
+2. **Entity Resolution ខ្សោយក្នុង GraphRAG**: `"OpenAI"` និង `"OpenAI Inc."` បែកជា ២ Nodes ដាច់ពីគ្នា ធ្វើឱ្យ Multi-hop traversal ដាច់ខ្សែ។
+3. **បញ្ចូល Schema 150 តារាងចូល Prompt ទាំងអស់**: ត្រូវធ្វើ **Schema Retrieval (Table RAG)** ទាញតែ Top-5 tables ពាក់ព័ន្ធមុនឱ្យ LLM សរសេរ SQL។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Multi-Tenant RLS**: ដាក់ PostgreSQL Row-Level Security (`SET LOCAL app.tenant_id = :tid`) លើ Read-Only SQL Connection ជានិច្ច។
+- **Graph Hub Protection**: `max_degree_per_node` ការពារ Super-nodes (ដូចជា Entity `"Company"`) កុំឱ្យផ្ទុះ Context tokens ពេល 2-hop traversal។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. ចាត់ថ្នាក់សំណួរទៅជា `Vector RAG`, `GraphRAG Global`, ឬ `Text-to-SQL`:
+   - (ក) *"ចំណូលមធ្យមក្នុង ១ ការបញ្ជាទិញនៅខែមករា 2026?"*
+   - (ខ) *"គោលការណ៍ Password Rotation?"*
+   - (គ) *"និន្នាការត្អូញត្អែរធំៗទូទាំង ១០,០០០ tickets?"*
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    - (ក) **Text-to-SQL** (`AVG(amount)`), (ខ) **Vector RAG**, (គ) **GraphRAG Global** (Community summaries Map-Reduce)។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="10-advanced-rag-engineering/graph-rag-and-structured-retrieval"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជា Flat Vector Search (Top-5 Chunks) បរាជ័យលើសំណួរ Global Summarization ដូចជា 'តើនិន្នាការធំៗក្នុងឯកសារ 5,000 ច្បាប់មានអ្វីខ្លះ?'",
+      options: [
+        "ព្រោះ Cosine Similarity មិនដំណើរការលើអត្ថបទភាសាអង់គ្លេស",
+        "ព្រោះ Top-5 Chunks តំណាងឱ្យតែផ្នែកតូចបំផុតនៃ Corpus មិនអាចគ្របដណ្តប់ប្រធានបទរួមឆ្លងឯកសារទាំងអស់បានទេ",
+        "ព្រោះ Vector Database ផ្ទុកបានត្រឹម 1,000 ឯកសារប៉ុណ្ណោះ",
+        "ព្រោះ HNSW លុបពាក្យសំខាន់ៗចេញពី Index"
+      ],
+      correctIndex: 1,
+      explanation: "Vector Top-K ត្រូវបានរចនាសម្រាប់ Local Relevance។ GraphRAG Global Search ដោះស្រាយដោយ Community Summaries + Map-Reduce។"
+    },
+    {
+      id: "q2",
+      prompt: "ក្នុងស្ថានភាពណាដែល Text-to-SQL មានប្រៀបជាង Vector RAG ដាច់ខាត?",
+      options: [
+        "នៅពេលសួរអំពីអត្ថន័យប្រៀបធៀបក្នុងគោលការណ៍ HR",
+        "នៅពេលសួររកការគណនា SUM, COUNT, AVG ឬ Filter តឹងរ៉ឹងលើទិន្នន័យតារាងរចនាសម្ព័ន្ធ",
+        "នៅពេលឯកសារជា Scanned PDF គ្មានតារាង",
+        "នៅពេលសំណួរមិនមានទិន្នន័យលេខ"
+      ],
+      correctIndex: 1,
+      explanation: "SQL Database ផ្តល់លទ្ធផលគណនា Aggregation 100% Deterministic លើទិន្នន័យតារាង។"
+    },
+    {
+      id: "q3",
+      prompt: "តើវិធានការណ៍សុវត្ថិភាពសំខាន់បំផុតអ្វីខ្លះត្រូវដាក់មុនរត់ SQL ដែលបង្កើតដោយ LLM?",
+      options: [
+        "ប្រើ Temperature = 1.0",
+        "រត់លើ Read-Only DB Role, ផ្ទៀងផ្ទាត់ AST (SELECT only + Table Allowlist), ដាក់ LIMIT និង Enforce Tenant RLS",
+        "បង្ហាញ Database Admin Password ក្នុង System Prompt",
+        "អនុញ្ញាតឱ្យ LLM រត់ UPDATE និង DELETE"
+      ],
+      correctIndex: 1,
+      explanation: "SQL ដែលបង្កើតដោយ LLM គឺជា Untrusted Input — ត្រូវការ Defense-in-depth ទាំង Application validation និង Database RLS/Role។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើអ្នកពន្យល់ Trade-off រវាង GraphRAG និង Hybrid Vector RAG ទៅ CTO ដោយរបៀបណា?">
+    Hybrid Vector RAG ថោក លឿន ($\lt 100\text{ ms}$) និងដោះស្រាយបាន ~80% នៃ Fact Lookup queries។ GraphRAG បន្ថែម Indexing Cost ខ្ពស់ និង Entity resolution complexity ប៉ុន្តែដោះស្រាយ ~20% ដែលជា Global themes & Multi-hop discovery។
+  </Accordion>
+  <Accordion title="២. តើធ្វើដូចម្តេចទើប LLM សរសេរ Text-to-SQL បានត្រឹមត្រូវលើ Database មាន 150 តារាង?">
+    ប្រើ **Schema Retrieval (Table RAG)** ទាញតែ Top-5 តារាងពាក់ព័ន្ធ + Sample rows ៣ ជួរ មុនបង្កើត SQL។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **GraphRAG** ស័ក្តិសមសម្រាប់ Global Summarization និង Multi-hop Entity Connections។
+- **Text-to-SQL + Read-Only Role + AST Validator + RLS** គឺជាផ្លូវត្រូវសម្រាប់ Relational Aggregations (`SUM/COUNT/AVG`)។
+- ឯកសារយោង៖ [Microsoft GraphRAG Paper](https://arxiv.org/abs/2404.16130), [sqlglot AST Parser](https://sqlglot.com/)

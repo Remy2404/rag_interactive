@@ -1,0 +1,4 @@
+[
+  {"doc_id": "hr-2026", "tenant_id": "acme", "acl_roles": ["all_staff"], "text": "១៨ ថ្ងៃឈប់សម្រាកប្រចាំឆ្នាំ។"},
+  {"doc_id": "untagged-secret", "tenant_id": "acme", "acl_roles": [], "text": "Unclassified payroll memo."}
+]

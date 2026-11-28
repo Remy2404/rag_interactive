@@ -1,0 +1,242 @@
+---
+title: Parent-Child & Khmer-Aware Semantic Chunking
+description: អនុវត្ត Parent-Child (Small-to-Big) Storage ក្នុង PostgreSQL និងការកាត់ប្រយោគភាសាខ្មែរគ្មាន Space ដោយសុវត្ថិភាព
+---
+
+<LessonProgress
+  lessonId="05-chunking-engineering/parent-child-and-semantic-chunking"
+  lessonTitle="Module 05 · Lesson 3: Parent-Child & Khmer-Aware Semantic Chunking"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- រចនា **Parent-Child (Small-to-Big) Schema** ក្នុង PostgreSQL (`parent_chunks` + `child_chunks`)។
+- កាត់ប្រយោគភាសាខ្មែរដោយគោរព **`។`, `៕`, `?`, `!`** និង **Grapheme/Cluster Boundaries** មិនកាត់ផ្តាច់ស្រៈ ឬជើងអក្សរខ្មែរ។
+- Deduplicate `parent_id` នៅពេល Child Chunks ច្រើន Match Parent Section តែមួយ។
+- វិភាគពេលណាគួរប្រើ Semantic Chunking ទល់នឹង Parent-Child + HybridChunker។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ប្រសិនបើ Chunk តូចពេក (`150 tokens`) Vector Search រកឃើញចំចំណុច (High Precision) ប៉ុន្តែពេលបញ្ជូនទៅ LLM វាខ្វះកថាខណ្ឌជុំវិញសម្រាប់ពន្យល់លក្ខខណ្ឌលើកលែង។ លើសពីនេះ ក្នុងភាសាខ្មែរ ការកាត់ String តាម Character Index `text[0:200]` អាចកាត់ផ្តាច់តួអក្សរខ្មែរពីជើង/ស្រៈ (ឧ. កាត់ចន្លោះ `ក` និង `្ម` នៃពាក្យ `ក្មេង`) បង្កជាអក្សរខូច (`` ឬ ◌្ម)!
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m05-parent-child"
+  title="Parent-Child Retrieval & Khmer Cluster Boundary Safety"
+  objective="បង្ហាញការ Embed Child Chunks តូចៗ រួច Hydrate Parent Sections ពេញលេញដោយគ្មាន Duplicate។"
+  origin="PARENT-CHILD"
+  nodes={[
+    { id: "khmer", label: "Khmer Boundaries", sublabel: "Grapheme-Safe Split", x: 48, y: 56, treatment: "input", tag: "SPLIT" },
+    { id: "child", label: "Child Vectors", sublabel: "~180 tok (pgvector)", x: 304, y: 56, treatment: "store", tag: "CHILD" },
+    { id: "dedup", label: "Dedup Parent IDs", sublabel: "Ordered Score Desc", x: 560, y: 56, treatment: "focal", tag: "DEDUP" },
+    { id: "llm", label: "Parent Context", sublabel: "~800 tok -> LLM", x: 816, y: 56, treatment: "backend", tag: "PARENT" },
+  ]}
+  edges={[
+    { id: "e1", from: "khmer", to: "child", label: "EMBED SMALL" },
+    { id: "e2", from: "child", to: "dedup", label: "TOP-10 CHILD", kind: "primary" },
+    { id: "e3", from: "dedup", to: "llm", label: "TOP-3 PARENT", kind: "primary" },
+  ]}
+  steps={[
+    { id: "s1", title: "Khmer Sentence & Cluster Splitting", explanation: "បំបែកតាម '។' / '៕' និងជៀសវាងការកាត់ចំ Unicode Combining Marks (Mn/Mc)។", activeNodeIds: ["khmer"], activeEdgeIds: [], formula: "split by [។៕?!] -> protect combining marks" },
+    { id: "s2", title: "Embed Child Chunks (~180 tokens)", explanation: "រក្សាទុក vector(1024) លើ Child Chunks តូចៗដើម្បីទទួលបាន Cosine Score ចំៗ។", activeNodeIds: ["khmer", "child"], activeEdgeIds: ["e1"], formula: "INSERT child_chunks (parent_id, embedding)" },
+    { id: "s3", title: "Deduplicate Parent IDs តាម Score ខ្ពស់បំផុត", explanation: "ប្រសិនបើ Child #1 និង #3 ស្ថិតក្នុង Parent P_A តែមួយ យក Parent P_A តែ ១ ដងគត់។", activeNodeIds: ["child", "dedup"], activeEdgeIds: ["e2"], formula: "unique_parents = ordered_dedup(child.parent_id)" },
+    { id: "s4", title: "បញ្ជូន Parent Section ទៅ LLM", explanation: "LLM ទទួលបានទាំង Section ពេញលេញ ដើម្បីឆ្លើយលក្ខខណ្ឌលើកលែងបានត្រឹមត្រូវ។", activeNodeIds: ["dedup", "llm"], activeEdgeIds: ["e3"], formula: "SELECT content FROM parent_chunks WHERE id IN (...)" },
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+- **Grapheme Cluster Safety**: ក្នុង Unicode (`unicodedata.category(ch)`), ស្រៈនិស្ស័យ និងជើងអក្សរខ្មែរមាន Category `Mn` (Nonspacing Mark) ឬ `Mc` (Spacing Mark) និង Coeng `\u17d2`។ ហាមកាត់ String មុនតួអក្សរប្រភេទនេះដាច់ខាត!
+- **Parent-Child Token Ratio**: ល្អបំផុត Parent ទំហំ `600–900` tokens និង Child ទំហំ `150–220` tokens ($\approx 4:1$)។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **PostgreSQL Self-Referential / Parent-Child Tables**: មិនបាច់ប្រើ Redis DocStore ដាច់ដោយឡែកទេ — ធ្វើ Single SQL `JOIN` ក្នុង Postgres បានភ្លាម!
+- **Python `unicodedata` + `re`**: Lightweight Khmer sentence & cluster guard។
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+cd labs/05-chunking-engineering
+uv sync
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+import re
+import unicodedata
+from dataclasses import dataclass
+
+
+def split_khmer_sentences(text: str) -> list[str]:
+    parts = re.split(r"(?<=[។៕?!.])\s*", unicodedata.normalize("NFC", text).strip())
+    return [p.strip() for p in parts if p.strip()]
+
+
+def safe_slice_boundary(text: str, index: int) -> int:
+    """Move cut index forward so we never split before a Khmer combining mark or after coeng (\\u17d2)."""
+    n = len(text)
+    if index <= 0 or index >= n:
+        return max(0, min(index, n))
+    while index < n and (
+        text[index - 1] == "\u17d2" or unicodedata.category(text[index]) in {"Mn", "Mc"}
+    ):
+        index += 1
+    return index
+
+
+@dataclass(frozen=True)
+class ChildMatch:
+    child_id: str
+    parent_id: str
+    score: float
+
+
+def deduplicate_parents(matches: list[ChildMatch], max_parents: int = 3) -> list[str]:
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for m in sorted(matches, key=lambda x: x.score, reverse=True):
+        if m.parent_id not in seen:
+            seen.add(m.parent_id)
+            ordered.append(m.parent_id)
+            if len(ordered) >= max_parents:
+                break
+    return ordered
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+cd labs/05-chunking-engineering
+uv run pytest -v
+```
+
+*Illustrative Output:*
+
+```text
+Sentences: ['បុគ្គលិកពេញម៉ោងឈប់សម្រាក ១៨ ថ្ងៃ។', 'បុគ្គលិកសាកល្បងឈប់បាន ៣ ថ្ងៃ។']
+Deduplicated Parents: ['p_leave', 'p_probation']
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+def test_safe_slice_never_breaks_khmer_coeng_cluster():
+    word = "ស្វែងរក"  # ស + ្ + វ + ែ + ង + រ + ក
+    cut = safe_slice_boundary(word, 2)  # index 2 is 'វ' right after '\u17d2'
+    # Should not split right after coeng '\u17d2'
+    assert not word[:cut].endswith("\u17d2")
+
+
+def test_deduplicate_parents_preserves_best_rank_order():
+    matches = [
+        ChildMatch("c1", "p2", 0.92),
+        ChildMatch("c2", "p2", 0.89),
+        ChildMatch("c3", "p1", 0.85),
+    ]
+    assert deduplicate_parents(matches, max_parents=3) == ["p2", "p1"]
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **Duplicate Parent Context**: បញ្ជូន Parent ដដែល ២ ដងទៅ LLM ធ្វើឱ្យខាត Tokens — ត្រូវ Deduplicate `parent_id` តាម Score ខ្ពស់បំផុត។
+2. **Broken Khmer Subscripts (`◌្`) នៅចុង Chunk**: ប្រើ Sentence boundary + `safe_slice_boundary()` ជានិច្ច។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+រក្សា ACL Roles លើ `parent_chunks` ឬ `knowledge_items` ហើយ Filter នៅ Child Query ជានិច្ចកុំឱ្យ Unauthorized Parent លេចចេញតាម JOIN។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+បង្កើត Function `build_parent_child_chunks(markdown_sections)` ដែលបង្កើត Parent Blocks (~600 chars) និង Child Sentences/Chunks (~150 chars) មាន `parent_id` ភ្ជាប់គ្នា។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    រក្សា Dictionary `parents[parent_id] = section_text` ហើយបំបែក `section_text` តាម `split_khmer_sentences()` រួច Group ជា Child chunks មិនលើស Target size ដោយភ្ជាប់ `parent_id`។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="05-chunking-engineering/parent-child-and-semantic-chunking"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីត្រូវ Deduplicate `parent_id` ក្រោយពេលទាញ Top-K Child Chunks?",
+      options: [
+        "ដើម្បីកុំឱ្យបញ្ជូន Parent Section ដដែលៗច្រើនដងចូល Context Window របស់ LLM",
+        "ដើម្បីលុប Parent ចេញពី Database",
+        "ដើម្បីបង្កើន Token count",
+        "ព្រោះ PostgreSQL មិនអនុញ្ញាត JOIN"
+      ],
+      correctIndex: 0,
+      explanation: "Child chunks ច្រើនក្នុង Section តែមួយអាច Match Query ដូចគ្នា; Deduplication សន្សំ Context Budget។"
+    },
+    {
+      id: "q2",
+      prompt: "តើការកាត់ String ខ្មែរត្រង់ index ដែលនៅមុខ Coeng (`\\u17d2`) ឬ Nonspacing Mark (`Mn`) បង្កបញ្ហាអ្វី?",
+      options: [
+        "ផ្តាច់ជើងអក្សរ ឬស្រៈចេញពីព្យញ្ជនៈ បង្កជាតួអក្សរខូច (Orphaned combining mark)",
+        "បង្កើន Embedding 10x",
+        "ប្តូរពណ៌ UI",
+        "លុប Database"
+      ],
+      correctIndex: 0,
+      explanation: "តួអក្សរខ្មែរមាន Base consonant + Coeng + Subscript + Vowels ជា Cluster តែមួយ។"
+    },
+    {
+      id: "q3",
+      prompt: "តើ Semantic Chunking (Embed every sentence) ចំណុចខ្សោយធំបំផុតអ្វីធៀបនឹង HybridChunker?",
+      options: [
+        "យឺត និងថ្លៃពេល Ingestion ព្រោះត្រូវ Embed គ្រប់ប្រយោគ និងជួនកាលមិនគោរព Headings/Tables ល្អដូច Docling",
+        "មិនដំណើរការជាមួយ Python",
+        "ប្រើ Cosine មិនបាន",
+        "មិនគាំទ្រ PDF"
+      ],
+      correctIndex: 0,
+      explanation: "Structure-aware HybridChunker លឿន Deterministic និងរក្សា Tables/Headings បានល្អជាងពេលឯកសារមានរចនាសម្ព័ន្ធ។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើ Parent-Child អាចធ្វើ Single-SQL Query ក្នុង PostgreSQL + pgvector បានទេ?">
+    បាន! ប្រើ CTE: `WITH top_children AS (SELECT parent_id, MIN(embedding <=> :q) AS dist FROM child_chunks ... GROUP BY parent_id ORDER BY dist LIMIT 5)` រួច `JOIN parent_chunks`។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **Parent-Child (Small-to-Big)** + **Khmer Grapheme/Sentence Safety** ផ្តល់ទាំង Retrieval Precision និង Rich Context ដោយគ្មានអក្សរខ្មែរខូច។
+- **Official References**: [LangChain ParentDocumentRetriever](https://python.langchain.com/docs/how_to/parent_document_retriever/) · [Unicode Text Segmentation (UAX #29)](https://unicode.org/reports/tr29/)

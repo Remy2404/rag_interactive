@@ -1,0 +1,236 @@
+---
+title: Tokenization, BPE & Multilingual Context Limits
+description: ស្វែងយល់ពី BPE Subword Tokenization, ភាពខុសគ្នានៃ Token Fertility ខ្មែរ-អង់គ្លេស, tiktoken/HF Tokenizers និង Token Budget Packing
+---
+
+<LessonProgress
+  lessonId="01-ai-llm-rag-fundamentals/tokenization-and-context-limits"
+  lessonTitle="Module 01 · Lesson 2: Tokenization, BPE & Multilingual Context Limits"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- ពន្យល់យន្តការ **Byte Pair Encoding (BPE)** និងមូលហេតុដែល Character/Word-level មិនប្រើក្នុង LLM ទំនើប។
+- វាស់ **Token Fertility** និង **UTF-8 Bytes/Token** សម្រាប់អត្ថបទខ្មែរ និងអង់គ្លេស។
+- ការពារ **Silent Embedding Truncation** និង API `context_length_exceeded` ដោយ Token Budget Packing។
+- ប្រើ **`tiktoken`** និង **`transformers.AutoTokenizer`** ក្នុង Python ដើម្បីរាប់ Token ពិតប្រាកដ។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ក្រុមហ៊ុនជាច្រើនប៉ាន់ស្មាន Token ដោយរូបមន្ត *"4 characters = 1 token"*។ សម្រាប់ភាសាអង់គ្លេស វាប្រហាក់ប្រហែល ប៉ុន្តែសម្រាប់ភាសាខ្មែរ តួអក្សរ ១ តួប្រើ **3 UTF-8 bytes** ហើយគ្មាន Space បំបែកពាក្យ ធ្វើឱ្យ 1 ពាក្យខ្មែរអាចបែកជា `3–7 tokens`! បើកំណត់ `chunk_size = 500 words` Chunk ខ្មែរអាចលើស `512 tokens` នៃ Embedding Model ហើយត្រូវ **Truncate ដោយស្ងៀមស្ងាត់**។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m01-tokenization-budget"
+  title="ពីអត្ថបទពហុភាសាទៅជា Token Budget"
+  objective="បង្ហាញ ៤ ដំណាក់កាលនៃការបំបែក Token និងការការពារ Context Overflow។"
+  origin="TOKEN PIPELINE"
+  nodes={[
+    { id: "text", label: "Raw Text", sublabel: "Khmer + English", x: 48, y: 56, treatment: "input", tag: "TEXT" },
+    { id: "utf8", label: "UTF-8 Bytes", sublabel: "Latin 1B | Khmer 3B", x: 304, y: 56, treatment: "backend", tag: "BYTES" },
+    { id: "bpe", label: "BPE Merges", sublabel: "Subword Token IDs", x: 560, y: 56, treatment: "focal", tag: "BPE" },
+    { id: "budget", label: "Context Budget", sublabel: "Fit within L_max", x: 816, y: 56, treatment: "security", tag: "GUARD" },
+  ]}
+  edges={[
+    { id: "e1", from: "text", to: "utf8", label: "ENCODE UTF-8" },
+    { id: "e2", from: "utf8", to: "bpe", label: "MERGE RULES", kind: "primary" },
+    { id: "e3", from: "bpe", to: "budget", label: "COUNT <= LIMIT" },
+  ]}
+  steps={[
+    { id: "s1", title: "ទទួលអត្ថបទចម្រុះ", explanation: "ឯកសារកម្ពុជាជារឿយៗលាយឡំខ្មែរ និងអង់គ្លេសក្នុងប្រយោគតែមួយ។", activeNodeIds: ["text"], activeEdgeIds: [], formula: 'text = "RAG ស្វែងរក vector"' },
+    { id: "s2", title: "UTF-8 Byte Sequence", explanation: "Latin 1 byte/char ចំណែកខ្មែរ 3 bytes/codepoint។", activeNodeIds: ["text", "utf8"], activeEdgeIds: ["e1"], formula: "'RAG'=3B vs 'ស្វែងរក'=21B" },
+    { id: "s3", title: "BPE Subword Merges", explanation: "ពាក្យអង់គ្លេសពេញនិយមសល់ 1 token ចំណែកពាក្យខ្មែរបែកជាច្រើន subwords។", activeNodeIds: ["utf8", "bpe"], activeEdgeIds: ["e2"], formula: "'RAG'->[1], 'ស្វែងរក'->[3-7]" },
+    { id: "s4", title: "ផ្ទៀងផ្ទាត់ Token Budget", explanation: "ធានា System + History + Chunks + Query + Output ≤ L_max។", activeNodeIds: ["bpe", "budget"], activeEdgeIds: ["e3"], formula: "used + reserved_out ≤ L_max" },
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+សាកល្បងប្តូរ Preset ខ្មែរ និងអង់គ្លេសក្នុង Playground ខាងក្រោម៖
+
+<TokenizationPlayground />
+
+**Context Budget Formula** ដែលវិស្វករត្រូវប្រើមុនហៅ LLM៖
+
+$$
+B_{\text{context}} = L_{\max} - T_{\text{system}} - T_{\text{query}} - T_{\text{history}} - T_{\text{reserved\_output}}
+$$
+
+<Callout type="warn" title="កុំ Split ភាសាខ្មែរដោយ Space ឬ Character Count">
+  ភាសាខ្មែរប្រើ Space សម្រាប់បំបែកឃ្លា មិនមែនគ្រប់ពាក្យទេ។ ត្រូវវាស់ **Token Count ពិត** តាម Tokenizer របស់ Model នោះផ្ទាល់។
+</Callout>
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **`tiktoken`**: Fast BPE tokenizer សម្រាប់ OpenAI-compatible LLMs (`o200k_base`, `cl100k_base`)។
+- **`transformers.AutoTokenizer`**: Tokenizer ជាក់លាក់របស់ Hugging Face Embedding Models (ដូចជា `BAAI/bge-m3`)។
+
+---
+
+## 6. ការដំឡើង និងបរិស្ថានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+cd labs/01-ai-llm-rag-fundamentals
+uv sync
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+import tiktoken
+
+
+def count_tokens_and_bytes(text: str, encoding_name: str = "o200k_base") -> dict[str, float]:
+    enc = tiktoken.get_encoding(encoding_name)
+    token_ids = enc.encode(text)
+    utf8_bytes = len(text.encode("utf-8"))
+    return {
+        "tokens": len(token_ids),
+        "chars": len(text),
+        "utf8_bytes": utf8_bytes,
+        "bytes_per_token": round(utf8_bytes / max(1, len(token_ids)), 2),
+    }
+
+
+def pack_chunks_by_budget(
+    chunks: list[str],
+    max_context: int,
+    overhead_tokens: int,
+    encoding_name: str = "o200k_base",
+) -> list[str]:
+    enc = tiktoken.get_encoding(encoding_name)
+    budget = max(0, max_context - overhead_tokens)
+    selected: list[str] = []
+    used = 0
+    for chunk in chunks:
+        n_tok = len(enc.encode(chunk))
+        if used + n_tok > budget:
+            continue
+        selected.append(chunk)
+        used += n_tok
+    return selected
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run pytest
+```
+
+*Illustrative Output:*
+
+```text
+English -> tokens=6, chars=52, utf8_bytes=52, bytes_per_token=8.67
+Khmer   -> tokens=24, chars=50, utf8_bytes=136, bytes_per_token=5.67
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+def test_pack_chunks_respects_budget():
+    chunks = ["First short chunk.", "Second medium chunk with extra words.", "Third chunk."]
+    packed = pack_chunks_by_budget(chunks, max_context=20, overhead_tokens=10)
+    assert len(packed) >= 1
+    assert sum(len(tiktoken.get_encoding("o200k_base").encode(c)) for c in packed) <= 10
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **Silent Embedding Truncation**: `SentenceTransformer` មាន `max_seq_length` (ឧ. 512 tokens) — ប្រសិនបើ Chunk ខ្មែរមាន 800 tokens ផ្នែកចុងនឹងបាត់បង់!
+2. **400 `context_length_exceeded`**: ភ្លេចទុក Buffer `10–15%` សម្រាប់ Chat template markers និង Output tokens។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+Cache Tokenizer instance នៅ Startup (`@lru_cache`) ព្រោះការ Load Tokenizer រាល់ Request ចំណាយពេល 50–200ms ឥតប្រយោជន៍។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+ប្រសិនបើ Model មាន `L_max = 8,192`, `T_system = 350`, `T_query = 120`, `T_history = 900`, `T_reserved_output = 1,024` តើនៅសល់ Budget ប៉ុន្មានសម្រាប់ Retrieved Chunks?
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    `8,192 - (350 + 120 + 900 + 1,024) = 5,798 tokens` (និងកាត់ ~100 tokens សម្រាប់ message formatting overhead)។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="01-ai-llm-rag-fundamentals/tokenization-and-context-limits"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជាការប៉ាន់ស្មាន 1 token ≈ 4 characters មិនត្រឹមត្រូវសម្រាប់ភាសាខ្មែរ?",
+      options: [
+        "ព្រោះអក្សរខ្មែរប្រើ 3 bytes/codepoint និងមាន Token Fertility ខ្ពស់ជាងអង់គ្លេស",
+        "ព្រោះ LLM លុបស្រៈខ្មែរ",
+        "ព្រោះ JSON មិនគាំទ្រ Unicode",
+        "ព្រោះខ្មែរមានតែ 1 token ក្នុង 1 ទំព័រ"
+      ],
+      correctIndex: 0,
+      explanation: "តួអក្សរខ្មែរប្រើ 3 UTF-8 bytes ហើយ Tokenizer បំបែកពាក្យខ្មែរជាច្រើន subwords។"
+    },
+    {
+      id: "q2",
+      prompt: "តើមានអ្វីកើតឡើងបើបញ្ជូន Chunk 900 tokens ទៅ Embedding Model ដែលមាន max_seq_length = 512?",
+      options: [
+        "Model បង្កើន Context ស្វ័យប្រវត្តិ",
+        "Tokens ចាប់ពីទីតាំង 513 ឡើងត្រូវ Truncate ដោយស្ងៀមស្ងាត់",
+        "Cosine Similarity ក្លាយជា -1.0",
+        "អត្ថបទត្រូវបកប្រែជាអង់គ្លេស"
+      ],
+      correctIndex: 1,
+      explanation: "Tokens ដែលលើស max_seq_length ត្រូវកាត់ចោល ធ្វើឱ្យបាត់បង់ព័ត៌មានចុង Chunk។"
+    },
+    {
+      id: "q3",
+      prompt: "តើការគណនា Token Budget សម្រាប់ RAG ត្រូវដកផ្នែកណាខ្លះចេញពី max_context_length?",
+      options: [
+        "តែ User query",
+        "System prompt, User query, Chat history និង Reserved output tokens",
+        "តែ Output tokens",
+        "ចំនួន Document ក្នុង DB"
+      ],
+      correctIndex: 1,
+      explanation: "Input ទាំងអស់បូក Output ដែលបម្រុងទុក ត្រូវស្ថិតនៅក្រោម Context limit ជានិច្ច។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. ហេតុអ្វី Chunk Size គួរវាស់តាម Token របស់ Embedding Model?">
+    ដើម្បីធានាថាគ្មាន Chunk ណាត្រូវ Silent Truncation ដោយ Embedding Model និងងាយគណនា Token Budget ពេលបញ្ចូលទៅ LLM។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- ប្រើ **`tiktoken`** ឬ **`AutoTokenizer`** ជំនួស Character Heuristics ជាពិសេសសម្រាប់ភាសាខ្មែរ។
+- **Official References**: [tiktoken Repository](https://github.com/openai/tiktoken) · [Hugging Face Tokenizers](https://huggingface.co/docs/tokenizers/)

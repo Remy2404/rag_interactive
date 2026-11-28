@@ -1,8 +1,9 @@
 "use client";
 
-import { motion, useReducedMotion } from "motion/react";
+import { motion } from "motion/react";
 import { useState } from "react";
 import { SimulationBadge } from "./SimulationBadge";
+import { useSafeReducedMotion } from "./useSafeReducedMotion";
 
 type FlowMode = "overview" | "query" | "ingestion";
 
@@ -26,7 +27,7 @@ const ARCH_NODES: readonly ArchNode[] = [
     label: "Client Applications",
     sublabel: "Web · Chat Widget · Admin",
     x: 24,
-    y: 26,
+    y: 28,
     w: 224,
     h: 68,
     layer: "client",
@@ -43,7 +44,7 @@ const ARCH_NODES: readonly ArchNode[] = [
     label: "Next.js Frontend",
     sublabel: "TypeScript · App Router",
     x: 348,
-    y: 26,
+    y: 28,
     w: 224,
     h: 68,
     layer: "client",
@@ -60,7 +61,7 @@ const ARCH_NODES: readonly ArchNode[] = [
     label: "FastAPI Backend",
     sublabel: "REST API · Auth · Rate Limit",
     x: 672,
-    y: 26,
+    y: 28,
     w: 224,
     h: 68,
     layer: "app",
@@ -77,7 +78,7 @@ const ARCH_NODES: readonly ArchNode[] = [
     label: "S3 Object Storage",
     sublabel: "Raw PDF · DOCX · SHA-256",
     x: 24,
-    y: 164,
+    y: 168,
     w: 224,
     h: 68,
     layer: "infra",
@@ -93,7 +94,7 @@ const ARCH_NODES: readonly ArchNode[] = [
     label: "Redis Broker & Cache",
     sublabel: "Job Queue · Rate Limit · Cache",
     x: 348,
-    y: 164,
+    y: 168,
     w: 224,
     h: 68,
     layer: "infra",
@@ -109,7 +110,7 @@ const ARCH_NODES: readonly ArchNode[] = [
     label: "Application Services",
     sublabel: "Ingestion · Retrieval · Publishing",
     x: 672,
-    y: 164,
+    y: 168,
     w: 224,
     h: 68,
     layer: "app",
@@ -126,7 +127,7 @@ const ARCH_NODES: readonly ArchNode[] = [
     label: "Celery Worker",
     sublabel: "Docling · OCR · HybridChunker",
     x: 24,
-    y: 302,
+    y: 308,
     w: 224,
     h: 68,
     layer: "app",
@@ -143,7 +144,7 @@ const ARCH_NODES: readonly ArchNode[] = [
     label: "PostgreSQL + pgvector",
     sublabel: "12 Tables · HNSW · FTS · Alembic",
     x: 348,
-    y: 302,
+    y: 308,
     w: 224,
     h: 68,
     layer: "infra",
@@ -160,7 +161,7 @@ const ARCH_NODES: readonly ArchNode[] = [
     label: "AI Integrations & Ops",
     sublabel: "OpenRouter · LangChain · Langfuse",
     x: 672,
-    y: 302,
+    y: 308,
     w: 224,
     h: 68,
     layer: "ai",
@@ -186,95 +187,95 @@ interface ArchEdge {
 const ARCH_EDGES: readonly ArchEdge[] = [
   {
     id: "c-n",
-    d: "M 248 60 L 344 60",
+    d: "M 248,62 H 344",
     labelX: 296,
-    labelY: 50,
+    labelY: 46,
     label: "HTTPS",
     flows: ["overview", "query", "ingestion"],
   },
   {
     id: "n-f",
-    d: "M 572 60 L 668 60",
+    d: "M 572,62 H 668",
     labelX: 620,
-    labelY: 50,
+    labelY: 46,
     label: "REST / SSE",
     flows: ["overview", "query", "ingestion"],
   },
   {
     id: "f-s",
-    d: "M 784 94 L 784 160",
-    labelX: 784,
-    labelY: 127,
+    d: "M 820,96 V 164",
+    labelX: 856,
+    labelY: 130,
     label: "DI",
     flows: ["overview", "query", "ingestion"],
   },
   {
     id: "f-rd",
-    d: "M 728 94 C 728 128, 460 124, 460 160",
-    labelX: 594,
-    labelY: 123,
-    label: "enqueue",
+    d: "M 760,96 V 128 Q 760,136 752,136 H 468 Q 460,136 460,144 V 164",
+    labelX: 604,
+    labelY: 120,
+    label: "ENQUEUE",
     dashed: true,
     flows: ["overview", "ingestion"],
   },
   {
     id: "f-s3",
-    d: "M 700 94 C 700 116, 136 116, 136 160",
+    d: "M 700,96 V 112 Q 700,120 692,120 H 144 Q 136,120 136,128 V 164",
     labelX: 296,
-    labelY: 116,
-    label: "put_object",
+    labelY: 104,
+    label: "PUT OBJECT",
     dashed: true,
     flows: ["overview", "ingestion"],
   },
   {
     id: "s3-cw",
-    d: "M 136 232 L 136 298",
-    labelX: 136,
-    labelY: 265,
-    label: "fetch raw",
+    d: "M 136,236 V 304",
+    labelX: 180,
+    labelY: 270,
+    label: "FETCH RAW",
     dashed: true,
     flows: ["overview", "ingestion"],
   },
   {
     id: "rd-cw",
-    d: "M 410 232 C 410 264, 192 264, 192 298",
+    d: "M 420,236 V 264 Q 420,272 412,272 H 200 Q 192,272 192,280 V 304",
     labelX: 296,
-    labelY: 264,
-    label: "consume",
+    labelY: 256,
+    label: "CONSUME",
     dashed: true,
     flows: ["overview", "ingestion"],
   },
   {
     id: "cw-pg",
-    d: "M 248 336 L 344 336",
+    d: "M 248,342 H 344",
     labelX: 296,
-    labelY: 325,
-    label: "upsert",
+    labelY: 326,
+    label: "UPSERT",
     dashed: true,
     flows: ["overview", "ingestion"],
   },
   {
     id: "s-pg",
-    d: "M 728 232 C 728 264, 514 264, 514 298",
+    d: "M 744,236 V 264 Q 744,272 736,272 H 504 Q 496,272 496,280 V 304",
     labelX: 620,
-    labelY: 264,
-    label: "pgvector + FTS",
+    labelY: 256,
+    label: "PGVECTOR+FTS",
     flows: ["overview", "query"],
   },
   {
     id: "s-ai",
-    d: "M 784 232 L 784 298",
-    labelX: 784,
-    labelY: 265,
-    label: "LLM / Trace",
+    d: "M 820,236 V 304",
+    labelX: 864,
+    labelY: 270,
+    label: "LLM / TRACE",
     flows: ["overview", "query"],
   },
   {
     id: "cw-ai",
-    d: "M 136 370 C 136 408, 784 408, 784 374",
+    d: "M 136,376 V 404 Q 136,412 144,412 H 776 Q 784,412 784,404 V 380",
     labelX: 460,
-    labelY: 400,
-    label: "Docling + Embed",
+    labelY: 396,
+    label: "DOCLING+EMBED",
     dashed: true,
     flows: ["overview", "ingestion"],
   },
@@ -294,7 +295,7 @@ function layerColor(layer: ArchNode["layer"]): string {
 }
 
 export function SystemArchitectureDiagram() {
-  const prefersReducedMotion = Boolean(useReducedMotion());
+  const prefersReducedMotion = useSafeReducedMotion();
   const [flow, setFlow] = useState<FlowMode>("overview");
   const [selectedId, setSelectedId] = useState<string>("services");
 
@@ -342,55 +343,72 @@ export function SystemArchitectureDiagram() {
       </div>
 
       <div className="space-y-4 p-4">
-        <div className="overflow-x-auto rounded-md border border-fd-border bg-fd-muted/20 p-3">
+        <div className="overflow-x-auto rounded-md border border-fd-border bg-fd-background">
           <svg
-            viewBox="0 0 920 422"
-            className="h-auto w-full min-w-[700px]"
+            viewBox="0 0 920 444"
+            className="block h-auto w-full min-w-[820px]"
             role="img"
-            aria-label="High-level Enterprise FAQ RAG architecture diagram"
+            aria-labelledby="sys-arch-title sys-arch-desc"
           >
+            <title id="sys-arch-title">Enterprise FAQ RAG System Architecture</title>
+            <desc id="sys-arch-desc">
+              Layered system architecture showing synchronous query routing through FastAPI, Application Services, PostgreSQL + pgvector, and AI Integrations alongside asynchronous Celery, Redis, and S3 ingestion.
+            </desc>
             <defs>
               <marker
                 id="arch-arrow"
-                viewBox="0 0 10 10"
-                refX="8"
-                refY="5"
-                markerWidth="5.5"
-                markerHeight="5.5"
-                orient="auto-start-reverse"
+                markerWidth="8"
+                markerHeight="6"
+                refX="7"
+                refY="3"
+                orient="auto"
               >
-                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--rag-accent)" />
+                <polygon points="0 0, 8 3, 0 6" fill="var(--color-fd-muted-foreground, #64748b)" />
+              </marker>
+              <marker
+                id="arch-arrow-accent"
+                markerWidth="8"
+                markerHeight="6"
+                refX="7"
+                refY="3"
+                orient="auto"
+              >
+                <polygon points="0 0, 8 3, 0 6" fill="var(--rag-accent, #1d4ed8)" />
               </marker>
             </defs>
 
+            <rect width="100%" height="100%" fill="var(--color-fd-background, #f5f5f5)" />
+
             {ARCH_EDGES.map((edge) => {
               const active = edge.flows.includes(flow);
-              const pillWidth = Math.max(44, edge.label.length * 6.4 + 14);
+              const maskWidth = Math.max(28, Math.ceil((edge.label.length * 5.2 + 12) / 4) * 4);
               return (
-                <g key={edge.id} opacity={active ? 1 : 0.14}>
+                <g key={edge.id} opacity={active ? 1 : 0.2}>
                   <path
                     d={edge.d}
                     fill="none"
-                    stroke="var(--rag-accent)"
-                    strokeWidth={active ? 1.7 : 1}
-                    strokeDasharray={edge.dashed ? "5 3" : undefined}
-                    markerEnd="url(#arch-arrow)"
+                    stroke={active ? "var(--rag-accent, #1d4ed8)" : "var(--color-fd-muted-foreground, #64748b)"}
+                    strokeWidth={active ? 1.5 : 1}
+                    strokeDasharray={edge.dashed ? "5,4" : undefined}
+                    markerEnd={active ? "url(#arch-arrow-accent)" : "url(#arch-arrow)"}
                   />
                   <rect
-                    x={edge.labelX - pillWidth / 2}
-                    y={edge.labelY - 9}
-                    width={pillWidth}
-                    height={18}
-                    rx={4}
-                    fill="var(--color-fd-background)"
-                    stroke="var(--rag-border)"
-                    strokeWidth={0.8}
+                    x={edge.labelX - maskWidth / 2}
+                    y={edge.labelY - 7}
+                    width={maskWidth}
+                    height={14}
+                    rx={2}
+                    fill="var(--color-fd-background, #f5f5f5)"
                   />
                   <text
                     x={edge.labelX}
-                    y={edge.labelY + 3.5}
+                    y={edge.labelY + 3}
                     textAnchor="middle"
-                    className="fill-fd-muted-foreground font-mono text-[9.5px] font-medium"
+                    fill={active ? "var(--rag-accent, #1d4ed8)" : "var(--color-fd-muted-foreground, #64748b)"}
+                    fontSize={8}
+                    fontWeight={600}
+                    letterSpacing="0.06em"
+                    style={{ fontFamily: "var(--font-mono)" }}
                   >
                     {edge.label}
                   </text>

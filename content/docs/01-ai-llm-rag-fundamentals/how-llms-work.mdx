@@ -1,0 +1,282 @@
+---
+title: How LLMs Generate Text & Context Windows
+description: ស្វែងយល់ពីយន្តការ Autoregressive Token Generation, Temperature/Top-p, KV Cache, OpenRouter API និងដែនកំណត់ Parametric Memory
+---
+
+<LessonProgress
+  lessonId="01-ai-llm-rag-fundamentals/how-llms-work"
+  lessonTitle="Module 01 · Lesson 1: How LLMs Generate Text & Context Windows"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- ពន្យល់ពីរបៀបដែល **Transformer Decoder** បង្កើតអត្ថបទម្តងមួយ Token (**Prefill Phase** និង **Decode Phase**)។
+- វិភាគឥទ្ធិពលនៃ **Temperature** និង **Top-p** ទៅលើស្ថិរភាពចម្លើយក្នុងប្រព័ន្ធ RAG។
+- បែងចែក **Parametric Memory** (Weights) និង **Non-Parametric Context** (Context Window)។
+- ហៅ **OpenRouter Chat Completions API** ជាមួយ `temperature=0.0` និងគណនា **KV Cache VRAM** សម្រាប់ Production។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ពេលអ្នកសួរ LLM ថា *"តើគោលការណ៍បង្វិលប្រាក់របស់ក្រុមហ៊ុនខ្ញុំឆ្នាំ ២០២៦ ចែងយ៉ាងដូចម្តេច?"* ម៉ូដែលមិនអាចបើកមើល Database របស់ក្រុមហ៊ុនដោយស្វ័យប្រវត្តិទេ។ វាស្គាល់តែ **Parametric Memory** ពីពេល Train និងអ្វីដែលអ្នកដាក់ចូល **Context Window**។ លើសពីនេះ បើដាក់ Context វែងជ្រុលឬកំណត់ `temperature` ខ្ពស់ពេក ប្រព័ន្ធនឹងឆ្លើយយឺត (TTFT ខ្ពស់), ស៊ី KV Cache GPU VRAM ខ្លាំង និងទាយចម្លើយខុសពីការពិត។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m01-how-llms-work"
+  title="ដំណើរការ Autoregressive Generation ក្នុង LLM"
+  objective="បង្ហាញលំហូរ ៤ ជំហានពី Prompt Tokenization ដល់ការជ្រើស និងបន្ថែម Token បន្ទាប់។"
+  origin="CONCEPTUAL FLOW"
+  nodes={[
+    { id: "prompt", label: "Input Prompt", sublabel: "Tokens + Context", x: 48, y: 56, treatment: "input", tag: "INPUT" },
+    { id: "prefill", label: "Transformer + KV", sublabel: "Self-Attention Layers", x: 304, y: 56, treatment: "focal", tag: "CORE" },
+    { id: "logits", label: "Logits & Softmax", sublabel: "P(w_t | context, T)", x: 560, y: 56, treatment: "store", tag: "DIST" },
+    { id: "sample", label: "Sample Token", sublabel: "Greedy / Top-p", x: 816, y: 56, treatment: "backend", tag: "OUT" },
+  ]}
+  edges={[
+    { id: "e1", from: "prompt", to: "prefill", label: "TOKEN IDS", kind: "primary" },
+    { id: "e2", from: "prefill", to: "logits", label: "HIDDEN STATE" },
+    { id: "e3", from: "logits", to: "sample", label: "TOP-P / TEMP" },
+    { id: "e4", from: "sample", to: "prefill", label: "APPEND TOKEN", kind: "loop" },
+  ]}
+  steps={[
+    { id: "s1", title: "បំប្លែង Prompt ទៅជា Token Sequence", explanation: "System prompt, retrieved context និងសំណួរអ្នកប្រើត្រូវបានរៀបចំជា Token IDs ក្នុង Context Window។", activeNodeIds: ["prompt"], activeEdgeIds: [], formula: "tokens = [SYS, ..., 'Refund', 'days', '?']" },
+    { id: "s2", title: "Prefill & KV Cache", explanation: "Transformer គណនា Key/Value vectors សម្រាប់ Input ទាំងមូលព្រមគ្នា និងរក្សាទុកក្នុង GPU VRAM។", activeNodeIds: ["prompt", "prefill"], activeEdgeIds: ["e1"], formula: "KV Cache ∝ 2 × layers × kv_heads × seq_len × d_head" },
+    { id: "s3", title: "Logits & Softmax Probability", explanation: "Hidden state ចុងក្រោយត្រូវបានគុណនឹង Vocabulary Matrix ដើម្បីផ្តល់ប្រូបាប៊ីលីតេពាក្យបន្ទាប់។", activeNodeIds: ["prefill", "logits"], activeEdgeIds: ["e2"], formula: "P('14') = 0.82, P('30') = 0.11, P('7') = 0.07" },
+    { id: "s4", title: "Sample & Decode Loop", explanation: "នៅ T=0.0 ម៉ូដែលរើស Token ខ្ពស់បំផុត ហើយបន្ត Decode ម្តងមួយ Token រហូតដល់ EOS។", activeNodeIds: ["logits", "sample"], activeEdgeIds: ["e3"], formula: "next_token = '14' → append & repeat" },
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+| លក្ខណៈ | Parametric Memory | Context Window (In-Context) |
+|---|---|---|
+| ទីតាំងផ្ទុក | Neural Network Weights | Activation / KV Cache ក្នុង GPU VRAM |
+| ការធ្វើបច្ចុប្បន្នភាព | ត្រូវ Train / Fine-tune ឡើងវិញ | ប្តូរភ្លាមៗក្នុង Prompt នីមួយៗ |
+| ភាពជាក់លាក់ | អាចភ្លេចលេខ ឬកាលបរិច្ឆេទ | ខ្ពស់ បើ Context ច្បាស់ និងមិនវែងពេក |
+
+<AnimatedExplainer
+  title="ឥទ្ធិពលនៃ Temperature លើការជ្រើស Token បន្ទាប់"
+  objective="ប្រៀបធៀបការបែងចែកប្រូបាប៊ីលីតេនៅ T = 0.2, T = 1.0 និង T = 2.0 លើ Logits ថេរ។"
+  origin="exact-math"
+  steps={[
+    { id: "logits-raw", title: "1. Raw Logits មុនពេល Softmax", explanation: "ផ្អែកលើ Context 'refund within 14 days' Token '14' មាន Logit 4.0។", formula: "logits = {'14': 4.0, '30': 2.5, '7': 1.0, 'maybe': 0.2}", inputPreview: "Context: '...refund within 14 days...'", outputPreview: "Raw scores before temperature scaling" },
+    { id: "temp-low", title: "2. Low Temperature (T = 0.2) — ល្អសម្រាប់ RAG", explanation: "Token '14' ទទួលបានប្រូបាប៊ីលីតេ 99.9% ធានាភាពត្រឹមត្រូវ។", formula: "P('14') = 0.999", inputPreview: "temperature = 0.2", outputPreview: "Deterministic: '14' (99.9%)", visualBars: [{ label: "Token '14' (Fact)", value: 0.999, highlight: true }, { label: "Token '30'", value: 0.001, highlight: false }, { label: "Token '7'", value: 0.0, highlight: false }] },
+    { id: "temp-mid", title: "3. Medium Temperature (T = 1.0)", explanation: "'30' មានឱកាស 17.2% ត្រូវបានជ្រើសរើសបើ Random Sampling ធ្លាក់ចំវា។", formula: "P('14') = 0.772, P('30') = 0.172", inputPreview: "temperature = 1.0", outputPreview: "Risk: ~23% wrong token", visualBars: [{ label: "Token '14' (Fact)", value: 0.772, highlight: true }, { label: "Token '30'", value: 0.172, highlight: false }, { label: "Token '7'", value: 0.038, highlight: false }] },
+    { id: "temp-high", title: "4. High Temperature (T = 2.0) — ហានិភ័យ Hallucination", explanation: "ប្រូបាប៊ីលីតេរាយស្មើគ្នា ធ្វើឱ្យ RAG ងាយឆ្លើយខុសការពិត។", formula: "P('14') drops to 0.542", inputPreview: "temperature = 2.0", outputPreview: "High Hallucination Risk", visualBars: [{ label: "Token '14' (Fact)", value: 0.542, highlight: true }, { label: "Token '30'", value: 0.256, highlight: false }, { label: "Token '7'", value: 0.121, highlight: false }] },
+  ]}
+/>
+
+**រូបមន្តសំខាន់សម្រាប់ Engineering Budget**:
+
+$$
+P(w_i) = \frac{\exp((z_i - z_{\max}) / T)}{\sum_j \exp((z_j - z_{\max}) / T)}, \qquad
+\text{Memory}_{\text{KV}} = 2 \times 2 \times L \times H_{\text{kv}} \times d_{\text{head}} \times n \text{ bytes}
+$$
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **OpenRouter API** (តាម `httpx` ឬ `langchain-openai`): LLM Gateway តែមួយសម្រាប់ហៅ Models ដូចជា `openai/gpt-4o-mini`, `anthropic/claude-3.5-sonnet`, `google/gemini-2.5-flash` ដោយប្តូរ Model តាម Config មិនប៉ះកូដ។
+- **Pydantic v2 + `os.environ`**: គ្រប់គ្រង API Keys និង Parameters (`temperature`, `max_tokens`) ដោយសុវត្ថិភាព។
+
+---
+
+## 6. ការដំឡើង និងបរិស្ថានអនុវត្ត (Installation & Environment Setup)
+
+សូមប្រើ Lab 01 នៅ `labs/01-ai-llm-rag-fundamentals/`៖
+
+```bash
+cd labs/01-ai-llm-rag-fundamentals
+uv sync
+export OPENROUTER_API_KEY="sk-or-v1-..."  # Optional for live API call
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+import math
+import os
+import httpx
+
+
+def safe_softmax(logits: list[float], temperature: float) -> list[float]:
+    if temperature < 0:
+        raise ValueError("Temperature must be >= 0.")
+    if temperature == 0.0:
+        best_idx = max(range(len(logits)), key=lambda i: logits[i])
+        return [1.0 if i == best_idx else 0.0 for i in range(len(logits))]
+    scaled = [z / temperature for z in logits]
+    max_z = max(scaled)
+    exps = [math.exp(z - max_z) for z in scaled]
+    total = sum(exps)
+    return [e / total for e in exps]
+
+
+def estimate_kv_cache_mb(
+    context_tokens: int,
+    layers: int = 32,
+    kv_heads: int = 8,
+    head_dim: int = 128,
+    bytes_per_param: int = 2,
+) -> float:
+    return (2 * layers * kv_heads * head_dim * context_tokens * bytes_per_param) / (1024 * 1024)
+
+
+def ask_openrouter(question: str, context: str) -> dict:
+    api_key = os.environ.get("OPENROUTER_API_KEY")
+    if not api_key:
+        raise RuntimeError("Set OPENROUTER_API_KEY before calling OpenRouter.")
+    response = httpx.post(
+        "https://openrouter.ai/api/v1/chat/completions",
+        headers={"Authorization": f"Bearer {api_key}"},
+        json={
+            "model": "openai/gpt-4o-mini",
+            "temperature": 0.0,
+            "max_tokens": 250,
+            "messages": [
+                {"role": "system", "content": "Answer strictly using the provided context."},
+                {"role": "user", "content": f"Context: {context}\nQuestion: {question}"},
+            ],
+        },
+        timeout=20.0,
+    )
+    response.raise_for_status()
+    return response.json()
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run pytest
+uv run python -m src.llm_basics
+```
+
+*Illustrative Output:*
+
+```text
+T=0.0 -> [1.000, 0.000, 0.000, 0.000]
+T=0.2 -> [0.999, 0.001, 0.000, 0.000]
+Context=  4096 tokens -> KV Cache=   512.0 MB
+Context=131072 tokens -> KV Cache= 16384.0 MB
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+import pytest
+
+
+def test_greedy_temperature_zero():
+    probs = safe_softmax([1.0, 4.0, 2.0], temperature=0.0)
+    assert probs == [0.0, 1.0, 0.0]
+
+
+def test_negative_temperature_raises():
+    with pytest.raises(ValueError):
+        safe_softmax([1.0, 2.0], temperature=-0.1)
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **`finish_reason == "length"`**: Output ត្រូវកាត់ពាក់កណ្តាលព្រោះ `max_tokens` តូចពេក។
+2. **ចម្លើយប្រែប្រួលរាល់ Request**: ត្រូវកំណត់ `temperature=0.0` សម្រាប់ Factual RAG និង Regression Evals។
+3. **Timeout លើ OpenRouter**: ត្រូវដាក់ `timeout=20.0` និង Retry លើ `429`/`5xx` ជានិច្ច។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Latency**: បន្ថយ Input Tokens (Top-K Chunks ស្អាត) ដើម្បីកាត់ **TTFT (Prefill)**។
+- **Secrets**: កុំ Hardcode `OPENROUTER_API_KEY` ក្នុងកូដ; ទាញពី Environment Variables ឬ Secret Manager។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+គណនា KV Cache VRAM សរុបសម្រាប់ `4` Concurrent Users ដែលប្រើ Context `16,384` tokens (`layers=32, kv_heads=8, head_dim=128, FP16`)។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    `1 request`: `2 * 32 * 8 * 128 * 16384 * 2 bytes = 2.0 GiB`។ `4 users`: `8.0 GiB` បន្ថែមលើ Model Weights!
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="01-ai-llm-rag-fundamentals/how-llms-work"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជាការបន្ថែមឯកសារ 50,000 tokens ទៅក្នុង Prompt រាល់សំណួរធ្វើឱ្យប្រព័ន្ធយឺត និងចំណាយ VRAM ខ្ពស់?",
+      options: [
+        "ព្រោះ LLM ត្រូវ Retrain Weights រាល់ Request",
+        "ព្រោះ Prefill Self-Attention និង KV Cache កើនឡើងតាមចំនួន Input Tokens",
+        "ព្រោះ Temperature ប្រែប្រួលដោយស្វ័យប្រវត្តិ",
+        "ព្រោះ JSON មិនអាចផ្ញើអត្ថបទលើស 4KB"
+      ],
+      correctIndex: 1,
+      explanation: "Prefill Attention មាន Complexity O(n²·d) ហើយ KV Cache ត្រូវរក្សា Key/Value vectors សម្រាប់គ្រប់ Token ក្នុង Context។"
+    },
+    {
+      id: "q2",
+      prompt: "តើការកំណត់ Temperature = 0.0 មានអត្ថន័យអ្វីក្នុងការបង្កើតចម្លើយ?",
+      options: [
+        "បិទ Self-Attention",
+        "ជ្រើស Token ដែលមាន Logit ខ្ពស់បំផុតជានិច្ច (Greedy Decoding)",
+        "បង្កើនភាពច្នៃប្រឌិតខ្ពស់បំផុត",
+        "បម្លែង Output ទៅភាសាខ្មែរ"
+      ],
+      correctIndex: 1,
+      explanation: "Temperature = 0.0 ធ្វើ Greedy selection ជួយឱ្យ RAG មានស្ថិរភាពខ្ពស់។"
+    },
+    {
+      id: "q3",
+      prompt: "តើចំណេះដឹងប្រភេទណាដែលអាចធ្វើបច្ចុប្បន្នភាពភ្លាមៗដោយមិនបាច់ Train Model ឡើងវិញ?",
+      options: [
+        "Parametric Memory ក្នុង Weights",
+        "Tokenizer Vocabulary",
+        "Non-Parametric Context ដែលបញ្ចូលក្នុង Context Window",
+        "Pretraining Checkpoint"
+      ],
+      correctIndex: 2,
+      explanation: "ការបញ្ចូលឯកសារថ្មីៗក្នុង Context Window អាចកែប្រែព័ត៌មានដែល LLM មើលឃើញភ្លាមៗ។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. ពន្យល់ភាពខុសគ្នារវាង TTFT (Prefill) និង TPOT (Decode)។">
+    **TTFT** គ្រប់គ្រងដោយ Prefill Phase (Compute-bound លើ Input tokens ទាំងអស់); **TPOT** គ្រប់គ្រងដោយ Decode Phase (Memory-bandwidth bound អាន KV Cache)។
+  </Accordion>
+  <Accordion title="២. បើ Model មាន Context 128K ហេតុអ្វីនៅតែត្រូវការ RAG?">
+    ដោយសារ API Cost ខ្ពស់, TTFT យឺត, **Context Rot (Lost in the Middle)** និងតម្រូវការ Security ACL Filtering។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **LLMs** ប្រើ Prefill + Autoregressive Decode ជាមួយ **KV Cache**។
+- កំណត់ `temperature = 0.0–0.2` និងប្រើ **OpenRouter** តាម Environment Config។
+- **Official References**: [OpenRouter API Docs](https://openrouter.ai/docs) · [Hugging Face Generation Strategies](https://huggingface.co/docs/transformers/generation_strategies)

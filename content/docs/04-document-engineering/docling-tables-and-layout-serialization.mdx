@@ -1,0 +1,238 @@
+---
+title: Docling Tables, Sections & Bilingual Normalization
+description: ទាញ និង Serialize តារាងពី Docling ជា Markdown/Key-Value, រក្សា Section Hierarchy និងសម្អាតអត្ថបទខ្មែរ-អង់គ្លេស
+---
+
+<LessonProgress
+  lessonId="04-document-engineering/docling-tables-and-layout-serialization"
+  lessonTitle="Module 04 · Lesson 2: Docling Tables, Sections & Bilingual Normalization"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- បម្លែងតារាង (Tables) ទៅជា **Markdown Pipe Tables** និង **Row-wise Key-Value Records** ដែល Embedding យល់បាន។
+- រក្សា **Section Hierarchy Breadcrumb (`H1 > H2 > H3`)** និង **Page Provenance** ពី `DoclingDocument`។
+- អនុវត្ត **Bilingual Khmer-English Normalization** (Khmer digits, NFC, punctuation spacing)។
+- បំបែក **Large Tables** ដោយចម្លង **Header Row** ដាក់កំពូលគ្រប់ Sub-table chunks។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ក្នុងឯកសារធនាគារ ឬសេវាអតិថិជន ព័ត៌មានសំខាន់បំផុត (តារាងតម្លៃ កាលវិភាគ ថ្លៃសេវា) ស្ថិតនៅក្នុង Tables។ ប្រសិនបើ Table ១០០ ជួរត្រូវកាត់ពាក់កណ្តាលដោយគ្មាន Header row ឬត្រូវ Dump ជាលេខរាយប៉ាយគ្មាន Column labels នោះ Retrieval នឹងរក Row ទី ៦៥ មិនឃើញឡើយ។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m04-docling-tables"
+  title="Docling Structured Table & Section Extraction"
+  objective="បង្ហាញការទាញ Section Tree, Table Serialization និង Header-Preserving Sub-table Splitting។"
+  origin="TABLE EXTRACTION"
+  nodes={[
+    { id: "docling", label: "DoclingDocument", sublabel: "Texts + Tables JSON", x: 48, y: 56, treatment: "input", tag: "DOC" },
+    { id: "sec", label: "Section Tree", sublabel: "H1 > H2 > Page", x: 304, y: 56, treatment: "backend", tag: "TREE" },
+    { id: "tbl", label: "Table Serializer", sublabel: "Markdown + KV Rows", x: 560, y: 56, treatment: "focal", tag: "TABLE" },
+    { id: "norm", label: "Bilingual Clean", sublabel: "NFC + Provenance", x: 816, y: 56, treatment: "store", tag: "NORM" },
+  ]}
+  edges={[
+    { id: "e1", from: "docling", to: "sec", label: "HEADINGS" },
+    { id: "e2", from: "sec", to: "tbl", label: "ATTACH HEADERS", kind: "primary" },
+    { id: "e3", from: "tbl", to: "norm", label: "CLEAN UNICODE" },
+  ]}
+  steps={[
+    { id: "s1", title: "Parse ជា DoclingDocument", explanation: "Docling រក្សាទុក Semantic Nodes (SectionHeader, Text, Table, List) ជាមួយ Bounding Boxes & Page numbers។", activeNodeIds: ["docling"], activeEdgeIds: [], formula: "doc = converter.convert(path).document" },
+    { id: "s2", title: "Build Section Breadcrumb", explanation: "តាមដាន H1 -> H2 -> H3 stack ដើម្បីឱ្យរាល់ Paragraph និង Table ដឹងថាខ្លួនស្ថិតនៅជំពូកណា។", activeNodeIds: ["docling", "sec"], activeEdgeIds: ["e1"], formula: "section_path = 'Pricing > Corporate > Wire Fees'" },
+    { id: "s3", title: "Serialize Tables + Repeat Headers", explanation: "បម្លែង TableData ជា Markdown និង Key-Value ហើយចម្លង Header row បើត្រូវបំបែកតារាងវែង។", activeNodeIds: ["sec", "tbl"], activeEdgeIds: ["e2"], formula: "| Service | Fee | -> Service: Wire | Fee: $15" },
+    { id: "s4", title: "Bilingual Normalization", explanation: "ធ្វើ Unicode NFC, រក្សាលេខខ្មែរ/អង់គ្លេស និង Export Structured Elements សម្រាប់ HybridChunker។", activeNodeIds: ["tbl", "norm"], activeEdgeIds: ["e3"], formula: "Element(text, section_path, page_no, is_table)" },
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+### ១. វិធី Serialize តារាង ២ បែបសម្រាប់ RAG
+
+1. **Markdown Pipe Table**: ល្អសម្រាប់ LLM អានពេល Generation ព្រោះរក្សា Column Alignment ច្បាស់។
+2. **Row-wise Key-Value Statements**: ល្អបន្ថែមសម្រាប់ Dense/BM25 Retrieval នៅពេលសួររក Row ជាក់លាក់ (ឧ. `"Plan: Pro | Monthly Fee: $29 | Users: 10"`)។
+
+### ២. Header-Preserving Table Splitting
+
+ប្រសិនបើ Table មាន 80 rows ត្រូវបែងចែករៀងរាល់ 15–20 rows ដោយ **បញ្ចូល Header Rows (`| Col1 | Col2 |` + `| --- | --- |`) ឡើងវិញ** នៅគ្រប់ Sub-table។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **`docling` (`TableItem.export_to_dataframe()`)**: ទាញ DataFrame ផ្ទាល់ពី PDF/DOCX Tables។
+- **`pydantic`**: កំណត់ Structured `ParsedElement` DTO មុនបញ្ជូនទៅ Chunking Layer។
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+cd labs/04-document-engineering
+uv sync
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+from typing import Sequence
+from pydantic import BaseModel
+
+KHMER_TO_ARABIC_DIGITS = str.maketrans("០១២៣៤៥៦៧៨៩", "0123456789")
+
+
+class TableSplitConfig(BaseModel):
+    max_rows_per_chunk: int = 10
+
+
+def normalize_khmer_digits(text: str) -> str:
+    return text.translate(KHMER_TO_ARABIC_DIGITS)
+
+
+def serialize_table_batches(
+    headers: Sequence[str],
+    rows: Sequence[Sequence[str]],
+    section_path: str,
+    max_rows: int = 10,
+) -> list[str]:
+    if not headers or not rows:
+        return []
+    header_line = "| " + " | ".join(headers) + " |"
+    sep_line = "| " + " | ".join("---" for _ in headers) + " |"
+    batches: list[str] = []
+    for start in range(0, len(rows), max_rows):
+        chunk_rows = rows[start : start + max_rows]
+        body = ["| " + " | ".join(r) + " |" for r in chunk_rows]
+        prefix = f"[Section: {section_path}]\n" if section_path else ""
+        batches.append(prefix + "\n".join([header_line, sep_line, *body]))
+    return batches
+
+
+def rows_to_kv_lines(headers: Sequence[str], rows: Sequence[Sequence[str]]) -> list[str]:
+    return [" | ".join(f"{h}: {val}" for h, val in zip(headers, row)) for row in rows]
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+cd labs/04-document-engineering
+uv run pytest -v
+```
+
+*Illustrative Output:*
+
+```text
+Batch 1 & Batch 2 both contain '| Service | Fee |' header and section breadcrumb.
+KV Line: 'Service: Domestic Transfer | Fee: $1.00'
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+def test_large_table_split_repeats_header_in_every_batch():
+    headers = ["Service", "Fee"]
+    rows = [[f"Svc {i}", f"${i}"] for i in range(5)]
+    batches = serialize_table_batches(headers, rows, section_path="Fees", max_rows=2)
+    assert len(batches) == 3
+    for batch in batches:
+        assert "| Service | Fee |" in batch
+        assert "[Section: Fees]" in batch
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **តួលេខខ្មែរ `១៤ ថ្ងៃ` ទល់នឹងសំណួរ `14 days`**: សម្រាប់ Numeric Filters ឬ BM25 Exact Match អាច Store Normalized Arabic digits copy ក្នុង Search text បន្ថែម ដោយរក្សាអក្សរខ្មែរដើមសម្រាប់ Display!
+2. **Merged Cells ក្នុង PDF Table**: Docling TableFormer ដោះស្រាយ Merged cells បានល្អ ប៉ុន្តែគួរ Test ជាមួយ `do_table_structure=True` និងពិនិត្យ `export_to_dataframe()`។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Provenance**: ភ្ជាប់ `page_no` និង `section_path` ទៅលើគ្រប់ Table Batch ដើម្បីឱ្យ UI Citation Drawer ចង្អុលត្រូវទំព័រ។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+សរសេរ Function ប្រើ `serialize_table_batches` + `rows_to_kv_lines` ដើម្បីបង្កើត Hybrid Embedding Text សម្រាប់តារាងថ្លៃសេវាធនាគារខ្មែរ-អង់គ្លេស។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    រួមបញ្ចូល Markdown Table (សម្រាប់ Display/LLM) និង KV Lines (សម្រាប់ Keyword/Semantic matching) នៅក្រោម `[Section: ...]` តែមួយ។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="04-document-engineering/docling-tables-and-layout-serialization"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីត្រូវចម្លង Table Header Row ដាក់នៅកំពូលរាល់ Table Sub-chunk ពេលបំបែកតារាងវែង?",
+      options: [
+        "ដើម្បីឱ្យ Chunk ទី ២, ទី ៣ នៅតែរក្សាអត្ថន័យ Column Labels សម្រាប់ទាំង Embedding និង LLM",
+        "ដើម្បីបន្ថយចំនួន Rows",
+        "ព្រោះ Markdown មិនគាំទ្រតារាងលើស ៥ ជួរ",
+        "ដើម្បីលុប Metadata"
+      ],
+      correctIndex: 0,
+      explanation: "បើគ្មាន Header Row ទេ Chunk កណ្តាលតារាងមានតែតួលេខដោយមិនដឹងថាតំណាងឱ្យ Column ណាឡើយ។"
+    },
+    {
+      id: "q2",
+      prompt: "តើ Row-wise Key-Value Serialization (`Service: Wire | Fee: $15`) ជួយអ្វីខ្លះ?",
+      options: [
+        "ជួយឱ្យ BM25 និង Dense Embeddings ផ្គូផ្គង Row នីមួយៗជាមួយ Column Name បានច្បាស់លាស់",
+        "លុបតារាងចោល",
+        "បង្កើនទំហំ File",
+        "ជំនួស PostgreSQL"
+      ],
+      correctIndex: 0,
+      explanation: "Key-Value format ភ្ជាប់ Column label ផ្ទាល់ជាមួយ Cell value នៅគ្រប់ Row។"
+    },
+    {
+      id: "q3",
+      prompt: "តើ Section Breadcrumb (`Pricing > Wire Fees`) ដោះស្រាយបញ្ហាអ្វីក្នុង RAG?",
+      options: [
+        "ការពារកុំឱ្យ Paragraph ឬ Table ខ្វះប្រធានបទដើមពេលដាច់ចេញពីឯកសារ",
+        "បង្កើន Temperature",
+        "បិទ OCR",
+        "កាត់បន្ថយ Vector dimension"
+      ],
+      correctIndex: 0,
+      explanation: "Section Breadcrumb ផ្តល់បរិបទស្ថាប័ន និងជំពូកដល់រាល់ Chunk។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើអ្នកផ្ទៀងផ្ទាត់ថា Docling Table Extraction ត្រឹមត្រូវលើ PDF ថ្មីៗដោយវិធីណា?">
+    រក្សា Golden Sample PDFs 5–10 ឯកសារដែលមានតារាងស្មុគស្មាញ រួចប្រៀបធៀប Row/Column counts និង Key numbers ក្នុង Pytest Regression Suite។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **Header-Preserving Table Splitting** + **Section Breadcrumbs** + **Bilingual Normalization** ធ្វើឱ្យតារាងក្នុង RAG ស្វែងរកបានត្រឹមត្រូវ។
+- **Official References**: [Docling Tables & Export](https://ds4sd.github.io/docling/examples/export_tables/)

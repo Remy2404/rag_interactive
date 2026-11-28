@@ -1,0 +1,238 @@
+---
+title: Chunking Strategies & Context Overlap
+description: តុល្យភាព Chunk Size & Overlap, Fixed vs Recursive vs Structure-Aware Splitting និង LangChain Text Splitters
+---
+
+<LessonProgress
+  lessonId="05-chunking-engineering/chunking-strategies-and-overlap"
+  lessonTitle="Module 05 · Lesson 1: Chunking Strategies & Context Overlap"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- ពន្យល់ **Chunk Size Trade-off** (Signal Dilution vs Missing Context)។
+- ប្រៀបធៀប **Fixed-Size**, **Recursive Character**, **Markdown Structure-Aware**, និង **Parent-Child**។
+- កំណត់ **Overlap ($10\text{–}20\%$)** និងបន្ថែម Separator `"។"` សម្រាប់ភាសាខ្មែរ។
+- សាកល្បងក្នុង `<ChunkingPlayground />` និងសរសេរ Recursive Splitter + Tests ក្នុង Python។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+សៀវភៅ HR 80 ទំព័រ បើមិនកាត់ (1 Chunk = 80 ទំព័រ) លើស Token Limit របស់ Embedding Model ហើយ Vector រលាយប្រធានបទ។ បើកាត់តូចពេក (10 ពាក្យ) ប្រយោគ *"ឈប់សម្រាក ១៨ ថ្ងៃ"* ដាច់ចេញពីប្រធានបទ *"បុគ្គលិកពេញម៉ោង"* ធ្វើឱ្យ LLM បកស្រាយខុស។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m05-chunking-overlap"
+  title="Parent-Child & Recursive Chunking Flow"
+  objective="បង្ហាញពីការបំបែកឯកសារជា Sections និង Chunks មាន Overlap ត្រឹមត្រូវ។"
+  origin="CHUNKING FLOW"
+  nodes={[
+    { id: "doc", label: "Clean Markdown", sublabel: "Structured Sections", x: 48, y: 56, treatment: "input", tag: "DOC" },
+    { id: "parent", label: "Header Sections", sublabel: "Keep Headings", x: 304, y: 56, treatment: "store", tag: "HEADER" },
+    { id: "child", label: "Recursive Split", sublabel: "350-500 tok + 15%", x: 560, y: 56, treatment: "focal", tag: "SPLIT" },
+    { id: "ret", label: "Index Ready", sublabel: "Valid Bounds", x: 816, y: 56, treatment: "backend", tag: "OUT" },
+  ]}
+  edges={[
+    { id: "e1", from: "doc", to: "parent", label: "SPLIT ##" },
+    { id: "e2", from: "parent", to: "child", label: "DELIMITERS", kind: "primary" },
+    { id: "e3", from: "child", to: "ret", label: "STRIDE = C - O" },
+  ]}
+  steps={[
+    { id: "s1", title: "Split តាម Structure ធំ (#, ##)", explanation: "រក្សា Section Hierarchy ជា Metadata។", activeNodeIds: ["doc", "parent"], activeEdgeIds: ["e1"], formula: "MarkdownHeaderTextSplitter([('#','h1'),('##','h2')])" },
+    { id: "s2", title: "Recursive Split តាម Separators", explanation: "ព្យាយាមកាត់តាម \\n\\n, \\n, '។', '. ', ' ' តាមលំដាប់។", activeNodeIds: ["parent", "child"], activeEdgeIds: ["e2"], formula: "separators=['\\n\\n', '\\n', '។', '. ', ' ']" },
+    { id: "s3", title: "Overlap 10–20%", explanation: "ការពារប្រយោគនៅព្រំដែនកុំឱ្យដាច់ពាក់កណ្តាល។", activeNodeIds: ["child", "ret"], activeEdgeIds: ["e3"], formula: "N_chunks = 1 + ceil((L - C) / (C - O))" },
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+| ប្រភេទទិន្នន័យ | Chunk Size | Overlap | យុទ្ធសាស្ត្រសមស្រប |
+|---|---|---|---|
+| **FAQs / Knowledge Base** | `200–400` tokens | `10%` | Structure / Q&A Pair |
+| **Technical Docs (MD)** | `350–600` tokens | `15%` | Markdown Header + Recursive |
+| **Legal / Contracts (Khmer)** | `250–400` tokens | `15–20%` | Article/Clause + Parent-Child |
+
+សាកល្បងកែ **Chunk Size**, **Overlap**, និង **Strategy** ក្នុង `<ChunkingPlayground />` ខាងក្រោម៖
+
+<ChunkingPlayground />
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **`langchain-text-splitters`**: `MarkdownHeaderTextSplitter` និង `RecursiveCharacterTextSplitter.from_tiktoken_encoder()`។
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+cd labs/05-chunking-engineering
+uv sync
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+from typing import Sequence
+
+
+def recursive_split(
+    text: str,
+    chunk_size: int = 120,
+    overlap: int = 20,
+    separators: Sequence[str] = ("\n\n", "\n", "។", ". ", " ", ""),
+) -> list[str]:
+    if chunk_size <= overlap:
+        raise ValueError("chunk_size must be strictly greater than overlap")
+    text = text.strip()
+    if len(text) <= chunk_size:
+        return [text] if text else []
+
+    sep = next((s for s in separators if s == "" or s in text), "")
+    pieces = list(text) if sep == "" else text.split(sep)
+    chunks: list[str] = []
+    current = ""
+
+    for piece in pieces:
+        addition = piece if not current else (sep + piece)
+        if len(current) + len(addition) <= chunk_size:
+            current += addition
+        else:
+            if current:
+                chunks.append(current.strip())
+                tail = current[-overlap:].strip() if overlap > 0 else ""
+                if len(piece) <= chunk_size and tail and len(tail) + len(sep) + len(piece) <= chunk_size:
+                    current = tail + sep + piece
+                    continue
+                current = ""
+            if len(piece) > chunk_size:
+                next_seps = separators[separators.index(sep) + 1 :] if sep in separators else ("",)
+                chunks.extend(recursive_split(piece, chunk_size, overlap, next_seps))
+            else:
+                current = piece
+    if current.strip():
+        chunks.append(current.strip())
+    return chunks
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+cd labs/05-chunking-engineering
+uv run pytest -v
+```
+
+*Illustrative Output:*
+
+```text
+[Chunk 1 | len=37] RAG systems require careful chunking.
+[Chunk 2 | len=78] ការកាត់ឯកសារត្រូវគោរពព្រំដែនប្រយោគ។ ...
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+import pytest
+
+def test_recursive_split_validates_overlap_and_splits_khmer():
+    with pytest.raises(ValueError):
+        recursive_split("abc", chunk_size=50, overlap=50)
+    res = recursive_split("ប្រយោគទី១។ ប្រយោគទី២។ ប្រយោគទី៣។", chunk_size=20, overlap=5)
+    assert len(res) >= 2
+    assert all(len(c) <= 20 for c in res)
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **ភ្លេច `"។"` ក្នុង `separators`**: Default splitters មានតែ `". "` ធ្វើឱ្យកាត់ពាក់កណ្តាលប្រយោគខ្មែរ។
+2. **`overlap >= chunk_size`**: បង្ក `stride <= 0` ឬ Infinite loop — ត្រូវ Validate ជានិច្ច!
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+កំណត់ `chunk_size` ជា **Tokens** (e.g. `350–450` tokens) មិនមែន Characters ទេ ដើម្បីកុំឱ្យ Khmer chunks លើស `512` max tokens របស់ Embedding Model។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+គណនា $N_{\text{chunks}} = 1 + \lceil(L-C)/(C-O)\rceil$ សម្រាប់ $L=10,000$, (ក) $C=500, O=50$ និង (ខ) $C=500, O=250$។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    - (ក) `1 + ceil(9500/450) = 23` chunks។
+    - (ខ) `1 + ceil(9500/250) = 39` chunks (`+69.6%` ថ្លៃដើម Embedding!)។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="05-chunking-engineering/chunking-strategies-and-overlap"
+  questions={[
+    {
+      id: "q1",
+      prompt: "តើផលវិបាកនៃការកំណត់ Chunk Size ធំពេក (ឧ. 2,000 tokens) គឺជាអ្វី?",
+      options: [
+        "Vector DB លុបឯកសារ",
+        "ប្រធានបទច្រើនលាយគ្នាក្នុង Vector តែមួយ (Signal dilution) ធ្វើឱ្យ Retrieval Precision ធ្លាក់ចុះ",
+        "Cosine ក្លាយជាអវិជ្ជមាន",
+        "មិនអាចប្រើ Python"
+      ],
+      correctIndex: 1,
+      explanation: "Embedding vector ក្លាយជាមធ្យមភាគនៃប្រធានបទច្រើន ធ្វើឱ្យពិបាកផ្គូផ្គងចំសំណួរ។"
+    },
+    {
+      id: "q2",
+      prompt: "តើយុទ្ធសាស្ត្រ Parent-Child ដោះស្រាយបញ្ហា Precision vs Context យ៉ាងដូចម្តេច?",
+      options: [
+        "Embed Child chunks តូចៗសម្រាប់ Search ហើយទាញ Parent chunk ធំបញ្ជូនទៅ LLM",
+        "កាត់ ១០ chars",
+        "លុប Parent chunks",
+        "ប្រើ Overlap 95%"
+      ],
+      correctIndex: 0,
+      explanation: "Child chunks ផ្តល់ Precision; Parent chunks ផ្តល់ Rich context ដល់ Generator។"
+    },
+    {
+      id: "q3",
+      prompt: "សម្រាប់ Recursive Splitting លើអត្ថបទខ្មែរ តើគួរបន្ថែម Separator អ្វី?",
+      options: ["#", "សញ្ញាខណ្ឌខ្មែរ '។'", ";", "មិនបាច់មានទេ"],
+      correctIndex: 1,
+      explanation: "ភាសាខ្មែរប្រើ '។' បញ្ចប់ប្រយោគ មិនមែន '.' ទេ។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើអ្នកស្វែងរក Chunk Size ល្អបំផុតដោយវិធីណា?">
+    ចាប់ផ្តើមពី `350–450 tokens, 15% overlap` រួចធ្វើ Grid Evaluation (`256, 400, 512`) លើ Golden Set ដោយវាស់ Recall@5 និង MRR។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **Recursive + Structure-Aware Splitting** ជាមួយ **10–20% Overlap** និង `'។'` separator គឺជា Baseline រឹងមាំ។
+- **Official References**: [LangChain Text Splitters](https://python.langchain.com/docs/concepts/text_splitters/)

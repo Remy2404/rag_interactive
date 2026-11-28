@@ -1,0 +1,284 @@
+---
+title: "Appendix A1: Vectors, Norms & Linear Algebra"
+description: "ឧបសម្ព័ន្ធគណិតវិទ្យា៖ Vector Space ℝ^d, L1/L2 Norms, Dot Product, Vector Projection និង Matrix-Vector Batch Multiplication"
+---
+
+<LessonProgress
+  lessonId="appendices/vectors-and-linear-algebra"
+  lessonTitle="Appendix A1 · Vectors, Norms & Linear Algebra"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់ឧបសម្ព័ន្ធនេះ អ្នកនឹងអាច៖
+
+- តំណាងអត្ថបទ ឬ Feature នីមួយៗជាវ៉ិចទ័រក្នុងលំហ $d$ វិមាត្រ $\mathbb{R}^d$។
+- គណនា **$L_1$ Norm (Manhattan)**, **$L_2$ Norm (Euclidean)**, **Dot Product ($\mathbf{a}\cdot\mathbf{b}$)** និង **Orthogonal Projection**។
+- អនុវត្ត **Matrix-Vector Multiplication ($\mathbf{D}\mathbf{q}$)** ជាមួយ NumPy BLAS ដើម្បីគណនា Similarity លើឯកសាររាប់ម៉ឺនក្នុង Batch តែមួយ។
+- គណនា Memory Footprint (`float32` vs `float16`) សម្រាប់ Vector Index ក្នុង Production។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ប្រសិនបើប្រព័ន្ធ RAG មានឯកសារ `100,000` chunks ($d=1024$) ហើយអ្នកប្រើ Python `for` loop គណនា Similarity ម្តងមួយៗ Latency នឹងឡើងដល់រាប់រយមិល្លីវិនាទី និងស៊ី CPU ខ្ពស់។ តាមរយៈការរៀបចំ Embeddings ជា Matrix $\mathbf{D} \in \mathbb{R}^{N \times d}$ និងការប្រើ Vectorized BLAS (`D @ q`) ក៏ដូចជាការគណនា Memory Budget (`float32` vs `halfvec`) វិស្វករអាចព្យាករណ៍ RAM និង Throughput បានមុនពេល Deploy PostgreSQL + pgvector។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="app-linear-algebra"
+  title="ពី Vectors នីមួយៗទៅជា Batch Matrix Scoring"
+  objective="បង្ហាញលំហូរ ៤ ជំហាននៃ Linear Algebra ក្នុង Semantic Search។"
+  origin="MATRIX SCORING"
+  nodes={[
+    { id: "vecs", label: "Build Matrix D", sublabel: "N x d Document Matrix", x: 48, y: 56, treatment: "store", tag: "MATRIX" },
+    { id: "norms", label: "L2 Norms", sublabel: "|d_i|_2 & |q|_2", x: 304, y: 56, treatment: "backend", tag: "NORM" },
+    { id: "dot", label: "Matrix Mul D.q", sublabel: "Batch Dot Products", x: 560, y: 56, treatment: "focal", tag: "BLAS" },
+    { id: "scores", label: "Score Vector s", sublabel: "Top-K Argmax", x: 816, y: 56, treatment: "input", tag: "TOP-K" },
+  ]}
+  edges={[
+    { id: "e1", from: "vecs", to: "norms", label: "ROW-WISE" },
+    { id: "e2", from: "norms", to: "dot", label: "UNIT VECTORS", kind: "primary" },
+    { id: "e3", from: "dot", to: "scores", label: "S IN R^N", kind: "primary" },
+  ]}
+  steps={[
+    {
+      id: "s1",
+      title: "រៀបចំឯកសារជា Matrix D (N × d)",
+      explanation: "ឯកសារ N ចំនួនត្រូវបានដាក់តម្រៀបជាជួរដេកក្នុង Matrix D ដែលមាន d ជួរឈរ។",
+      activeNodeIds: ["vecs"],
+      activeEdgeIds: [],
+      formula: "D shape = (N, d),  q shape = (d,)",
+    },
+    {
+      id: "s2",
+      title: "គណនាប្រវែង L2 Norm នៃជួរដេកនីមួយៗ",
+      explanation: "គណនា ‖d_i‖₂ = √(Σ d_ij²) សម្រាប់គ្រប់ឯកសារ ដើម្បីត្រៀម Normalize ទៅជា Unit Vectors។",
+      activeNodeIds: ["vecs", "norms"],
+      activeEdgeIds: ["e1"],
+      formula: "d̂_i = d_i / ‖d_i‖₂  ⇒  ‖d̂_i‖₂ = 1",
+    },
+    {
+      id: "s3",
+      title: "គុណ Matrix-Vector (D̂ · q̂)",
+      explanation: "BLAS/NumPy ប្រើ CPU SIMD ឬ GPU Tensor Cores ដើម្បីគុណធាតុរួមគ្នាលើគ្រប់ជួរដេកព្រមគ្នា។",
+      activeNodeIds: ["norms", "dot"],
+      activeEdgeIds: ["e2"],
+      formula: "s_i = Σ_j D̂_ij · q̂_j",
+    },
+    {
+      id: "s4",
+      title: "ទទួល Score Vector s ∈ ℝ^N",
+      explanation: "លទ្ធផលគឺជាបញ្ជីពិន្ទុ ១ តួសម្រាប់ឯកសារនីមួយៗ ហើយយើងរើសយក Index ដែលមានតម្លៃខ្ពស់ជាងគេ K ដំបូង។",
+      activeNodeIds: ["dot", "scores"],
+      activeEdgeIds: ["e3"],
+      formula: "top_k = argsort(s)[::-1][:K]",
+    },
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+### ១. Vector Norms និង Dot Product
+
+សម្រាប់វ៉ិចទ័រ $\mathbf{v} \in \mathbb{R}^d$៖
+
+$$
+\|\mathbf{v}\|_1 = \sum_{i=1}^{d} |v_i|, \qquad \|\mathbf{v}\|_2 = \sqrt{\sum_{i=1}^{d} v_i^2} = \sqrt{\mathbf{v} \cdot \mathbf{v}}
+$$
+
+**Dot Product** និង **Orthogonal Projection** របស់ $\mathbf{a}$ លើ $\mathbf{b}$ ($\|\mathbf{b}\|_2 > 0$)៖
+
+$$
+\mathbf{a} \cdot \mathbf{b} = \sum_{i=1}^{d} a_i b_i = \|\mathbf{a}\|_2 \, \|\mathbf{b}\|_2 \cos\theta, \qquad
+\text{proj}_{\mathbf{b}}(\mathbf{a}) = \left(\frac{\mathbf{a} \cdot \mathbf{b}}{\|\mathbf{b}\|_2^2}\right)\mathbf{b}
+$$
+
+អូសចំណុច **A** និង **B** លើក្រាបខាងក្រោមដើម្បីសង្កេតមើល Projection, Unit Circle និង Vector Sum៖
+
+<VectorPlayground />
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **Python Standard Library (`math`)**: សម្រាប់ផ្ទៀងផ្ទាត់រូបមន្តគណិតវិទ្យាដោយគ្មាន Dependency។
+- **NumPy (`numpy`)**: ភ្ជាប់ C/BLAS routines ដើម្បីអនុវត្ត `D @ q` លឿនតាម CPU SIMD (`AVX2`/`NEON`)។
+
+---
+
+## 6. ការដំឡើង និងបរិស្ថានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+uv venv --python 3.12
+uv pip install numpy pytest
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+import math
+from typing import Sequence
+import numpy as np
+
+
+def l1_norm(v: Sequence[float]) -> float:
+    return sum(abs(x) for x in v)
+
+
+def l2_norm(v: Sequence[float]) -> float:
+    return math.sqrt(sum(x * x for x in v))
+
+
+def dot_product(a: Sequence[float], b: Sequence[float]) -> float:
+    if len(a) != len(b):
+        raise ValueError(f"Dimension mismatch: {len(a)} != {len(b)}")
+    return sum(x * y for x, y in zip(a, b))
+
+
+def project_vector(a: Sequence[float], b: Sequence[float]) -> list[float]:
+    denom = dot_product(b, b)
+    if denom == 0.0:
+        raise ValueError("Cannot project onto a zero vector.")
+    scale = dot_product(a, b) / denom
+    return [scale * x for x in b]
+
+
+def batch_cosine_numpy(docs: np.ndarray, query: np.ndarray) -> np.ndarray:
+    docs_norm = docs / np.linalg.norm(docs, axis=1, keepdims=True)
+    q_norm = query / np.linalg.norm(query)
+    return docs_norm @ q_norm
+
+
+if __name__ == "__main__":
+    a, b = [3.0, 2.0], [1.0, 4.0]
+    print(f"L1(a)={l1_norm(a):.2f}, L2(a)={l2_norm(a):.4f}, dot(a,b)={dot_product(a, b):.2f}")
+    print(f"proj_b(a)={[round(x, 4) for x in project_vector(a, b)]}")
+
+    rng = np.random.default_rng(42)
+    D = rng.normal(size=(10_000, 384)).astype(np.float32)
+    q = rng.normal(size=(384,)).astype(np.float32)
+    scores = batch_cosine_numpy(D, q)
+    top3 = np.argsort(scores)[::-1][:3]
+    print("Top-3 indices (simulated random matrix):", top3.tolist())
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run python vector_algebra_demo.py
+```
+
+*Illustrative Output:*
+
+```text
+L1(a)=5.00, L2(a)=3.6056, dot(a,b)=11.00
+proj_b(a)=[0.6471, 2.5882]
+Top-3 indices (simulated random matrix): [7385, 3112, 9144]
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+import pytest
+
+def test_projection_orthogonal_returns_zero():
+    assert project_vector([1.0, 0.0], [0.0, 5.0]) == [0.0, 0.0]
+
+def test_dimension_mismatch_raises():
+    with pytest.raises(ValueError, match="Dimension mismatch"):
+        dot_product([1.0, 2.0], [1.0])
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **Dimension Mismatch (`shapes (10000, 1024) and (1536,) not aligned`)**: កើតពីការ Index ដោយ Model មួយ (ឧ. `bge-m3`, 1024d) ប៉ុន្តែ Query ដោយ Model ផ្សេង (1536d)។
+2. **ភ្លេច `axis=1, keepdims=True` ក្នុង `np.linalg.norm`**: ធ្វើឱ្យ Normalize Matrix ទាំងមូលជាលេខតែមួយ ជំនួសឱ្យ Row-wise normalization។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- ប្រើ `np.float32` (4 bytes) ឬ `halfvec` / `float16` (2 bytes) ជំនួស `float64` (8 bytes) ដើម្បីកាត់ RAM 50–75%។
+- សម្រាប់ $N = 100{,}000, d = 1024$ ក្នុង `float32`: $100{,}000 \times 1024 \times 4\text{ bytes} \approx 390.6\text{ MiB}$។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. គណនា $\|\mathbf{v}\|_1$, $\|\mathbf{v}\|_2$ និង $\mathbf{v} \cdot \mathbf{w}$ សម្រាប់ $\mathbf{v} = [3, -4, 0]$ និង $\mathbf{w} = [2, 1, 5]$។
+2. គណនា RAM (MiB) សម្រាប់ `50,000` embeddings ($d=1536$, `float32`)។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    1. $\|\mathbf{v}\|_1 = 7$, $\|\mathbf{v}\|_2 = 5$, $\mathbf{v}\cdot\mathbf{w} = 2$។
+    2. `50,000 * 1,536 * 4 / 1024^2 ≈ 292.97 MiB`។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="appendices/vectors-and-linear-algebra"
+  questions={[
+    {
+      id: "q1",
+      prompt: "តើ L1 Norm និង L2 Norm នៃវ៉ិចទ័រ v = [-3, 4] ស្មើប៉ុន្មាន?",
+      options: ["L1 = 1, L2 = 5", "L1 = 7, L2 = 5", "L1 = 7, L2 = 25", "L1 = -1, L2 = 7"],
+      correctIndex: 1,
+      explanation: "L1 = |-3| + |4| = 7។ L2 = √((-3)² + 4²) = 5។"
+    },
+    {
+      id: "q2",
+      prompt: "នៅក្នុង NumPy ហេតុអ្វីយើងត្រូវដាក់ axis=1, keepdims=True ក្នុង np.linalg.norm(D, axis=1, keepdims=True)?",
+      options: [
+        "ដើម្បី Normalize ដាច់ដោយឡែកតាមជួរដេកឯកសារនីមួយៗ",
+        "ដើម្បីបម្លែង Matrix ទៅជា 1D Array",
+        "ដើម្បីលុបជួរឈរចុងក្រោយ",
+        "ដើម្បីបង្កើនវិមាត្រទ្វេដង"
+      ],
+      correctIndex: 0,
+      explanation: "បើមិនដាក់ axis=1 ទេ NumPy នឹងគណនា Norm តែមួយសម្រាប់ Matrix ទាំងមូល។"
+    },
+    {
+      id: "q3",
+      prompt: "ប្រសិនបើ Vector Projection របស់ a លើ b ស្មើ [0, 0] (ដោយ a, b ≠ 0) តើអាចសន្និដ្ឋានអ្វីបាន?",
+      options: [
+        "a និង b មានទិសដៅដូចគ្នា",
+        "a និង b កែងគ្នា (Orthogonal, a · b = 0)",
+        "a វែងជាង b ពីរដង",
+        "a និង b មានវិមាត្រខុសគ្នា"
+      ],
+      correctIndex: 1,
+      explanation: "proj_b(a) ស្មើ [0,0] លុះត្រាតែ a·b = 0 ដែលមានន័យថាវ៉ិចទ័រទាំងពីរកែងគ្នា 90°។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. ហេតុអ្វីបានជា D @ q ក្នុង NumPy លឿនជាង Python loop?">
+    NumPy ប្រើ Contiguous C memory layout និង BLAS SIMD vector instructions (`AVX2`/`AVX-512`) ខណៈ Python `for` loop ត្រូវបង់ Dynamic typing និង Interpreter overhead រាល់ជំហាន។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **Vectors ($\mathbf{v} \in \mathbb{R}^d$)** និង **Matrix Multiplication ($\mathbf{D}\mathbf{q}$)** គឺជាមូលដ្ឋានប្រតិបត្តិការ Vector Search ដោយមាន Complexity $O(N \cdot d)$។
+- សម្រាប់ការប្រើប្រាស់ Cosine Similarity ក្នុង RAG សូមបន្តទៅ [Embeddings & Cosine Similarity](/docs/06-embedding-engineering/embeddings-and-cosine-similarity)។
+- **Official References**: [NumPy Linear Algebra](https://numpy.org/doc/stable/reference/routines.linalg.html)

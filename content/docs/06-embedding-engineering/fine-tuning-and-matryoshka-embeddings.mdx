@@ -1,0 +1,221 @@
+---
+title: Fine-Tuning & Matryoshka Embeddings
+description: Contrastive Fine-Tuning (Hard Negatives + MultipleNegativesRankingLoss) និង Matryoshka Representation Learning (MRL) សម្រាប់សន្សំ RAM pgvector
+---
+
+<LessonProgress
+  lessonId="06-embedding-engineering/fine-tuning-and-matryoshka-embeddings"
+  lessonTitle="Module 06 · Lesson 5: Fine-Tuning & Matryoshka Embeddings"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- កំណត់ពេលណាដែល Domain Fine-Tuning ចាំបាច់បន្ទាប់ពី Hybrid + Reranking។
+- រៀបចំ Triplets **(Query, Positive, Hard Negatives)** និងប្រើ `MatryoshkaLoss` ក្នុង `sentence-transformers`។
+- អនុវត្ត **Matryoshka Truncation + Re-Normalization** ($1024 \to 256$ dims) ដើម្បីសន្សំ RAM 75%។
+- ការពារ **Embedding Space Drift** ដោយ Blue-Green Index Re-embedding។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+1. **Domain Gap**: Model ទូទៅមិនស្គាល់ពាក្យកាត់ផ្ទៃក្នុង (ឧ. `"KHR-AML-04"`) ឬវាក្យសព្ទច្បាប់/វេជ្ជសាស្ត្រខ្មែរកម្រ។
+2. **RAM Cost**: 10M chunks × 1536d × 4 bytes = `61.4 GB` RAM។ ការប្រើ Matryoshka `truncate_dim=256` កាត់បន្ថយ RAM មក `~10 GB` ដោយរក្សា Recall ~98%។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m06-matryoshka"
+  title="Contrastive Fine-Tuning & Matryoshka Truncation"
+  objective="បង្ហាញពីការជ្រើស Hard Negatives ការបង្ហាត់ InfoNCE + MRL Loss និងការ Slice/Normalize មុន Index។"
+  origin="MATRYOSHKA MRL"
+  nodes={[
+    { id: "mine", label: "Hard Negatives", sublabel: "Mine (q, d+, d-)", x: 48, y: 56, treatment: "input", tag: "MINE" },
+    { id: "mrl", label: "MRL Loss", sublabel: "InfoNCE @ 64..1024", x: 304, y: 56, treatment: "focal", tag: "TRAIN" },
+    { id: "slice", label: "Slice & L2 Norm", sublabel: "vec[:256] / norm", x: 560, y: 56, treatment: "backend", tag: "SLICE" },
+    { id: "index", label: "Blue-Green Index", sublabel: "Re-embed Corpus", x: 816, y: 56, treatment: "store", tag: "INDEX" },
+  ]}
+  edges={[
+    { id: "e1", from: "mine", to: "mrl", label: "TRIPLETS" },
+    { id: "e2", from: "mrl", to: "slice", label: "MODEL WEIGHTS", kind: "primary" },
+    { id: "e3", from: "slice", to: "index", label: "4X LESS RAM" },
+  ]}
+  steps={[
+    { id: "s1", title: "Mine Hard Negatives", explanation: "ប្រើ Base model + BM25 ទាញឯកសារដែលមើលទៅស្រដៀងតែខុសចម្លើយ។", activeNodeIds: ["mine"], activeEdgeIds: [], formula: "triplet = (q, d+, d_hard-)" },
+    { id: "s2", title: "Matryoshka + InfoNCE Loss", explanation: "បង្ហាត់ Loss លើ Prefix dims [64, 128, 256, 512, 1024] ព្រមគ្នា។", activeNodeIds: ["mine", "mrl"], activeEdgeIds: ["e1"], formula: "L_MRL = Σ w_m · L_InfoNCE(v[:m])" },
+    { id: "s3", title: "Slice + Re-Normalize", explanation: "ក្រោយ Slice v[:256] ត្រូវ L2-normalize ឡើងវិញជានិច្ច!", activeNodeIds: ["mrl", "slice"], activeEdgeIds: ["e2"], formula: "v_256 = normalize(v_1024[:256])" },
+    { id: "s4", title: "Blue-Green Re-Index", explanation: "Re-embed Corpus ទាំងមូលក្នុង Version ថ្មីមុន Switch Traffic។", activeNodeIds: ["slice", "index"], activeEdgeIds: ["e3"], formula: "RAM -75%" },
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+<AnimatedExplainer
+  title="ការធ្វើ Matryoshka Slicing & Re-Normalization"
+  objective="មើលពីមូលហេតុដែលត្រូវធ្វើ L2-normalize ឡើងវិញបន្ទាប់ពីកាត់ Vector ហើយប្រៀបធៀប RAM Savings។"
+  origin="exact-math"
+  steps={[
+    { id: "full", title: "1. Full 8D Unit Vector", explanation: "Features សំខាន់ៗប្រមូលផ្តុំនៅដើម Vector (‖v‖=1.000)។", formula: "v_full = [0.70, 0.50, 0.40, 0.25, ...]", outputPreview: "‖v_full‖₂ = 1.000" },
+    { id: "slice", title: "2. Slice [:4] & Re-Normalize", explanation: "ក្រោយកាត់ Norm ធ្លាក់មក 0.981 → ត្រូវចែកនឹង 0.981 ឱ្យស្មើ 1.000 វិញ។", formula: "v_mrl = v_slice / ‖v_slice‖₂", outputPreview: "‖v_mrl‖₂ = 1.000 (-50% RAM)" },
+    { id: "tradeoff", title: "3. Recall vs RAM Savings", explanation: "1024d → 256d សន្សំ RAM 75% ខណៈរក្សា Recall ~98%។", outputPreview: "256d: 25% RAM, ~98% Recall", visualBars: [{ label: "1024d (100% RAM)", value: 1.0, highlight: false }, { label: "512d (50% RAM)", value: 0.99, highlight: false }, { label: "256d (25% RAM)", value: 0.98, highlight: true }, { label: "64d (6.25% RAM)", value: 0.91, highlight: false }] },
+  ]}
+/>
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **`sentence-transformers` v3+**: `MatryoshkaLoss`, `MultipleNegativesRankingLoss` និង `SentenceTransformer(..., truncate_dim=256)`។
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+cd labs/06-embedding-engineering
+uv sync
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+import math
+from typing import Sequence
+
+
+def normalize(vec: Sequence[float]) -> list[float]:
+    norm = math.sqrt(sum(x * x for x in vec))
+    return [0.0] * len(vec) if norm == 0.0 else [x / norm for x in vec]
+
+
+def matryoshka_truncate(vec: Sequence[float], target_dim: int) -> list[float]:
+    if target_dim <= 0 or target_dim > len(vec):
+        raise ValueError(f"Invalid target_dim={target_dim}")
+    return normalize(vec[:target_dim])
+
+
+def infonce_loss(pos_sim: float, neg_sims: Sequence[float], temperature: float = 0.05) -> float:
+    logits = [pos_sim / temperature] + [s / temperature for s in neg_sims]
+    max_logit = max(logits)
+    exp_sum = sum(math.exp(z - max_logit) for z in logits)
+    return -(logits[0] - max_logit - math.log(exp_sum))
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+cd labs/06-embedding-engineering
+uv run pytest -v
+```
+
+*Illustrative Output:*
+
+```text
+dim=8: pos_cos=0.9987, neg_cos=0.4761
+dim=4: pos_cos=0.9989, neg_cos=0.4744 (50% RAM saved!)
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+def test_matryoshka_truncate_returns_unit_vector():
+    v = matryoshka_truncate([0.8, 0.4, 0.2, 0.1], target_dim=2)
+    assert len(v) == 2
+    assert abs(math.sqrt(sum(x * x for x in v)) - 1.0) < 1e-6
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **ភ្លេច Re-normalize ក្រោយ Slice**: ប្រើ `SentenceTransformer(model_id, truncate_dim=256)` ដើម្បីឱ្យ Library Slice + Normalize ស្វ័យប្រវត្តិ។
+2. **Learning Rate ខ្ពស់ជ្រុល (`> 5e-5`)**: បង្ក Catastrophic Forgetting — រក្សា `1e-5` ដល់ `2e-5`។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+រាល់ការ Fine-Tune Weights ថ្មីត្រូវប្រើ **Blue-Green Indexing** (Re-embed ក្នុង Version ថ្មី `v2`, Run Eval, រួច Swap pointer) កុំសរសេរចូល Index ចាស់!
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+គណនា RAM Savings ពេលប្តូរ `4,000,000` chunks ពី `1024d` មក `256d` (`float32`)។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    - `1024d`: `15.26 GiB`។ `256d`: `3.81 GiB` — សន្សំ RAM បាន **`11.45 GiB` (75%)**!
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="06-embedding-engineering/fine-tuning-and-matryoshka-embeddings"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីមិនអាចកាត់ 256 dims ដំបូងពី Non-Matryoshka Model ធម្មតាបានល្អ?",
+      options: [
+        "Python list slice មិនបាន",
+        "Model ធម្មតាចែកព័ត៌មានស្មើៗគ្នាគ្រប់វិមាត្រ មិនបានតម្រៀបព័ត៌មានសំខាន់នៅខាងមុខ",
+        "256 dims តូចពេក",
+        "ខូច UTF-8"
+      ],
+      correctIndex: 1,
+      explanation: "MRL បង្ហាត់ Loss លើ Prefix dims ច្រើនជាន់ដើម្បីតម្រៀប Coarse-to-fine features នៅដើម Vector។"
+    },
+    {
+      id: "q2",
+      prompt: "តើជំហានចាំបាច់ភ្លាមៗក្រោយពេល Slice Matryoshka Vector មក 256 dims គឺជាអ្វី?",
+      options: [
+        "បម្លែងជា Integer",
+        "L2 Re-normalization (v / ‖v‖₂)",
+        "បន្ថែមសូន្យ 768 តួ",
+        "គុណ -1"
+      ],
+      correctIndex: 1,
+      explanation: "ការ Slice ធ្វើឱ្យ L2 Norm < 1 ដូច្នេះត្រូវ Re-normalize ដើម្បីរក្សា Dot == Cosine។"
+    },
+    {
+      id: "q3",
+      prompt: "បើ Fine-tune Embedding Model ថ្មីរួច តើអាចយកវាទៅ Query Vector Index ចាស់បានទេ?",
+      options: [
+        "បាន",
+        "មិនបានទេ — ត្រូវ Re-embed ឯកសារទាំងអស់ក្នុង Index ថ្មីដើម្បីការពារ Space Drift",
+        "បានបើ dim=256",
+        "បានបើប្រើ Euclidean"
+      ],
+      correctIndex: 1,
+      explanation: "ការកែ Weights ប្តូរ Coordinate System; Query ថ្មីមិនត្រូវនឹង Document vectors ចាស់ទេ។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. មុននឹង Fine-Tune Embedding Model តើគួរសាកល្បងអ្វីជាមុន?">
+    សាកល្បង (១) Chunking + Contextual Headers, (២) Hybrid Search (BM25 + Dense), និង (៣) Cross-Encoder Reranking សិន។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **Matryoshka Embeddings** + **L2 Re-normalization** កាត់បន្ថយ RAM 75% ដោយរក្សា Recall ខ្ពស់។
+- **Official References**: [Sentence Transformers Training](https://www.sbert.net/docs/sentence_transformer/training_overview.html)

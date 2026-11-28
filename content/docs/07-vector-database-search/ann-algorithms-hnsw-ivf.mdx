@@ -1,0 +1,420 @@
+---
+title: 7.1 ANN Algorithms (HNSW & IVFFlat)
+description: យល់ដឹងពីមូលដ្ឋានវិស្វកម្មនៃ Exact Scan O(N·d), HNSW Proximity Graph, IVFFlat Clustering និង Vector Quantization (halfvec, SQ8, PQ) សម្រាប់ Production RAG។
+---
+
+<LessonProgress
+  lessonId="07-vector-database-search/ann-algorithms-hnsw-ivf"
+  lessonTitle="Module 07 · Lesson 1: ANN Algorithms (HNSW & IVFFlat)"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- ពន្យល់ពីមូលហេតុដែល Brute-Force Exact Search $O(N \cdot d)$ រាំងស្ទះ Latency នៅពេលទិន្នន័យកើនលើស $50,000$–$100,000$ chunks។
+- វិភាគភាពខុសគ្នាខាង Architecture និង Memory នៃ **HNSW** (`M`, `efConstruction`, `efSearch`) និង **IVFFlat** (`lists`, `probes`)។
+- គណនា RAM budget សម្រាប់ FP32, `halfvec` (FP16) និង Scalar Quantization (SQ8) រួមជាមួយ Oversampling + Rescoring។
+- អនុវត្តកម្មវិធី Python ដោយប្រើ `numpy` / Exact vs Quantized Rescoring benchmark ព្រមទាំងសរសេរ Unit Tests ផ្ទៀងផ្ទាត់ Recall@K។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+នៅដំណាក់កាល MVP ក្រុមហ៊ុនមានតែឯកសារ 5,000 chunks (1024 dimensions)។ Exact cosine search នៅក្នុង memory ឬ PostgreSQL `Seq Scan` ចំណាយពេលតែ `6 ms` ប៉ុណ្ណោះ។ ប៉ុន្តែក្រោយដាក់ឱ្យប្រើប្រាស់ 6 ខែ ចំនួន chunks កើនដល់ **2,000,000 chunks** ពី PDFs, Wiki និង Support Tickets។ លទ្ធផលគឺ `p95` retrieval latency ហក់ឡើងដល់ `1,850 ms` ហើយ CPU PostgreSQL ឡើង 100% ជាប់រហូត។ ការទិញ CPU បន្ថែមមិនមែនជាដំណោះស្រាយទេ អ្នកត្រូវការ **Approximate Nearest Neighbor (ANN)** Index និង **Quantization** ដើម្បីទម្លាក់ latency មកក្រោម `25 ms` ដោយនៅរក្សា Recall@10 ឱ្យបានលើស `96%`។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m07-hnsw-search"
+  title="លំហូរស្វែងរកក្នុង HNSW Multi-Layer Graph + Rescoring"
+  objective="តាមដានរបៀបដែល HNSW លោតពីស្រទាប់លើចុះមក Layer 0 ក្នុង O(log N) មុននឹងធ្វើ FP32/FP16 Rescoring។"
+  origin="HNSW MULTI-LAYER"
+  nodes={[
+    { id: "q", label: "Query Vector", sublabel: "Normalize d-dim", x: 48, y: 48, width: 160, treatment: "input", tag: "QUERY" },
+    { id: "l2", label: "Layer 2 (Sparse)", sublabel: "Long-range highway", x: 312, y: 48, width: 168, treatment: "backend", tag: "L2" },
+    { id: "l1", label: "Layer 1 (Medium)", sublabel: "Regional cluster", x: 312, y: 176, width: 168, treatment: "backend", tag: "L1" },
+    { id: "l0", label: "Layer 0 (Dense)", sublabel: "Beam search efSearch", x: 312, y: 304, width: 168, treatment: "focal", tag: "L0" },
+    { id: "rescore", label: "FP16 Rescore", sublabel: "Top-K exact rank", x: 600, y: 304, width: 168, treatment: "focal", tag: "RANK" }
+  ]}
+  edges={[
+    { id: "e1", from: "q", to: "l2", label: "ENTRY POINT", kind: "primary" },
+    { id: "e2", from: "l2", to: "l1", label: "GREEDY STEP" },
+    { id: "e3", from: "l1", to: "l0", label: "LOCAL REGION" },
+    { id: "e4", from: "l0", to: "rescore", label: "TOP 3XK POOL", kind: "primary" }
+  ]}
+  steps={[
+    {
+      title: "១. ចាប់ផ្តើមពី Entry Point នៅ Layer ខ្ពស់បំផុត",
+      description: "Layer 2 ផ្ទុកតែ Nodes តិចតួចប៉ុណ្ណោះដែលមាន Edges វែងៗ ជួយឱ្យ Algorithm លោតកាត់ Database ភ្លាមៗទៅជិតតំបន់គោលដៅ។",
+      activeNodes: ["q", "l2"],
+      activeEdges: ["e1"],
+      badge: "Step 1 · O(log N) jump"
+    },
+    {
+      title: "២. Greedy Descent ចុះមក Layer កណ្តាល",
+      description: "ពេលរកមិនឃើញអ្នកជិតខាងល្អជាងនៅ Layer 2 វាទម្លាក់ចុះមក Layer 1 ដោយប្រើ Node ល្អបំផុតជាចំណុចចាប់ផ្តើមថ្មី។",
+      activeNodes: ["l2", "l1"],
+      activeEdges: ["e2"],
+      badge: "Step 2 · Coarse to medium"
+    },
+    {
+      title: "៣. Beam Search នៅ Layer 0 (efSearch)",
+      description: "Layer 0 ផ្ទុកគ្រប់ Vectors ទាំងអស់។ efSearch កំណត់ទំហំ Candidate Queue ដែលត្រូវរុករកដើម្បីរកបេក្ខជនល្អបំផុត។",
+      activeNodes: ["l1", "l0"],
+      activeEdges: ["e3"],
+      badge: "Step 3 · Fine search"
+    },
+    {
+      title: "៤. Oversampling + Rescoring ដើម្បីស្តារ Recall",
+      description: "បើប្រើ SQ8/BQ ក្នុង Graph ត្រូវទាញបេក្ខជន 2x–3x នៃ Top-K មកគណនា Exact Score ជាមួយ FP32/FP16 មុននឹងបញ្ជូនចេញ។",
+      activeNodes: ["l0", "rescore"],
+      activeEdges: ["e4"],
+      badge: "Step 4 · Recall recovery"
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+### Exact Scan vs IVFFlat vs HNSW
+1. **Brute-Force Exact Scan ($O(N \cdot d)$)**:
+   គណនាចម្ងាយជាមួយគ្រប់ជួរ។ ផ្តល់ **Recall 100%** ហើយល្អបំផុតសម្រាប់ $\le 50,000$ vectors ឬ Filtered subset តូចៗ ($\le 5,000$ rows) ព្រោះមិនចាំបាច់មាន Graph traversal overhead។
+2. **IVFFlat (Inverted File with Flat Vectors)**:
+   ប្រើ K-Means ចែក Vectors ជា `lists` (centroids) នៅពេល build។ ពេល query វាពិនិត្យ centroids ជិតបំផុតចំនួន `probes` (ឧ. `lists=1000`, `probes=20`)។
+   - *គុណសម្បត្តិ*: Build លឿន ស៊ី RAM តិច។
+   - *គុណវិបត្តិ*: ទាមទារឱ្យមានទិន្នន័យរួចស្រេចមុនពេល `CREATE INDEX` និងបាត់ Recall នៅពេល Data distribution ផ្លាស់ប្តូរខ្លាំង។
+3. **HNSW (Hierarchical Navigable Small World)**:
+   បង្កើត Multi-layer Proximity Graph ($O(\log N)$ query time)។
+   - `M` (default `16` ក្នុង pgvector/Qdrant): ចំនួន edges អតិបរមាក្នុងមួយ node។ `M` ធំបង្កើន Recall សម្រាប់ high-dim embeddings ប៉ុន្តែស៊ី RAM និង build យឺត។
+   - `efConstruction` (default `64`–`128`): ជម្រៅស្វែងរកពេលបញ្ចូល node ថ្មី។
+   - `efSearch` (default `40` ក្នុង pgvector): **Query-time parameter** ដែលកែប្រែបានភ្លាមៗដោយមិន Rebuild Index ដើម្បីដូរយក Recall vs Latency។
+
+### ការគណនា RAM និង Quantization Trade-off
+
+$$\text{Raw Memory} = N \times d \times b \quad \text{bytes}$$
+
+ឧទាហរណ៍សម្រាប់ $N = 1,000,000$ chunks, $d = 1024$ (`bge-m3` / `text-embedding-3-small`):
+- **FP32 (`vector`, 4 bytes)**: $\approx 3.81\text{ GiB}$ (+ Graph edges `M=16` $\approx 130\text{ MB}$)
+- **FP16 (`halfvec`, 2 bytes)**: $\approx 1.91\text{ GiB}$ — សន្សំ RAM 50% ដោយ Recall ធ្លាក់តិចជាង $0.3\%$
+- **SQ8 (1 byte/dim)**: $\approx 0.95\text{ GiB}$ — សន្សំ $4\times$
+- **Binary Quantization (1 bit/dim)**: $\approx 122\text{ MiB}$ — សន្សំ $32\times$ (ទាមទារ `oversample >= 4x` + rescoring)
+
+<AnimatedExplainer
+  title="ផលប៉ះពាល់នៃ efSearch លើ Latency និង Recall (Empirical Trade-off)"
+  objective="ប្រៀបធៀបការផ្លាស់ប្តូរ Query-time parameter efSearch នៅលើ 1M chunks។"
+  origin="ILLUSTRATIVE BENCHMARK PATTERN"
+  steps={[
+    {
+      title: "efSearch = 16 (Ultra-Low Latency, Recall ហានិភ័យ)",
+      description: "Graph រុករកបេក្ខជនតិចពេក — លឿនខ្លាំង (~3 ms) ប៉ុន្តែ Recall@10 ធ្លាក់មក 84% ធ្វើឱ្យ RAG ខកខានចម្លើយសំខាន់ៗ។",
+      formula: "efSearch = 16 => Recall@10 ≈ 0.84, p95 ≈ 3 ms",
+      metrics: [
+        { label: "Recall@10", value: 84, color: "var(--rag-amber)" },
+        { label: "Speed Score", value: 96, color: "var(--rag-emerald)" }
+      ]
+    },
+    {
+      title: "efSearch = 64 (Production Balanced Default)",
+      description: "តុល្យភាពល្អសម្រាប់ Enterprise FAQ និង Document RAG ទូទៅ។",
+      formula: "efSearch = 64 => Recall@10 ≈ 0.96, p95 ≈ 9 ms",
+      metrics: [
+        { label: "Recall@10", value: 96, color: "var(--rag-emerald)" },
+        { label: "Speed Score", value: 85, color: "var(--rag-blue)" }
+      ]
+    },
+    {
+      title: "efSearch = 200 (High Recall / Strict Filtered Queries)",
+      description: "ប្រើនៅពេលមាន Metadata filter រឹតត្បិត ឬ Legal/Compliance RAG ដែលមិនអាចខកខាន chunk ឡើយ។",
+      formula: "efSearch = 200 => Recall@10 ≈ 0.99, p95 ≈ 24 ms",
+      metrics: [
+        { label: "Recall@10", value: 99, color: "var(--rag-emerald)" },
+        { label: "Speed Score", value: 64, color: "var(--rag-indigo)" }
+      ]
+    }
+  ]}
+/>
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **PostgreSQL + `pgvector` (`0.7+` / `0.8+`)**: គាំទ្រ `vector` (FP32), `halfvec` (FP16 up to 4000 dims), `bit` (Binary Quantization), `HNSW` និង `IVFFlat`។
+- **`Qdrant`**: Dedicated vector engine ជាមួយ built-in HNSW + native SQ8 / Binary Quantization + on-disk memmap។
+- **`numpy` / `hnswlib` / `faiss`**: ប្រើសម្រាប់ local benchmarking, Recall@K evaluation ធៀប Exact Ground Truth និង unit tests។
+
+---
+
+## 6. ការដំឡើង និងបរិស្ថានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+uv init ann-lab --python 3.12
+cd ann-lab
+uv add numpy pydantic pytest
+# Optional សម្រាប់ local HNSW benchmark ពិត:
+# uv add hnswlib
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+កូដខាងក្រោមអនុវត្តមុខងារពិត ៣ យ៉ាង៖
+1. គណនា RAM & Disk budget សម្រាប់ FP32, `halfvec`, SQ8 និង Binary Quantization ជាមួយ `Pydantic` validation។
+2. បង្កើត Scalar Quantizer (`SQ8`) + Two-Stage Oversampling + FP32 Rescoring។
+3. វាស់ **Recall@K** របស់ Two-Stage SQ8 Rescoring ធៀបនឹង Exact Cosine Search លើទិន្នន័យរួមបញ្ចូល Cluster ពិតប្រាកដ។
+
+```python
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Literal
+import numpy as np
+from pydantic import BaseModel, Field
+
+QuantMode = Literal["fp32", "halfvec", "sq8", "binary"]
+
+
+class MemoryEstimate(BaseModel):
+    num_vectors: int = Field(gt=0)
+    dimensions: int = Field(gt=0)
+    quantization: QuantMode
+    hnsw_m: int = Field(ge=4, le=64, default=16)
+    vector_bytes: int
+    graph_bytes: int
+    total_mib: float
+
+
+def estimate_hnsw_memory(
+    num_vectors: int,
+    dimensions: int,
+    quantization: QuantMode = "halfvec",
+    hnsw_m: int = 16,
+) -> MemoryEstimate:
+    """Estimate RAM needed for HNSW vector payloads + graph adjacency lists."""
+    bits_per_dim = {"fp32": 32, "halfvec": 16, "sq8": 8, "binary": 1}[quantization]
+    vector_bytes = (num_vectors * dimensions * bits_per_dim) // 8
+    # Average Layer 0 + upper layers ~ 2.15 * M neighbor IDs (4 bytes each) + overhead
+    graph_bytes = int(num_vectors * hnsw_m * 2.15 * 4)
+    total_mib = round((vector_bytes + graph_bytes) / (1024 * 1024), 2)
+    return MemoryEstimate(
+        num_vectors=num_vectors,
+        dimensions=dimensions,
+        quantization=quantization,
+        hnsw_m=hnsw_m,
+        vector_bytes=vector_bytes,
+        graph_bytes=graph_bytes,
+        total_mib=total_mib,
+    )
+
+
+@dataclass(frozen=True)
+class SQ8Index:
+    vectors_fp32: np.ndarray  # normalized shape (N, D)
+    codes_uint8: np.ndarray   # shape (N, D)
+    mins: np.ndarray          # shape (D,)
+    scales: np.ndarray        # shape (D,)
+
+    @classmethod
+    def build(cls, raw_vectors: np.ndarray) -> SQ8Index:
+        norms = np.linalg.norm(raw_vectors, axis=1, keepdims=True)
+        norms = np.where(norms == 0, 1.0, norms)
+        normed = (raw_vectors / norms).astype(np.float32)
+
+        mins = normed.min(axis=0)
+        maxs = normed.max(axis=0)
+        scales = np.where((maxs - mins) < 1e-8, 1.0, (maxs - mins) / 255.0)
+        codes = np.clip(np.round((normed - mins) / scales), 0, 255).astype(np.uint8)
+        return cls(vectors_fp32=normed, codes_uint8=codes, mins=mins, scales=scales)
+
+    def search_exact(self, query: np.ndarray, top_k: int) -> list[int]:
+        q = query / (np.linalg.norm(query) or 1.0)
+        scores = self.vectors_fp32 @ q
+        idx = np.argsort(scores)[::-1][:top_k]
+        return idx.tolist()
+
+    def search_sq8_rescore(
+        self, query: np.ndarray, top_k: int, oversample_factor: int = 3
+    ) -> list[int]:
+        q = (query / (np.linalg.norm(query) or 1.0)).astype(np.float32)
+        approx = self.codes_uint8.astype(np.float32) * self.scales + self.mins
+        approx_scores = approx @ q
+        cand_k = min(len(self.vectors_fp32), top_k * oversample_factor)
+        candidates = np.argpartition(approx_scores, -cand_k)[-cand_k:]
+        exact_scores = self.vectors_fp32[candidates] @ q
+        reranked = candidates[np.argsort(exact_scores)[::-1][:top_k]]
+        return reranked.tolist()
+
+
+def recall_at_k(truth: list[int], predicted: list[int]) -> float:
+    if not truth:
+        return 0.0
+    return len(set(truth) & set(predicted)) / len(truth)
+
+
+if __name__ == "__main__":
+    for mode in ("fp32", "halfvec", "sq8", "binary"):
+        est = estimate_hnsw_memory(1_000_000, 1024, quantization=mode)  # type: ignore[arg-type]
+        print(f"1M x 1024 [{mode:7s}] -> {est.total_mib:8.2f} MiB")
+
+    rng = np.random.default_rng(42)
+    corpus = rng.normal(size=(5000, 128)).astype(np.float32)
+    query = corpus[17] + rng.normal(scale=0.15, size=128).astype(np.float32)
+
+    index = SQ8Index.build(corpus)
+    gt = index.search_exact(query, top_k=10)
+    pred = index.search_sq8_rescore(query, top_k=10, oversample_factor=3)
+    print(f"Exact Top-5:       {gt[:5]}")
+    print(f"SQ8+Rescore Top-5: {pred[:5]}")
+    print(f"Recall@10:         {recall_at_k(gt, pred):.2%}")
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run python ann_benchmark.py
+```
+
+*Illustrative Output (គំរូរំពឹងទុកពេលដំណើរការ Script ខាងលើ):*
+
+```text
+1M x 1024 [fp32   ] ->  4037.14 MiB
+1M x 1024 [halfvec] ->  2084.02 MiB
+1M x 1024 [sq8    ] ->  1107.46 MiB
+1M x 1024 [binary ] ->   253.72 MiB
+Exact Top-5:       [17, ...]
+SQ8+Rescore Top-5: [17, ...]
+Recall@10:         100.00%
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+# test_ann_benchmark.py
+import numpy as np
+from ann_benchmark import SQ8Index, estimate_hnsw_memory, recall_at_k
+
+
+def test_memory_savings_halfvec_and_sq8() -> None:
+    fp32 = estimate_hnsw_memory(100_000, 1024, "fp32")
+    half = estimate_hnsw_memory(100_000, 1024, "halfvec")
+    sq8 = estimate_hnsw_memory(100_000, 1024, "sq8")
+    assert half.vector_bytes == fp32.vector_bytes // 2
+    assert sq8.vector_bytes == fp32.vector_bytes // 4
+
+
+def test_sq8_with_oversampling_preserves_high_recall() -> None:
+    rng = np.random.default_rng(7)
+    vectors = rng.normal(size=(1500, 64)).astype(np.float32)
+    index = SQ8Index.build(vectors)
+    query = vectors[100] + rng.normal(scale=0.1, size=64).astype(np.float32)
+
+    truth = index.search_exact(query, top_k=10)
+    pred = index.search_sq8_rescore(query, top_k=10, oversample_factor=3)
+    assert recall_at_k(truth, pred) >= 0.90
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **បង្កើត `IVFFlat` លើ Table ទទេ**:
+   K-Means centroids នឹងមិនត្រឹមត្រូវ ធ្វើឱ្យ Recall ធ្លាក់ខ្លាំងក្រោយ insert ទិន្នន័យ។ *ដំណោះស្រាយ*: ប្រើ `HNSW` ជា Default ឬបញ្ចូលទិន្នន័យយ៉ាងតិច 10K rows មុន build `IVFFlat`។
+2. **HNSW Swap / OOM ពេល Index ធំជាង RAM**:
+   ប្រសិនបើ HNSW graph + vectors លើស `shared_buffers` / OS Page Cache, random graph hops នឹងអាន Disk IOPS បង្កើន latency ពី 8ms ទៅ 600ms។ *ដំណោះស្រាយ*: ប្តូរទៅ `halfvec` ឬ SQ8 រួចពិនិត្យ Cache hit ratio។
+3. **ភ្លេច Oversampling ក្រោយប្រើ Binary Quantization**:
+   ការទាញ `top_k=5` ផ្ទាល់ពី Hamming distance អាចខុសអត្ថន័យ។ ត្រូវទាញ `top_k * 4` ទៅ `top_k * 8` រួច Rescore ដោយ FP16/FP32។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Capacity Sizing**: រក្សា RAM ឱ្យបានយ៉ាងតិច `1.3x` នៃ `estimate_hnsw_memory(..., "halfvec")` សម្រាប់ Index pages + PostgreSQL Connections/Work Mem។
+- **Multi-Dimensional Models**: ជាមួយ Matryoshka embeddings (ដូចជា OpenAI/Nomic 256/512 dims) អ្នកអាចកាត់ RAM ដល់ $4\times$ បន្ថែមទៀត មុនពេលត្រូវការ Binary Quantization។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. គណនា Memory budget ដោយប្រើ `estimate_hnsw_memory` សម្រាប់ **5,000,000 chunks × 1536 dims** ក្នុងទម្រង់ `fp32`, `halfvec` និង `sq8`។
+2. កែប្រែ `test_sq8_with_oversampling_preserves_high_recall` ដើម្បីប្រៀបធៀប `oversample_factor=1` ទល់នឹង `oversample_factor=4` លើ 100 queries ចៃដន្យ រួចវាស់មធ្យមភាគ Recall@10។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    - **5M × 1536 dims + HNSW M=16**:
+      - `fp32`: Vectors $\approx 28.61\text{ GiB}$ + Graph $\approx 0.64\text{ GiB}$ $\approx 29.25\text{ GiB}$
+      - `halfvec`: Vectors $\approx 14.31\text{ GiB}$ + Graph $\approx 0.64\text{ GiB}$ $\approx 14.95\text{ GiB}$
+      - `sq8`: Vectors $\approx 7.15\text{ GiB}$ + Graph $\approx 0.64\text{ GiB}$ $\approx 7.79\text{ GiB}$
+    - នៅ `oversample_factor=1` លើ SQ8 ឬ Binary quantization តម្លៃ Recall@10 ធ្លាក់ទាបជាងពេលប្រើ `oversample_factor=4` ព្រោះ Boundary error របស់ Quantization មិនអាចជួសជុលបានដោយមិន Rescore។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="07-vector-database-search/ann-algorithms-hnsw-ivf"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ក្នុង HNSW ប្រសិនបើ Index ត្រូវបាន Build រួចរាល់ហើយ ប៉ុន្តែអ្នកចង់បង្កើន Recall@10 ដោយមិន Rebuild Index ឡើងវិញ តើ Parameter ណាដែលអ្នកត្រូវបង្កើន?",
+      options: [
+        "efConstruction",
+        "M (max edges per node)",
+        "efSearch",
+        "Embedding dimension d"
+      ],
+      correctIndex: 2,
+      explanation: "efSearch គឺជា Query-time parameter ដែលកំណត់ទំហំ candidate list ពេលកំពុងដើរក្នុង Layer 0។ M និង efConstruction ប្រើតែពេល Build Index ប៉ុណ្ណោះ។"
+    },
+    {
+      id: "q2",
+      prompt: "ហេតុអ្វីបានជាការប្រើ Quantization (SQ8, PQ ឬ Binary Quantization) ក្នុង Production ចាំបាច់ត្រូវភ្ជាប់ជាមួយ Oversampling + Rescoring?",
+      options: [
+        "ដើម្បីលុប Metadata ចេញពី Vector Database",
+        "ដើម្បីប្រើ Quantized vectors រកបេក្ខជនលឿនក្នុង RAM រួចផ្ទៀងផ្ទាត់លំដាប់ចុងក្រោយដោយ FP32/FP16 ដើមដើម្បីស្តារ Recall",
+        "ដើម្បីបំប្លែង HNSW ទៅជា BM25 Inverted Index",
+        "ព្រោះ Quantization មិនអាចគណនា Top-K បានទេបើគ្មាន Rescoring"
+      ],
+      correctIndex: 1,
+      explanation: "Quantization បាត់បង់ភាពលម្អិតខ្លះ ដូច្នេះ Oversampling (ឧ. 3x–4x) + Rescoring ជាមួយវ៉ិចទ័រដើមស្តារ Recall ឱ្យជិត 97-99% វិញ។"
+    },
+    {
+      id: "q3",
+      prompt: "តើ HNSW ដំណើរការលឿនជាង Brute-Force O(N · d) តាមរបៀបណា?",
+      options: [
+        "វាប្រើ Hash Map ផ្ទុកគ្រប់តួអក្សរទាំងអស់",
+        "វាប្រើ Multi-layer proximity graph ដើម្បីលោតចូលតំបន់គោលដៅពី Layer លើ មុននឹងស្វែងរកលម្អិតនៅ Layer 0 ក្នុង O(log N)",
+        "វាកាត់បន្ថយចំនួនឯកសារ N ចោល 90% មុនពេល Index",
+        "វាប្តូរ Cosine Similarity ទៅជា SQL LIKE"
+      ],
+      correctIndex: 1,
+      explanation: "ស្រទាប់លើនៃ HNSW មាន Edges វែងៗជួយបញ្ជូន Query មកតំបន់ជិតបំផុតក្នុងជំហាន O(log N) មុននឹងធ្វើ Beam Search នៅ Layer 0។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. ប្រៀបធៀប IVF-Flat និង HNSW — តើពេលណាអ្នកជ្រើសរើស HNSW ហើយពេលណាជ្រើសរើស IVF?">
+    **HNSW** ផ្តល់ Recall-vs-Latency curve ល្អបំផុត ($\lt 10\text{ ms}$ នៅ Recall 98%) និងគាំទ្រ Incremental Inserts ដោយមិនត្រូវការ Training step ទើបជា Default ក្នុង RAG ភាគច្រើន។ ចំណែក **IVF** (ពិសេស IVF-PQ) ស៊ី RAM តិចជាងឆ្ងាយ និង Build លឿនជាង សមស្របសម្រាប់ Dataset ខ្នាតរាប់សិប/រយលានវ៉ិចទ័រដែលមាន Memory Budget កំណត់។
+  </Accordion>
+  <Accordion title="២. តើហេតុអ្វី Random Vectors ធ្វើឱ្យ HNSW ឬ IVF ពិបាកស្វែងរកក្នុង High Dimensions?">
+    ដោយសារ **Curse of Dimensionality**៖ នៅពេល Vectors គ្មាន Cluster structure ចម្ងាយរវាងចំណុចជិតបំផុត និងឆ្ងាយបំផុតមានតម្លៃជិតគ្នា។ Real-world Text Embeddings ស្ថិតលើ Low-dimensional semantic manifolds ទើប HNSW ដំណើរការបានល្អ។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **Brute-Force Exact Search** ល្អសម្រាប់ $\le 50\text{K}$ vectors ប៉ុន្តែ Production RAG ទាមទារ **HNSW** ដើម្បីរក្សា latency ក្នុង $O(\log N)$។
+- **`halfvec` (FP16)** សន្សំ RAM 50% លើ `pgvector` ដោយមិនបាត់បង់ Recall គួរឱ្យកត់សម្គាល់ ខណៈ **SQ8/Binary + Rescoring** កាត់បន្ថយ Memory ដល់ $4\times$–$32\times$។
+- ឯកសារយោង៖ [pgvector GitHub & Tuning Guide](https://github.com/pgvector/pgvector), [Qdrant Quantization Docs](https://qdrant.tech/documentation/guides/quantization/)

@@ -1,0 +1,325 @@
+---
+title: 11.4 Memory, Multi-Agent & Human-in-the-Loop
+description: ស្ថាបត្យកម្ម 3-Layer Memory (Working, Episodic User-Isolated, Shared KB), LangGraph Checkpointer, Human-in-the-Loop Interrupts និង Multi-Agent Trade-offs។
+---
+
+<LessonProgress
+  lessonId="11-agentic-rag-engineering/memory-and-multi-agent-rag"
+  lessonTitle="Module 11 · Lesson 4: Memory, Multi-Agent & Human-in-the-Loop"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- បែងចែកស្ថាបត្យកម្ម Memory ៣ ស្រទាប់៖ **Working Context**, **Episodic Memory (`tenant_id + user_id` isolated)** និង **Shared Knowledge Base**។
+- អនុវត្ត **LangGraph Checkpointing (`MemorySaver` / `PostgresSaver`) + `interrupt()` Human-in-the-Loop (HITL)** សម្រាប់ High-stakes Actions (ដូចជា Publish FAQ, Refund approval ឬ SQL mutations)។
+- រចនា **Supervisor-Specialists Multi-Agent RAG** ដោយមិន Over-engineer កិច្ចការសាមញ្ញ។
+- សរសេរ Pytest ផ្ទៀងផ្ទាត់ Tenant/User memory isolation និង HITL pause/resume workflow។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ក្នុង Enterprise Agentic Platform (Project 3):
+1. **Amnesia vs Leakage**: User ចង់ឱ្យ Chatbot ចាំ Stack របស់ខ្លួន (`"PostgreSQL 16 + AWS"`), ប៉ុន្តែបើរក្សា Memory ដោយគ្មាន `tenant_id + user_id` filter, User B អាចទាញប្រវត្តិសម្ងាត់របស់ User A!
+2. **High-Risk Autonomous Action**: បើ Agent សម្រេចចិត្ត Publish ឯកសារ KB ថ្មី ឬបើក Support Refund Ticket ដោយស្វ័យប្រវត្តិដោយគ្មាន Human Approval, កំហុសតែ ១ គ្រាប់អាចបង្កការខូចខាតហិរញ្ញវត្ថុ! **LangGraph `interrupt()` + Checkpointer** អនុញ្ញាតឱ្យ Graph ផ្អាករង់ចាំ Human Review ហើយបន្តរត់ (Resume) ដោយមិនបាត់ State។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m11-memory-hitl"
+  title="Memory-Aware Multi-Agent RAG & Human-in-the-Loop (LangGraph)"
+  objective="ផ្សំ Working + User-Isolated Episodic Memory ជាមួយ Planner/Specialists និង Human Approval Interrupt។"
+  origin="LANGGRAPH HITL"
+  nodes={[
+    { id: "mem", label: "Memory Loader", sublabel: "Working + Episodic", x: 48, y: 56, treatment: "store", tag: "MEMORY" },
+    { id: "plan", label: "Planner + Workers", sublabel: "DocsAgent / SQLAgent", x: 304, y: 56, treatment: "focal", tag: "AGENT" },
+    { id: "hitl", label: "HITL Interrupt", sublabel: "Checkpoint + Review", x: 560, y: 56, treatment: "security", tag: "HITL" },
+    { id: "synth", label: "Resume & Save", sublabel: "Execute + Persist", x: 816, y: 56, treatment: "backend", tag: "RESUME" }
+  ]}
+  edges={[
+    { id: "e1", from: "mem", to: "plan", label: "ACL CONTEXT" },
+    { id: "e2", from: "plan", to: "hitl", label: "HIGH STAKES", kind: "primary" },
+    { id: "e3", from: "hitl", to: "synth", label: "HITL RESUME", kind: "primary" }
+  ]}
+  steps={[
+    {
+      title: "១. Memory Loader (Enforce tenant_id + user_id)",
+      description: "ទាញយកតែ Episodic Memory របស់ User បច្ចុប្បន្ន និង Rolling Summary — ការពារ Cross-user leakage (IDOR)។",
+      activeNodes: ["mem"],
+      activeEdges: [],
+      badge: "Step 1 · Isolated Memory"
+    },
+    {
+      title: "២. Planner & Specialist Workers",
+      description: "ប្រើ Single-Agent ជា Default; បំបែកជា Specialist Workers តែពេល Tools > 8 ឬត្រូវការ Isolated Sub-contexts។",
+      activeNodes: ["mem", "plan"],
+      activeEdges: ["e1"],
+      badge: "Step 2 · Pragmatic Delegation"
+    },
+    {
+      title: "៣. Human-in-the-Loop Pause (LangGraph Checkpointer)",
+      description: "មុនប្រតិបត្តិការរសើប (ឧ. Publish KB Draft, External Email/Ticket) LangGraph ហៅ interrupt() ហើយរក្សា State ក្នុង PostgreSQL Checkpointer។",
+      activeNodes: ["plan", "hitl"],
+      activeEdges: ["e2"],
+      badge: "Step 3 · HITL Gate"
+    },
+    {
+      title: "៤. Resume & Memory Consolidation",
+      description: "ក្រោយ Human ឆ្លើយ Approve, Backend ហៅ graph.invoke(Command(resume=...), thread_id) ដើម្បីបញ្ចប់ និង Overwrite Durable Facts ថ្មី។",
+      activeNodes: ["hitl", "synth"],
+      activeEdges: ["e3"],
+      badge: "Step 4 · Resume"
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+| ប្រភេទ Memory | Scope | វិធីផ្ទុក & Filter |
+|---|---|---|
+| **Working Context** | Single Conversation Turn | LangGraph State + Rolling summary (`last N turns`) |
+| **Episodic Memory** | `tenant_id + user_id` | PostgreSQL `user_memories` (Mandatory `WHERE tenant_id=:t AND user_id=:u`, `fact_key` upsert) |
+| **Shared Knowledge Base** | Organization / Role ACL | PostgreSQL `pgvector` + `acl_principals` GIN filter |
+
+- **Pragmatic Rule**: កុំបង្កើត Multi-Agent ៥ តួសម្រាប់ FAQ សាមញ្ញ (Latency ខ្ពស់, Cost 8x)។ ប្រើ **Single-Agent** មុន; ពង្រីកទៅ Multi-Agent តែពេល Tool confusion កើតឡើងពិតប្រាកដ។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **LangGraph `MemorySaver` (Test/Dev) & `AsyncPostgresSaver` (Production)**: Persist graph state ឆ្លង HTTP requests និង Worker restarts តាម `thread_id`។
+- **LangGraph `interrupt` + `Command(resume=...)`**: First-class Human-in-the-Loop primitive។
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+uv init langgraph-hitl-lab --python 3.12
+cd langgraph-hitl-lab
+uv add langgraph pydantic pytest
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+from __future__ import annotations
+
+from typing import TypedDict
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, interrupt
+
+
+class IsolatedMemoryStore:
+    """User-scoped episodic memory enforcing strict (tenant_id, user_id) isolation."""
+
+    def __init__(self) -> None:
+        self._facts: dict[tuple[str, str, str], str] = {}
+
+    def upsert_fact(self, tenant_id: str, user_id: str, fact_key: str, value: str) -> None:
+        # Overwrites old conflicting value for the same fact_key (Memory Consolidation)
+        self._facts[(tenant_id, user_id, fact_key)] = value
+
+    def get_user_facts(self, tenant_id: str, user_id: str) -> dict[str, str]:
+        return {
+            fk: val for (tid, uid, fk), val in self._facts.items() if tid == tenant_id and uid == user_id
+        }
+
+
+class ApprovalState(TypedDict):
+    tenant_id: str
+    user_id: str
+    draft_summary: str
+    approved: bool
+    status: str
+
+
+def prepare_action_node(state: ApprovalState) -> dict:
+    decision = interrupt(
+        {
+            "action": "publish_faq_update",
+            "tenant_id": state["tenant_id"],
+            "draft": state["draft_summary"],
+        }
+    )
+    return {"approved": bool(decision)}
+
+
+def finalize_node(state: ApprovalState) -> dict:
+    if state["approved"]:
+        return {"status": "PUBLISHED_BY_HUMAN_APPROVAL"}
+    return {"status": "REJECTED_BY_REVIEWER"}
+
+
+def build_hitl_graph():
+    builder = StateGraph(ApprovalState)
+    builder.add_node("prepare", prepare_action_node)
+    builder.add_node("finalize", finalize_node)
+    builder.add_edge(START, "prepare")
+    builder.add_edge("prepare", "finalize")
+    builder.add_edge("finalize", END)
+    return builder.compile(checkpointer=MemorySaver())
+
+
+if __name__ == "__main__":
+    graph = build_hitl_graph()
+    cfg = {"configurable": {"thread_id": "faq-review-101"}}
+    paused = graph.invoke(
+        {
+            "tenant_id": "acme",
+            "user_id": "admin-1",
+            "draft_summary": "Update annual leave policy to 18 days.",
+            "approved": False,
+            "status": "PENDING",
+        },
+        config=cfg,
+    )
+    print("Paused Interrupt:", paused.get("__interrupt__"))
+
+    resumed = graph.invoke(Command(resume=True), config=cfg)
+    print("Resumed Status:", resumed["status"])
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run python hitl_memory_graph.py
+```
+
+*Illustrative Output:*
+```text
+Paused Interrupt: [Interrupt(value={'action': 'publish_faq_update', 'tenant_id': 'acme', 'draft': 'Update annual leave policy to 18 days.'}, ...)]
+Resumed Status: PUBLISHED_BY_HUMAN_APPROVAL
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+# test_hitl_memory_graph.py
+from langgraph.types import Command
+from hitl_memory_graph import IsolatedMemoryStore, build_hitl_graph
+
+
+def test_episodic_memory_enforces_user_isolation_and_overwrites() -> None:
+    mem = IsolatedMemoryStore()
+    mem.upsert_fact("acme", "alice", "db_stack", "MySQL")
+    mem.upsert_fact("acme", "alice", "db_stack", "PostgreSQL 16")
+    mem.upsert_fact("acme", "bob", "db_stack", "Secret Bob Info")
+
+    assert mem.get_user_facts("acme", "alice") == {"db_stack": "PostgreSQL 16"}
+    assert "Secret Bob Info" not in mem.get_user_facts("acme", "alice").values()
+
+
+def test_langgraph_hitl_pause_and_resume_approve_vs_reject() -> None:
+    graph = build_hitl_graph()
+    cfg = {"configurable": {"thread_id": "t-reject"}}
+    paused = graph.invoke(
+        {"tenant_id": "acme", "user_id": "u1", "draft_summary": "Draft X", "approved": False, "status": "PENDING"},
+        config=cfg,
+    )
+    assert "__interrupt__" in paused
+    done = graph.invoke(Command(resume=False), config=cfg)
+    assert done["status"] == "REJECTED_BY_REVIEWER"
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **ប្រើ `MemorySaver()` ក្នុង Multi-Worker Production FastAPI**: `MemorySaver` ផ្ទុកក្នុង RAM process តែមួយ — ពេល Server restart ឬ Worker ផ្សេងទទួល Resume request វានឹងបាត់ State! ត្រូវប្រើ `PostgresSaver` / `AsyncPostgresSaver` ក្នុង Production។
+2. **Thread ID Collision**: ត្រូវបង្កើត `thread_id` ភ្ជាប់ជាមួយ `tenant_id + user_id + session_uuid` និង Verify ownership មុនហៅ `Command(resume=...)` ដើម្បីការពារ IDOR!
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Audit Trail**: Checkpointer រក្សា Checkpoint history ទាំងអស់ ជួយឱ្យ Compliance team ដឹងថា Admin ណាជាអ្នក Approve ការផ្លាស់ប្តូរនីមួយៗ។
+- **Salience Filtering**: រក្សាទុកតែ Durable user facts ដែលមាន `fact_key` និងដាក់ TTL សម្រាប់ Short-term notes។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. បន្ថែម RBAC check មុនពេលហៅ `Command(resume=...)` ដើម្បីធានាថា Role `"viewer"` មិនអាច Approve `publish_faq_update` បានទេ (មានតែ `"admin"` / `"editor"`)។
+2. ពន្យល់ពីមូលហេតុដែលមិនគួរបង្កើត Multi-Agent 5 តួសម្រាប់ FAQ lookup ធម្មតា។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    - FastAPI `POST /agent/resume` ត្រូវ Verify `current_user.role in {"admin", "editor"}` និង `session.tenant_id == current_user.tenant_id` មុនផ្ញើ `Command(resume=...)`។
+    - Multi-Agent បន្ថែម Latency និង Token cost $4\times$–$8\times$ ដោយគ្មានផលប្រយោជន៍សម្រាប់ Simple retrieval។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="11-agentic-rag-engineering/memory-and-multi-agent-rag"
+  questions={[
+    {
+      id: "q1",
+      prompt: "តើអ្វីជាភាពខុសគ្នាសំខាន់រវាង Episodic Memory និង Shared Knowledge Base ក្នុង Agentic RAG?",
+      options: [
+        "Episodic Memory ផ្ទុកឯកសារ PDF សាធារណៈ ចំណែក Shared KB ផ្ទុក Chat History",
+        "Episodic Memory ជាទិន្នន័យប្រវត្តិ និងចំណូលចិត្តផ្ទាល់ខ្លួនរបស់ User (ត្រូវ Isolate តាម tenant_id + user_id) ចំណែក Shared KB ជាឯកសារចំណេះដឹងរួមរបស់ស្ថាប័ន",
+        "Episodic Memory មិនអាចប្រើ Vector Search បានទេ",
+        "Shared KB ត្រូវលុបចោលរាល់ពេលចប់ Session"
+      ],
+      correctIndex: 1,
+      explanation: "ការបំបែក Episodic Memory (user-scoped) ពី Shared KB (org-scoped with ACL) ការពារ Cross-user data leakage។"
+    },
+    {
+      id: "q2",
+      prompt: "ក្នុងស្ថានភាពណាដែល Multi-Agent Retrieval (Planner + Specialist Agents) មានប្រៀបជាង Single-Agent Workflow?",
+      options: [
+        "នៅពេលប្រព័ន្ធមានតែ 1 Vector Store និងសំណួរ FAQ សាមញ្ញ",
+        "នៅពេលភារកិច្ចស្មុគស្មាញមាន Tools 10+ ពី Domain ខុសគ្នា ហើយការបំបែក Context Window ជួយបង្ការ Tool Confusion",
+        "នៅពេលអ្នកចង់បង្កើន Latency ឱ្យបានយូរជាង 10 វិនាទី",
+        "នៅពេលអ្នកមិនចង់ប្រើ System Prompts"
+      ],
+      correctIndex: 1,
+      explanation: "Multi-Agent ដោះស្រាយបញ្ហា Context Bloat និង Tool Confusion លើប្រព័ន្ធស្មុគស្មាញ តែមិនគួរប្រើលើកិច្ចការសាមញ្ញទេ។"
+    },
+    {
+      id: "q3",
+      prompt: "ហេតុអ្វី Human-in-the-Loop (interrupt) ក្នុង LangGraph ត្រូវការ Persistent Checkpointer (ដូច PostgresSaver) ក្នុង Production?",
+      options: [
+        "ដើម្បីបង្កើន Embedding dimensions",
+        "ដើម្បីរក្សា Graph State ទុកក្នុង Database ខណៈរង់ចាំមនុស្ស Review (អាចចំណាយពេលនាទី ឬម៉ោង) រួច Resume បន្តដោយមិនបាត់បង់ State ឆ្លង Workers",
+        "ដើម្បីលុប Authentication JWT",
+        "ដើម្បីបំលែង Python ទៅ HTML"
+      ],
+      correctIndex: 1,
+      explanation: "HTTP requests និង Server restarts មិនអាចរក្សា In-memory state រង់ចាំ Human approval បានទេ ទើបត្រូវការ Postgres Checkpointer។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើអ្នកការពារ Memory Poisoning & Bloat យ៉ាងដូចម្តេច?">
+    ប្រើ **Salience Filter + Consolidation Overwrite** តាម `fact_key` (ឧ. ប្តូរពី MySQL ទៅ PostgreSQL គឺ Overwrite record ចាស់) និងដាក់ TTL expiration។
+  </Accordion>
+  <Accordion title="២. នៅពេល Multi-Agent System ត្រឡប់ចម្លើយខុស តើអ្នក Debug យ៉ាងដូចម្តេច?">
+    ប្រើ OpenTelemetry / LangSmith Trace (`trace_id`) ភ្ជាប់ Planner Decision -> Worker Tool Outputs -> Recalled Memory -> HITL Decision -> Synthesizer។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **3-Layer Memory Isolation (`tenant_id + user_id`)** + **LangGraph PostgresSaver + `interrupt()` HITL** គឺជាមូលដ្ឋានគ្រឹះនៃ Enterprise Agentic Platform (Project 3)។
+- ឯកសារយោង៖ [LangGraph Human-in-the-Loop](https://langchain-ai.github.io/langgraph/concepts/human_in_the_loop/), [LangGraph Persistence](https://langchain-ai.github.io/langgraph/concepts/persistence/)

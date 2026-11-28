@@ -1,0 +1,11 @@
+[project]
+name = "lab-11-agentic-rag-engineering"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["langgraph>=0.2", "langchain-core>=0.3", "pydantic>=2.7"]
+
+[dependency-groups]
+dev = ["pytest>=8.0"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]

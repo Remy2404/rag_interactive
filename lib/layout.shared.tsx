@@ -11,20 +11,24 @@ export function baseOptions(): BaseLayoutProps {
           >
             R
           </span>
-          <span>RAG Academy</span>
+          <span>RAG Academy v2</span>
         </span>
       ),
       url: "/",
     },
     links: [
       {
-        text: "Curriculum (12 Modules)",
+        text: "Curriculum (15 Modules)",
         url: "/docs",
         active: "nested-url",
       },
       {
         text: "Flagship Lesson",
-        url: "/docs/02-mathematics/embeddings-and-cosine-similarity",
+        url: "/docs/06-embedding-engineering/embeddings-and-cosine-similarity",
+      },
+      {
+        text: "Appendices",
+        url: "/docs/appendices",
       },
     ],
   };

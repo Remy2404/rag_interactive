@@ -1,0 +1,16 @@
+[project]
+name = "lab-14-production-rag-engineering"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+  "numpy>=1.26",
+  "prometheus-client>=0.20",
+  "opentelemetry-api>=1.25",
+  "opentelemetry-sdk>=1.25",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.0"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]

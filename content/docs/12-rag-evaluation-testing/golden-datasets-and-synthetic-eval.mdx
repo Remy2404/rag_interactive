@@ -1,0 +1,302 @@
+---
+title: 12.3 Golden Datasets & LangSmith Eval
+description: ការរចនា Golden Dataset ខ្មែរ-អង់គ្លេស, Unanswerable Cases, Position-Swapped LLM-as-a-Judge, Cohen's Kappa Calibration និង LangSmith Dataset Evaluation។
+---
+
+<LessonProgress
+  lessonId="12-rag-evaluation-testing/golden-datasets-and-synthetic-eval"
+  lessonTitle="Module 12 · Lesson 3: Golden Datasets & LangSmith Eval"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- រចនា **Stratified Golden Dataset** (40% Paraphrased Single-hop, 25% Multi-hop, 20% Unanswerable Negative, 15% Bilingual KM-EN Adversarial)។
+- កាត់បន្ថយលំអៀងរបស់ **LLM-as-a-Judge** (Position Bias តាម Position Swapping, Verbosity Bias តាម Binary Checklists, Self-Enhancement Bias)។
+- ផ្ទៀងផ្ទាត់ Human-Judge Alignment ដោយគណនា **Cohen's Kappa ($\kappa \ge 0.70$)**។
+- រក្សាទុក និងដំណើរការ Versioned Golden Datasets នៅលើ **LangSmith** + Local JSON fixtures។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ក្រុម Engineering បង្កើតសំណួរតេស្ត 50 ដោយឱ្យ LLM Copy ពាក្យពី Chunk ម្តងមួយៗ — លទ្ធផល `Recall@5 = 0.98`! ប៉ុន្តែពេល Deploy, Users សួរជាភាសាខ្មែរលាយអង់គ្លេស សួរប្រៀបធៀប ២ ឯកសារ ឬសួរអ្វីដែលគ្មានក្នុង DB ធ្វើឱ្យប្រព័ន្ធបរាជ័យ! ម៉្យាងទៀត បើប្រើ Pairwise LLM Judge ដោយគ្មាន Swapping, Judge តែងរើសចម្លើយ Slot A ឬចម្លើយវែងជាង។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m12-golden-dataset"
+  title="ការកសាង Golden Set និងការ Calibrate LLM Judge (LangSmith)"
+  objective="ផ្សំ Stratified Human Core Labels ជាមួយ Synthetic QA និងផ្ទៀងផ្ទាត់ Cohen's Kappa មុនប្រើក្នុង CI។"
+  origin="GOLDEN DATASET"
+  nodes={[
+    { id: "corpus", label: "Stratified Docs", sublabel: "KM + EN Chunks", x: 48, y: 56, treatment: "store", tag: "CORPUS" },
+    { id: "synth", label: "QA & Edge Cases", sublabel: "Single / Multi / Neg", x: 304, y: 56, treatment: "backend", tag: "SYNTH" },
+    { id: "human", label: "Human Audit", sublabel: "Verify 25% + Rubric", x: 560, y: 56, treatment: "focal", tag: "AUDIT" },
+    { id: "calibrate", label: "Calibrate Judge", sublabel: "Swap + Kappa >= 0.7", x: 816, y: 56, treatment: "external", tag: "LANGSMITH" }
+  ]}
+  edges={[
+    { id: "e1", from: "corpus", to: "synth", label: "PARAPHRASE" },
+    { id: "e2", from: "synth", to: "human", label: "HUMAN REVIEW", kind: "primary" },
+    { id: "e3", from: "human", to: "calibrate", label: "KAPPA + UPLOAD", kind: "link" }
+  ]}
+  steps={[
+    {
+      title: "១. Stratified Sampling ពី Corpus",
+      description: "រើសឯកសារចម្រុះទាំង HR, IT, តារាង Docling និងអត្ថបទខ្មែរ។",
+      activeNodes: ["corpus"],
+      activeEdges: [],
+      badge: "Step 1 · Sample"
+    },
+    {
+      title: "២. បង្កើត Single-Hop, Multi-Hop, Unanswerable & Adversarial",
+      description: "ដាក់ Unanswerable ~20% ដើម្បីវាស់ថា Chatbot មិនប្រឌិតចម្លើយពេលគ្មានភស្តុតាង។",
+      activeNodes: ["corpus", "synth"],
+      activeEdges: ["e1"],
+      badge: "Step 2 · Stratify"
+    },
+    {
+      title: "៣. Human Audit & Binary Rubric",
+      description: "អ្នកជំនាញ Domain ពិនិត្យយ៉ាងតិច 20-25% និងបង្កើត Binary Checklist rubric។",
+      activeNodes: ["synth", "human"],
+      activeEdges: ["e2"],
+      badge: "Step 3 · Ground Truth"
+    },
+    {
+      title: "៤. Position Swapping, Cohen's Kappa & LangSmith Versioning",
+      description: "ផ្ទៀងផ្ទាត់ kappa >= 0.70 ទល់នឹង Human labels រួច Upload Golden Set ចូល LangSmith ដើម្បីប្រៀបធៀប Experiments ឆ្លង Version។",
+      activeNodes: ["human", "calibrate"],
+      activeEdges: ["e3"],
+      badge: "Step 4 · Calibrate"
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+### Cohen's Kappa ($\kappa$) ប្រឆាំងនឹង Imbalanced Chance Agreement
+$$\kappa = \frac{p_o - p_e}{1 - p_e}$$
+ប្រសិនបើ Dataset មាន 90% Pass និង 10% Fail, Judge ដែលទាយ `Pass` គ្រប់សំណួរមាន Raw accuracy `90%` ប៉ុន្តែ $p_e$ ខ្ពស់ធ្វើឱ្យ **$\kappa = 0.0$**! ត្រូវប្រើ $\kappa \ge 0.70$ មុនទុកចិត្ត Automated Judge។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **`langsmith`**: Versioned Datasets, Evaluator experiments, Prompt/Model diff tracking។
+- **Pydantic Golden Schema + Python Calibration Toolkit**: Deterministic validation នៃ Bilingual datasets។
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+uv init golden-eval-lab --python 3.12
+cd golden-eval-lab
+uv add langsmith pydantic pytest
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+from __future__ import annotations
+
+from typing import Literal, Sequence
+from pydantic import BaseModel, Field
+
+
+Category = Literal["single_hop", "multi_hop", "unanswerable", "adversarial"]
+
+
+class GoldenExample(BaseModel):
+    case_id: str
+    category: Category
+    language: Literal["km", "en", "mixed"]
+    query: str
+    expected_doc_ids: list[str]
+    expected_abstain: bool = False
+
+
+def cohens_kappa(human_labels: Sequence[int], judge_labels: Sequence[int]) -> float:
+    """Compute Cohen's Kappa for binary Human vs LLM-Judge agreement."""
+    if len(human_labels) != len(judge_labels) or not human_labels:
+        raise ValueError("Label lists must be non-empty and equal length")
+    n = len(human_labels)
+    po = sum(1 for h, j in zip(human_labels, judge_labels) if h == j) / n
+    p_h1 = sum(human_labels) / n
+    p_j1 = sum(judge_labels) / n
+    pe = p_h1 * p_j1 + (1.0 - p_h1) * (1.0 - p_j1)
+    if abs(1.0 - pe) < 1e-9:
+        return 1.0 if po == 1.0 else 0.0
+    return round((po - pe) / (1.0 - pe), 4)
+
+
+def position_swapped_verdict(
+    winner_ab: Literal["A", "B", "TIE"],
+    winner_ba: Literal["A", "B", "TIE"],
+) -> Literal["A", "B", "TIE"]:
+    """Cancel LLM position bias: A must win in (A,B) as 'A' AND in (B,A) as 'B'."""
+    if winner_ab == "A" and winner_ba == "B":
+        return "A"
+    if winner_ab == "B" and winner_ba == "A":
+        return "B"
+    return "TIE"
+
+
+def validate_dataset_stratification(items: Sequence[GoldenExample]) -> dict[str, float]:
+    total = len(items)
+    if total == 0:
+        raise ValueError("Empty golden dataset")
+    unanswerable_ratio = sum(1 for x in items if x.category == "unanswerable") / total
+    bilingual_ratio = sum(1 for x in items if x.language in {"km", "mixed"}) / total
+    return {
+        "total": float(total),
+        "unanswerable_ratio": round(unanswerable_ratio, 3),
+        "bilingual_ratio": round(bilingual_ratio, 3),
+    }
+
+
+if __name__ == "__main__":
+    print("Imbalanced Blind-Pass Judge Kappa:", cohens_kappa([1] * 9 + [0], [1] * 10))
+    print("Aligned Judge Kappa:", cohens_kappa([1, 1, 1, 0, 0, 1, 0, 1], [1, 1, 1, 0, 0, 1, 1, 1]))
+    print("Swapped consistent A:", position_swapped_verdict("A", "B"))
+    print("Swapped biased slot-1:", position_swapped_verdict("A", "A"))
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run python golden_eval.py
+```
+
+*Illustrative Output:*
+```text
+Imbalanced Blind-Pass Judge Kappa: 0.0
+Aligned Judge Kappa: 0.7143
+Swapped consistent A: A
+Swapped biased slot-1: TIE
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+# test_golden_eval.py
+from golden_eval import GoldenExample, cohens_kappa, position_swapped_verdict, validate_dataset_stratification
+
+
+def test_kappa_exposes_blind_pass_judge() -> None:
+    assert cohens_kappa([1] * 9 + [0], [1] * 10) == 0.0
+
+
+def test_position_swap_turns_slot_bias_into_tie() -> None:
+    assert position_swapped_verdict("A", "A") == "TIE"
+    assert position_swapped_verdict("A", "B") == "A"
+
+
+def test_golden_dataset_includes_unanswerable_and_khmer() -> None:
+    ds = [
+        GoldenExample(case_id="1", category="single_hop", language="km", query="ឈប់សម្រាកប៉ុន្មានថ្ងៃ?", expected_doc_ids=["hr"]),
+        GoldenExample(case_id="2", category="unanswerable", language="en", query="CEO crypto wallet?", expected_doc_ids=[], expected_abstain=True),
+    ]
+    stats = validate_dataset_stratification(ds)
+    assert stats["unanswerable_ratio"] >= 0.15
+    assert stats["bilingual_ratio"] > 0.0
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **បង្កើត Synthetic QA ដោយប្រើ Keyword ដដែលៗពី Chunk**: ធ្វើឱ្យ BM25 ទទួល 100% ក្លែងក្លាយ; ត្រូវបង្ខំឱ្យ Paraphrase និងបញ្ចូល Unanswerable 20%។
+2. **ប្រើ LLM-as-a-Judge Family ដូច Generator (Self-Enhancement Bias)**: ឧ. GPT-4o judge ឱ្យពិន្ទុ GPT-4o-mini ខ្ពស់ជាង Claude។ គួរប្រើ Judge Model ផ្សេង ឬ Calibrate ទល់នឹង Human labels ជានិច្ច។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **LangSmith Versioning**: កុំកែ Dataset ចាស់ស្ងាត់ៗ; រាល់ពេលបន្ថែម Production Failure cases ថ្មី, Tag dataset version (`v1.1`, `v1.2`) ដើម្បី Compare trends ត្រឹមត្រូវ។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. ប្រសិនបើមិនទាន់មាន User logs, តើអ្នកបង្កើត Golden Dataset ដំបូង 50–100 ករណីដោយរបៀបណា?
+2. តើ Pointwise (1–5 / Pass-Fail) ខុសពី Pairwise Position-Swapped នៅពេលណា?
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    - **Seed Golden Set**: ផ្សំ 35% Support real questions + 45% Paraphrased/Multi-hop Synthetic QA + 20% Unanswerable/Adversarial, រួច Human verify 100%។
+    - **Pointwise** សម្រាប់ Regression CI ប្រចាំថ្ងៃ ($O(N)$); **Pairwise** សម្រាប់ A/B model bake-off។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="12-rag-evaluation-testing/golden-datasets-and-synthetic-eval"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជា Golden Dataset ត្រូវតែរួមបញ្ចូល Unanswerable / Negative Queries (ប្រហែល 15–20%)?",
+      options: [
+        "ដើម្បីបង្កើនល្បឿន Vector Database",
+        "ដើម្បីតេស្តថាតើប្រព័ន្ធចេះបដិសេធដោយសុវត្ថិភាព (Abstain) នៅពេលគ្មានភស្តុតាង ឬលួចប្រឌិតចម្លើយ",
+        "ដើម្បីធ្វើឱ្យ Recall@K កើនឡើង 100%",
+        "ព្រោះ LLM Judge មិនអាចដាក់ពិន្ទុលើសំណួរធម្មតាបានទេ"
+      ],
+      correctIndex: 1,
+      explanation: "បើ Golden Dataset មានតែសំណួរឆ្លើយបាន ប្រព័ន្ធដែលចេះតែទាយនឹងមើលទៅល្អ ប៉ុន្តែបង្ក Hallucination ក្នុង Production។"
+    },
+    {
+      id: "q2",
+      prompt: "តើ Position Swapping ក្នុង Pairwise LLM-as-a-Judge ដោះស្រាយបញ្ហាអ្វី?",
+      options: [
+        "ការបំប្លែងទិន្នន័យ PDF ទៅជា Markdown",
+        "ការលម្អៀងរបស់ LLM ដែលចូលចិត្តជ្រើសរើសជម្រើសទី ១ ឬទី ២ ដោយមិនខ្វល់ពីគុណភាពចម្លើយ",
+        "ការកាត់បន្ថយថ្លៃដើម Token 50%",
+        "ការបង្កើន Precision នៃ BM25"
+      ],
+      correctIndex: 1,
+      explanation: "ការរត់ទាំង (A, B) និង (B, A) បញ្ជាក់ថាការសម្រេចចិត្តពិតជាផ្អែកលើខ្លឹមសារ មិនមែន Slot position ទេ។"
+    },
+    {
+      id: "q3",
+      prompt: "ប្រសិនបើ Raw Agreement ស្មើ 0.90 នៅលើ Dataset ដែលមាន 90% Pass និង 10% Fail ហេតុអ្វី Cohen's Kappa អាចស្មើ 0.0?",
+      options: [
+        "ព្រោះ Cohen's Kappa ដកឥទ្ធិពលនៃ Expected Chance Agreement (p_e) ចេញ",
+        "ព្រោះ Cohen's Kappa មិនអាចគណនាលើ 0 និង 1 បានទេ",
+        "ព្រោះ p_o ត្រូវតែធំជាង 1.0",
+        "ព្រោះ Dataset តូចជាង 1000"
+      ],
+      correctIndex: 0,
+      explanation: "នៅពេល Class មិនស្មើគ្នា (90% Pass) ការទស្សន៍ទាយ Pass គ្រប់ករណីធ្វើឱ្យ p_e = po ដូច្នេះ kappa = 0.0។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើ LangSmith Dataset Experiments ជួយក្រុម Engineering ដូចម្តេច?">
+    វា Track គ្រប់ Version នៃ Prompt, Chunking និង Model ចំពោះ Golden Dataset តែមួយ រួមជាមួយ Latency/Cost និង Diff View នៃករណីដែលធ្លាក់ចុះពី `v1` ទៅ `v2`។
+  </Accordion>
+  <Accordion title="២. តើ Verbosity Bias ត្រូវការពារដោយវិធីណា?">
+    ប្រើ Checklist Rubric ជាក់លាក់ (ឧ. ១ ពិន្ទុក្នុង ១ Fact + ដកពិន្ទុបើមានអត្ថបទឥតន័យ ឬព័ត៌មានបំប៉ោង)។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **Stratified Bilingual Golden Set** + **Position Swapping** + **Cohen's Kappa ($\kappa \ge 0.70$)** + **LangSmith Versioning** ធានាការវាយតម្លៃឥតលំអៀង។
+- ឯកសារយោង៖ [LangSmith Evaluation Docs](https://docs.smith.langchain.com/evaluation), [Judging LLM-as-a-Judge (Zheng et al.)](https://arxiv.org/abs/2306.05685)

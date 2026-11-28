@@ -1,0 +1,267 @@
+---
+title: 15.4 Capstone Deployment & Production Review
+description: Production Readiness Review (PRR) Checklist, Docker Compose Stack Verification, OTel/Prometheus Telemetry, Incident Runbooks និង Blue-Green Swap។
+---
+
+<LessonProgress
+  lessonId="15-enterprise-rag-capstone/capstone-deployment-and-review"
+  lessonTitle="Module 15 · Lesson 4: Capstone Deployment & Production Review"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- អនុវត្ត **Production Readiness Review (PRR) Checklist** លើ Portfolio Projects ទាំង ៣ មុនប្រគល់ផលិតផល។
+- រៀបចំ **Circuit Breakers**, **Burn-Rate SLO Alerts** និង **Incident Runbooks** (Reranker down, LLM 429, Prompt Injection spike)។
+- ផ្ទៀងផ្ទាត់ Docker Compose + Nginx + pgvector + Celery healthchecks និង Blue-Green rollout។
+- សរសេរ Automated PRR Gate checker ក្នុង Python + Pytest។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ប្រព័ន្ធ Capstone ឆ្លង `Recall@5 = 0.94` ក្នុង Lab។ ប៉ុន្តែនៅម៉ោង ៩ ព្រឹកថ្ងៃច័ន្ទ៖ បុគ្គលិក ៤០០ នាក់ផ្ញើសំណួរព្រមគ្នា -> Upstream LLM 429 rate limit, គ្មាន OpenTelemetry Trace ID, និងការប្តូរ Embedding Model ទាមទារ ២ ម៉ោង Downtime។ **PRR Checklist + Resilience + Blue-Green Runbook** ការពារឧបទ្ទវហេតុទាំងនេះ។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m15-prr-release"
+  title="Production Hardening & PRR Release Lifecycle"
+  objective="ផ្ទៀងផ្ទាត់ Rate/Circuit Protection, Blue-Green Index Alias, PII-Free OTel Spans និង SLO Runbooks មុន Go-Live។"
+  origin="PRR LIFECYCLE"
+  nodes={[
+    { id: "guard", label: "Rate & Circuit", sublabel: "Quota + Failover", x: 48, y: 56, treatment: "security", tag: "GUARD" },
+    { id: "alias", label: "Blue-Green Alias", sublabel: "kb_live -> kb_v2", x: 304, y: 56, treatment: "store", tag: "ALIAS" },
+    { id: "trace", label: "OTel + Prometheus", sublabel: "PII-Free Spans & RED", x: 560, y: 56, treatment: "backend", tag: "TRACE" },
+    { id: "prr", label: "PRR & Runbook", sublabel: "SLO Burn-Rate Gate", x: 816, y: 56, treatment: "focal", tag: "GO-LIVE" }
+  ]}
+  edges={[
+    { id: "e1", from: "guard", to: "alias", label: "HEALTHY FLOW" },
+    { id: "e2", from: "alias", to: "trace", label: "SPAN METRICS", kind: "primary" },
+    { id: "e3", from: "trace", to: "prr", label: "PRR SIGN-OFF", kind: "primary" }
+  ]}
+  steps={[
+    {
+      title: "១. Quota Rate Limiter & Circuit Breaker",
+      description: "បើ Reranker down -> Fallback ទៅ Stage-1 Hybrid Top-5; បើ Primary LLM down -> Failover ទៅ Secondary model ឬ Top-3 Extractive snippets។",
+      activeNodes: ["guard", "alias"],
+      activeEdges: ["e1"],
+      badge: "Gate 1 · Resilience"
+    },
+    {
+      title: "២. Zero-Downtime Blue-Green Index Pointer",
+      description: "រក្សា kb_v1 ទុក 48h ក្រោយ Atomic swap ទៅ kb_v2 ដើម្បី Rollback ក្នុង 1 វិនាទី។",
+      activeNodes: ["alias", "trace"],
+      activeEdges: ["e2"],
+      badge: "Gate 2 · Zero Downtime"
+    },
+    {
+      title: "៣. PII-Free OTel + Multi-Window Burn-Rate Alerts",
+      description: "Alert ពេល Error/Slow budget ឆេះលឿន មិនមែន Static threshold ដែលរោទ៍ក្លែងក្លាយរាល់ Spike ខ្លីៗទេ។",
+      activeNodes: ["trace", "prr"],
+      activeEdges: ["e3"],
+      badge: "Gate 3 · PRR Sign-Off"
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+### Production Readiness Review (PRR) Checklist 6 ចំណុច
+1. **Security & ACLs**: Verified JWT identity, `tenant_id` Pre-filtering, PII scrubbing, Zero hardcoded secrets (`os.environ`).
+2. **Data Integrity**: Alembic migrations reversible, SHA-256 idempotent ingestion, `published_version_id` isolation.
+3. **Reliability**: Timeouts គ្រប់ HTTP/DB clients, Circuit Breaker + Graceful Extractive Fallback។
+4. **Observability**: OpenTelemetry `trace_id`, Prometheus `/metrics`, Zero raw PII logs។
+5. **Evaluation**: CI Gate passing (`Recall@5`, `Faithfulness`, `0` ACL leaks).
+6. **Deployment**: Non-root multi-stage Docker, Nginx SSE `proxy_buffering off`, Healthchecks passing។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **Docker Compose + Nginx + Prometheus/Grafana + OpenTelemetry + GitHub Actions**
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+# Run full automated PRR checks across portfolio projects:
+uv run pytest
+docker compose config --quiet
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+from __future__ import annotations
+
+from pydantic import BaseModel
+
+
+class PRRChecklist(BaseModel):
+    has_jwt_pre_filter_acl: bool
+    has_pii_redaction_in_logs: bool
+    has_circuit_breaker_and_timeout: bool
+    has_nginx_sse_buffering_off: bool
+    acl_leak_count: int
+    ci_eval_passed: bool
+
+
+def evaluate_prr_signoff(checklist: PRRChecklist) -> tuple[bool, list[str]]:
+    blockers: list[str] = []
+    if not checklist.has_jwt_pre_filter_acl or checklist.acl_leak_count > 0:
+        blockers.append("CRITICAL: ACL pre-filtering incomplete or leak detected")
+    if not checklist.has_pii_redaction_in_logs:
+        blockers.append("HIGH: Enable PII redaction before log/trace export")
+    if not checklist.has_circuit_breaker_and_timeout:
+        blockers.append("HIGH: Configure explicit HTTP timeouts and circuit breaker failover")
+    if not checklist.has_nginx_sse_buffering_off:
+        blockers.append("MEDIUM: Set proxy_buffering off for SSE streaming")
+    if not checklist.ci_eval_passed:
+        blockers.append("CRITICAL: Golden CI regression suite failing")
+    return len(blockers) == 0, blockers
+
+
+if __name__ == "__main__":
+    prr = PRRChecklist(
+        has_jwt_pre_filter_acl=True,
+        has_pii_redaction_in_logs=True,
+        has_circuit_breaker_and_timeout=True,
+        has_nginx_sse_buffering_off=True,
+        acl_leak_count=0,
+        ci_eval_passed=True,
+    )
+    print("PRR Ready for Production:", evaluate_prr_signoff(prr))
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run python prr_audit.py
+```
+
+*Illustrative Output:*
+```text
+PRR Ready for Production: (True, [])
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+# test_prr_audit.py
+from prr_audit import PRRChecklist, evaluate_prr_signoff
+
+
+def test_prr_blocks_production_if_pii_or_acl_missing() -> None:
+    bad = PRRChecklist(
+        has_jwt_pre_filter_acl=True,
+        has_pii_redaction_in_logs=False,
+        has_circuit_breaker_and_timeout=True,
+        has_nginx_sse_buffering_off=True,
+        acl_leak_count=0,
+        ci_eval_passed=True,
+    )
+    ok, blockers = evaluate_prr_signoff(bad)
+    assert ok is False
+    assert any("PII" in b for b in blockers)
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **Static Latency Alert Fatigue**: រោទ៍គ្រប់ Spike ១ វិនាទី; ប្រើ Multi-window Burn Rate alerts លើ Monthly Error Budget។
+2. **Global Cache Leak**: កុំភ្លេច `tenant_id + sorted(roles) + index_version` ក្នុង Redis Semantic Cache key។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Incident Runbook Verification**: ធ្វើ GameDay drill បិទ Primary LLM ឬ Reranker ក្នុង Staging ដើម្បីផ្ទៀងផ្ទាត់ថា Extractive Failover ដំណើរការពិតប្រាកដ។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. សរសេរ Short Runbook 3 ជំហានសម្រាប់ Alert: `"Reranker service returning 503 for > 60s"`។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    1. Verify Circuit Breaker opened and traffic fell back to Stage-1 Hybrid RRF Top-5 (0% 500 error impact).
+    2. Inspect GPU/CPU pod OOM/logs (`docker compose logs reranker`).
+    3. Restart or scale reranker worker; monitor Half-Open probe until Circuit closes.
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="15-enterprise-rag-capstone/capstone-deployment-and-review"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ក្នុង PRR Audit ហេតុអ្វី Semantic Cache Key ត្រូវការ tenant_id + sorted(roles) + index_version?",
+      options: [
+        "ដើម្បីការពារ Cross-tenant cache leaks និងការពារកុំឱ្យទិន្នន័យ Index ចាស់លេចឡើងក្រោយ Swap",
+        "ដើម្បីបង្កើន Bundle size",
+        "ដើម្បីបិទ JWT",
+        "ដើម្បីលុប Redis"
+      ],
+      correctIndex: 0,
+      explanation: "Scope partitioning + index versioning ការពារទាំង Authorization Bypass និង Stale answers។"
+    },
+    {
+      id: "q2",
+      prompt: "តើអត្ថប្រយោជន៍ចម្បងនៃ Blue-Green Index Aliasing (kb_live -> kb_v1 / kb_v2) គឺជាអ្វី?",
+      options: [
+        "អាចផ្លាស់ប្តូរ Embedding Model ឬ Chunk Schema ដោយគ្មាន Downtime និងអាច Rollback ក្នុង 1 វិនាទី",
+        "កាត់បន្ថយទំហំឯកសារ PDF ដើមមកត្រឹម 10%",
+        "ជំនួសតម្រូវការ Golden Evaluation Dataset",
+        "លុបចោលតម្រូវការ Reranking Model"
+      ],
+      correctIndex: 0,
+      explanation: "ការបង្កើត Green Index នៅ Background រួចប្តូរ Alias ជា Atomic ធានា Zero-Downtime Re-Indexing។"
+    },
+    {
+      id: "q3",
+      prompt: "នៅពេល Cross-Encoder Reranker ជាប់គាំង ឬ Timeout ក្នុង Production តើ Circuit Breaker គួរធ្វើដូចម្តេច?",
+      options: [
+        "បញ្ឈប់ API ទាំងមូលហើយត្រឡប់ 500 Internal Server Error",
+        "បើក Circuit ហើយ Fallback ទៅប្រើ Top-K ពី Stage 1 Hybrid RRF ជាបណ្តោះអាសន្នរួមជាមួយ Alert",
+        "Retry ជា Infinite Loop រហូតដល់ GPU រស់ឡើងវិញ",
+        "បិទ ACL Pre-Filter ដើម្បីឱ្យលឿនជាងមុន"
+      ],
+      correctIndex: 1,
+      explanation: "Graceful Degradation រក្សាប្រព័ន្ធឱ្យនៅបន្តឆ្លើយបាន ខណៈ Alert ជូនដំណឹង On-Call Engineer។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើ Alert លើ SLO Burn Rate ខុសពី Static Threshold យ៉ាងដូចម្តេច?">
+    Multi-Window Burn Rate Alert រោទ៍លុះត្រាតែ Error/Latency កំពុងដុត Error Budget ប្រចាំខែលឿន ជៀសវាង Alert Fatigue ពី Spike ១ វិនាទី។
+  </Accordion>
+  <Accordion title="២. តើ GameDay Chaos Testing ជួយ Capstone Team យ៉ាងដូចម្តេច?">
+    វាបង្ហាញឱ្យឃើញមុន Go-Live ថាតើ Timeouts, Circuit Breakers និង Failover messages ពិតជាដំណើរការដូចការរចនាឬទេ។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **PRR Checklist + Circuit Breakers + Burn-Rate SLOs + Blue-Green Aliasing** បិទបញ្ចប់ដំណើរពី Prototype ទៅ Enterprise Production System។
+- ឯកសារយោង៖ [Google SRE Workbook — Alerting on SLOs](https://sre.google/workbook/alerting-on-slos/)

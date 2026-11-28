@@ -1,0 +1,242 @@
+---
+title: 14.6 End-to-End RAG System Architecture
+description: ស្ថាបត្យកម្ម Enterprise FAQ RAG ទាំងស្រុង (Web/Admin UI -> FastAPI -> Celery/Redis/MinIO -> PostgreSQL/pgvector -> OpenRouter) ជាមួយ Interactive Diagrams។
+---
+
+<LessonProgress
+  lessonId="14-production-rag-engineering/end-to-end-rag-system-architecture"
+  lessonTitle="Module 14 · Lesson 6: End-to-End RAG System Architecture"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- រៀបរាប់ពីតួនាទីនៃគ្រប់ Layer ក្នុង **Enterprise Customer FAQ RAG Architecture** (`Nginx`, `Next.js UI`, `FastAPI`, `Celery + Redis + MinIO`, `PostgreSQL + pgvector`, `OpenRouter + Observability`)។
+- វិភាគ **12-Table Relational + pgvector ER Schema** ដែលបំបែក `draft` ពី `published_version_id` និងផ្តល់ Emergency Unpublish ក្នុង 1 Transaction។
+- ពន្យល់ពីការសម្រេចចិត្ត **Deterministic Pipeline vs Agentic (`LangGraph`)** សម្រាប់ FAQ Compliance។
+- សរសេរ Integration test ផ្ទៀងផ្ទាត់ Draft Isolation និង Knowledge Gap logging។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+នៅក្នុង Project 2 (`Enterprise Customer FAQ RAG`), ប្រព័ន្ធត្រូវបម្រើទាំងអតិថិជនទូទៅ (Chat Widget ជាខ្មែរ/អង់គ្លេស), ក្រុម Content Editors (Upload + Preview Drafts), Admins (Publish/Rollback/RBAC) និង Engineers (Observability + Analytics)។ ប្រសិនបើគ្មានស្ថាបត្យកម្មរឹងមាំ ការ Upload PDF ធំនឹងធ្វើឱ្យ Chat API timeout ហើយ Draft Policy អាចលេចចេញទៅអតិថិជនមុនអនុម័ត!
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+ចុចលើ Node ឬប្តូរ Flow (`Overview`, `Query Path`, `Ingestion Path`) ក្នុង **System Architecture Diagram** ខាងក្រោម៖
+
+<SystemArchitectureDiagram />
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+### ១៣ ជំហាននៃ Query & Retrieval Pipeline
+<AnimatedExplainer
+  title="១៣ ជំហាននៃ Query & Retrieval Pipeline"
+  objective="សង្កេតដំណើរការពីសំណួរអ្នកប្រើរហូតដល់ Grounded Answer ឬ Knowledge Gap Fallback។"
+  origin="CONCEPTUAL ARCHITECTURE"
+  steps={[
+    { id: "q1", title: "1–4: Question -> Session -> Language -> Processing", description: "ទទួលសំណួរពី Web/Widget -> ផ្ទៀងផ្ទាត់ chat_sessions & Rate Limit -> Detect Language (km/en) -> Normalize Unicode NFC។", metrics: [{ label: "Auth Latency", value: 12, color: "var(--rag-emerald)" }] },
+    { id: "q2", title: "5–7: Query Embed -> Vector Search -> Published Filter", description: "Sentence Transformers Embed សំណួរ -> pgvector HNSW Cosine Search ដោយ JOIN លើ knowledge_items.published_version_id = chunks.version_id (ហាមអាន Draft!)។", formula: "WHERE ki.status = 'published' AND ki.published_version_id = c.version_id", metrics: [{ label: "Retrieval", value: 25, color: "var(--rag-blue)" }] },
+    { id: "q3", title: "8–9: Hybrid Search (tsvector + RRF) & Cross-Encoder Rerank", description: "បញ្ចូល PostgreSQL Full-Text Search តាម RRF និង Rerank Top-20 មក Top-5 ដោយពិនិត្យ Similarity Threshold។", metrics: [{ label: "Precision@5", value: 93, color: "var(--rag-emerald)" }] },
+    { id: "q4", title: "10–13: Context -> LLM -> Citation Check -> Answer/Fallback", description: "បើគ្មាន Chunk លើស Threshold, កត់ត្រា knowledge_gaps និង Abstain។ បើគ្រប់គ្រាន់ LangChain ហៅ OpenRouter + Citation Validator។", metrics: [{ label: "Safety Gate", value: 100, color: "var(--rag-indigo)" }] }
+  ]}
+/>
+
+### Interactive Pipeline & Search Playgrounds
+<RAGPipelineExplorer />
+<VectorSearchPlayground />
+
+---
+
+## 5. Database Architecture (12 Tables & pgvector ER Diagram)
+
+ចុចលើ Table នីមួយៗក្នុង **ER Diagram** ដើម្បីពិនិត្យ Foreign Keys, `published_version_id` និង Indexing strategy៖
+
+<DatabaseERDiagram />
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+# កូដពេញលេញរបស់ Architecture នេះស្ថិតក្នុង projects/02-enterprise-customer-faq-rag/
+cd projects/02-enterprise-customer-faq-rag
+docker compose up -d postgres redis minio
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+SQL Query ស្នូលដែលធានា **Zero Draft Leak + Hybrid Search + Instant Emergency Unpublish**:
+
+```sql
+WITH published_chunks AS (
+    SELECT c.id, c.version_id, ki.id AS knowledge_item_id, c.content, c.embedding, c.search_tsv
+    FROM chunks c
+    JOIN knowledge_items ki ON ki.published_version_id = c.version_id
+    WHERE ki.status = 'published'
+      AND ki.tenant_id = :tenant_id
+),
+semantic AS (
+    SELECT id, ROW_NUMBER() OVER (ORDER BY embedding <=> CAST(:q_vec AS halfvec) ASC) AS r
+    FROM published_chunks
+    ORDER BY embedding <=> CAST(:q_vec AS halfvec) ASC
+    LIMIT 30
+),
+lexical AS (
+    SELECT id, ROW_NUMBER() OVER (ORDER BY ts_rank_cd(search_tsv, websearch_to_tsquery('simple', :q_text)) DESC) AS r
+    FROM published_chunks
+    WHERE search_tsv @@ websearch_to_tsquery('simple', :q_text)
+    LIMIT 30
+)
+SELECT pc.id, pc.knowledge_item_id, pc.content,
+       COALESCE(1.0 / (60 + s.r), 0.0) + COALESCE(1.0 / (60 + l.r), 0.0) AS rrf_score
+FROM semantic s
+FULL OUTER JOIN lexical l ON s.id = l.id
+JOIN published_chunks pc ON pc.id = COALESCE(s.id, l.id)
+ORDER BY rrf_score DESC
+LIMIT 10;
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+ពេល Admin ធ្វើ Emergency Unpublish ក្នុង Transaction តែ ១ (`SET published_version_id = NULL, status = 'draft'`), Chunks របស់ឯកសារខុសនោះបាត់ពីលទ្ធផល Query ភ្លាមៗក្នុង 0 ms ដោយមិនចាំបាច់លុប Vectors ឡើយ!
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+# test_version_isolation.py
+from dataclasses import dataclass
+
+
+@dataclass
+class KnowledgeItem:
+    item_id: str
+    status: str
+    published_version_id: str | None
+
+
+@dataclass
+class Chunk:
+    chunk_id: str
+    version_id: str
+    text: str
+
+
+def query_published_only(items: list[KnowledgeItem], chunks: list[Chunk]) -> list[Chunk]:
+    active_versions = {
+        i.published_version_id
+        for i in items
+        if i.status == "published" and i.published_version_id is not None
+    }
+    return [c for c in chunks if c.version_id in active_versions]
+
+
+def test_draft_v2_never_leaks_while_v1_is_published() -> None:
+    item = KnowledgeItem(item_id="faq-1", status="published", published_version_id="v1")
+    chunks = [
+        Chunk(chunk_id="c1", version_id="v1", text="Approved 18 days leave."),
+        Chunk(chunk_id="c2", version_id="v2", text="UNAPPROVED DRAFT 99 days leave!"),
+    ]
+    visible = query_published_only([item], chunks)
+    assert [c.chunk_id for c in visible] == ["c1"]
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **JOIN លើ `knowledge_versions.knowledge_item_id` ជំនួស `published_version_id`**: ធ្វើឱ្យ `v2` Draft leaks ចូល Public Chat ភ្លាមៗ។
+2. **ដំណើរការ Docling PDF Parsing ក្នុង FastAPI endpoint thread**: ធ្វើឱ្យ API Worker timeout! ត្រូវបញ្ជូនទៅ Celery + Redis Worker (`202 Accepted`)។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Deterministic FAQ RAG vs Agentic (`LangGraph`)**: សម្រាប់ Public FAQ Compliance, Deterministic Pipeline ធានា Mandatory Retrieval + Predictable Latency; ចំណែក Multi-tool/HITL ប្រើ LangGraph ក្នុង Project 3។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. សរសេរ SQL Transaction សម្រាប់ **Emergency Unpublish** + **Audit Log insert** ក្នុង Transaction តែ ១។
+2. ពន្យល់ពីតួនាទីនៃ `knowledge_gaps` table សម្រាប់ Content Team។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    - `BEGIN; UPDATE knowledge_items SET published_version_id = NULL, status = 'draft' WHERE id = :id; INSERT INTO audit_logs ...; COMMIT;`
+    - `knowledge_gaps` កត់ត្រាសំណួរដែល Abstain ដោយសារគ្មានឯកសារ ដើម្បីឱ្យក្រុម Content បន្ថែម FAQ ថ្មី។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="14-production-rag-engineering/end-to-end-rag-system-architecture"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វី Document Parsing (Docling) និង Embedding Generation ត្រូវដាក់ក្នុង Celery + Redis Worker ជំនួសការរត់ក្នុង FastAPI Request?",
+      options: [
+        "FastAPI មិនអាចហៅ Python libraries បានទេ",
+        "Parsing និង Embedding ឯកសារធំចំណាយពេលយូរ អាចបណ្តាលឱ្យ HTTP Timeout និង Block API Workers",
+        "Celery រក្សាទុក Vectors ជំនួស PostgreSQL",
+        "Redis អាចបកប្រែភាសាខ្មែរបានដោយស្វ័យប្រវត្តិ"
+      ],
+      correctIndex: 1,
+      explanation: "ការបំបែក Heavy Ingestion ទៅ Celery + Redis ធានាថា FastAPI ត្រឡប់ 202 Accepted ភ្លាមៗ និងរក្សា Query API ឱ្យលឿន។"
+    },
+    {
+      id: "q2",
+      prompt: "ក្នុង Database Schema តើ Field ណាដែលធានាថាការ Emergency Unpublish អាចកើតឡើងភ្លាមៗដោយមិនបាច់លុប Chunks?",
+      options: [
+        "chunks.embedding",
+        "knowledge_items.published_version_id",
+        "feedback.rating",
+        "ingestion_jobs.celery_task_id"
+      ],
+      correctIndex: 1,
+      explanation: "Retrieval Query តម្រូវឱ្យ JOIN លើ knowledge_items.published_version_id = chunks.version_id ដូច្នេះការកំណត់វាទៅ NULL បិទកំណែខុសភ្លាមៗ។"
+    },
+    {
+      id: "q3",
+      prompt: "សម្រាប់ Enterprise FAQ Chatbot ដែលត្រូវគោរពគោលការណ៍ផ្លូវការ 100% តើពេលណាអ្នកគួរជ្រើស Deterministic RAG ជាជាង Autonomous Agent?",
+      options: [
+        "ជាទូទៅជានិច្ច សម្រាប់ FAQ — ព្រោះវាធានា Mandatory Retrieval, Predictable Latency និង No Bypass",
+        "មិនគួរប្រើ Deterministic RAG ទេ",
+        "តែនៅពេលប្រើ SQLite ប៉ុណ្ណោះ",
+        "តែនៅពេលគ្មាន Vector Database"
+      ],
+      correctIndex: 0,
+      explanation: "Deterministic RAG ធានាថាគ្មានសំណួរណារំលង Published Knowledge Filter ឡើយ។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. ហេតុអ្វីប្រព័ន្ធប្រើ PostgreSQL + pgvector ជា Single Database Engine?">
+    ផ្តល់ ACID Consistency រវាង Relational tables (`knowledge_items`, `audit_logs`, `users`) និង `chunks` Vectors ដោយគ្មាន Sync drift។
+  </Accordion>
+  <Accordion title="២. បន្តទៅ Capstone Implementation Blueprint នៅឯណា?">
+    សូមបន្តទៅ [Enterprise RAG Project Structure & Blueprint](/docs/15-enterprise-rag-capstone/enterprise-rag-project-structure)។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **Modular FastAPI + Next.js + Celery/Redis/MinIO + PostgreSQL/pgvector (`published_version_id`)** គឺជា Production Blueprint សម្រាប់ Enterprise FAQ RAG។
+- មេរៀនបន្ទាប់៖ [Enterprise RAG Project Structure](/docs/15-enterprise-rag-capstone/enterprise-rag-project-structure)

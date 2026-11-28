@@ -1,3 +1,4 @@
+import { resolveDocsRedirect } from "@/lib/learning/redirects";
 import { source } from "@/lib/source";
 import { getMDXComponents } from "@/mdx-components";
 import {
@@ -16,12 +17,9 @@ interface DocsRouteProps {
 
 export default async function Page(props: DocsRouteProps) {
   const params = await props.params;
-  if (
-    params.slug?.length === 2 &&
-    params.slug[0] === "foundations" &&
-    params.slug[1] === "embeddings-and-cosine-similarity"
-  ) {
-    redirect("/docs/02-mathematics/embeddings-and-cosine-similarity");
+  const redirectTarget = resolveDocsRedirect(params.slug);
+  if (redirectTarget) {
+    redirect(redirectTarget);
   }
 
   const page = source.getPage(params.slug);
@@ -52,6 +50,13 @@ export async function generateMetadata(
   props: DocsRouteProps
 ): Promise<Metadata> {
   const params = await props.params;
+  const redirectTarget = resolveDocsRedirect(params.slug);
+  if (redirectTarget) {
+    return {
+      title: "Redirecting — RAG Academy",
+    };
+  }
+
   const page = source.getPage(params.slug);
   if (!page) notFound();
 

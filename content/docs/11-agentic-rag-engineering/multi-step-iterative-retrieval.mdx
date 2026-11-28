@@ -1,0 +1,340 @@
+---
+title: 11.3 Multi-Hop Reasoning & Iterative Retrieval
+description: ការរចនា IRCoT Multi-Hop Retrieval State Machine ក្នុង LangGraph ជាមួយ Bridge Entity Discovery, Deduplication, Stagnation Detection និង Budget Guardrails។
+---
+
+<LessonProgress
+  lessonId="11-agentic-rag-engineering/multi-step-iterative-retrieval"
+  lessonTitle="Module 11 · Lesson 3: Multi-Hop Reasoning & Iterative Retrieval"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- សម្គាល់សំណួរ **Bridge Entity Multi-Hop** ដែល Parallel Decomposition តែមួយមុខមិនអាចដោះស្រាយបាន។
+- អនុវត្តលំនាំ **IRCoT (Interleaving Retrieval with Chain-of-Thought)** ក្នុង LangGraph / Python State Machine។
+- បន្ថែម Production Guardrails ទាំង ៤៖ `max_hops`, `token_budget`, `seen_queries` deduplication និង **Stagnation Detection**។
+- សរសេរ Pytest ផ្ទៀងផ្ទាត់ Multi-hop discovery និង Stagnation shutdown។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ពិចារណាសំណួរ៖ *"តើនាយកប្រតិបត្តិ (CEO) នៃក្រុមហ៊ុនដែលទិញយក Startup 'Kiri Cloud' កើតនៅទីក្រុងណា?"*
+- ឯកសារ A: `"NexusTech acquired Kiri Cloud in 2025."` (គ្មានឈ្មោះ CEO ទេ)
+- ឯកសារ B: `"Dara Sok, CEO of NexusTech, was born in Battambang."` (គ្មានពាក្យ `"Kiri Cloud"` ទេ!)
+
+Single-shot Retrieval និង Parallel Sub-query មិនអាចសួររក `"NexusTech CEO"` បានទេ ព្រោះវា **មិនទាន់ដឹង Bridge Entity `NexusTech` មុន Hop ទី ១**!
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m11-ircot-loop"
+  title="Iterative Multi-Hop Retrieval (IRCoT State Machine)"
+  objective="ប្រមូលភស្តុតាងឆ្លង Hop 1 -> Hop 2 ដោយប្រើ Bridge Entity និង Guardrails បញ្ឈប់ Loop។"
+  origin="IRCoT STATE MACHINE"
+  nodes={[
+    { id: "init", label: "Plan Hop 1", sublabel: "Seed: Kiri Cloud", x: 48, y: 56, treatment: "input", tag: "HOP 1" },
+    { id: "ret", label: "Retrieve & Dedup", sublabel: "Fetch + seen_doc_ids", x: 304, y: 56, treatment: "focal", tag: "RETRIEVE" },
+    { id: "reason", label: "Gap & Guardrails", sublabel: "Budget / Stagnation", x: 560, y: 56, treatment: "security", tag: "GUARD" },
+    { id: "final", label: "Synthesize", sublabel: "Chain Evidence", x: 816, y: 56, treatment: "backend", tag: "OUT" }
+  ]}
+  edges={[
+    { id: "e1", from: "init", to: "ret", label: "Q_T" },
+    { id: "e2", from: "ret", to: "reason", label: "NEW_DOCS", kind: "primary" },
+    { id: "e3", from: "reason", to: "final", label: "DONE / CAP", kind: "primary" },
+    { id: "e4", from: "reason", to: "ret", label: "NEXT HOP Q_T+1", kind: "loop" }
+  ]}
+  steps={[
+    {
+      title: "១. Hop 1: Seed Query Extraction",
+      description: "រុករក 'Kiri Cloud acquisition' -> ទាញបាន NexusTech (Bridge Entity)។",
+      activeNodes: ["init", "ret"],
+      activeEdges: ["e1"],
+      badge: "Hop 1 · Seed"
+    },
+    {
+      title: "២. Gap Analysis -> Hop 2 Query",
+      description: "ពិនិត្យឃើញនៅខ្វះ CEO birthplace របស់ NexusTech -> បង្កើត q2 = 'NexusTech CEO birthplace' -> ទាញបាន Dara Sok, Battambang។",
+      activeNodes: ["ret", "reason"],
+      activeEdges: ["e2"],
+      badge: "Hop 2 · Bridge Hop"
+    },
+    {
+      title: "៣. Stop Guardrails & Final Synthesis",
+      description: "ឈប់ភ្លាមនៅពេល Evidence គ្រប់, ឬ seen_queries duplicate, ឬ stagnation, ឬ max_hops ដល់ព្រំដែន។",
+      activeNodes: ["reason", "final"],
+      activeEdges: ["e3"],
+      badge: "Step 3 · Synthesize"
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+- **Error Compounding ($p^H$)**: ប្រសិនបើ Hop នីមួយៗត្រឹមត្រូវ $p = 0.90$, ៣ Hops មានឱកាសជោគជ័យ $0.90^3 = 72.9\%$! ដូច្នេះត្រូវរក្សា Hop count ខ្លី (`max_hops <= 4`) និងប្រើ Parallel Decomposition ជានិច្ចនៅពេល Sub-queries មិនអាស្រ័យគ្នា។
+- **Guardrails ៤ យ៉ាង**: `max_hops`, `token_budget`, `seen_queries` deduplication, `stagnant_hops` (មិនមាន Document ថ្មីចូល)។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **LangGraph Cyclic Edges / Python State Machine**: តាមដាន `visited_doc_ids`, `seen_queries`, `hop_count` និង `tokens_used` ក្នុង State។
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+uv init multihop-lab --python 3.12
+cd multihop-lab
+uv add pydantic pytest
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Callable
+
+
+@dataclass
+class MultiHopState:
+    question: str
+    evidence: dict[str, str] = field(default_factory=dict)
+    seen_queries: set[str] = field(default_factory=set)
+    hops: int = 0
+    tokens_used: int = 0
+    stagnant_hops: int = 0
+    stop_reason: str = ""
+
+
+def run_iterative_multihop(
+    question: str,
+    retriever_fn: Callable[[str], list[tuple[str, str]]],
+    planner_fn: Callable[[str, dict[str, str]], str | None],
+    max_hops: int = 4,
+    token_budget: int = 600,
+) -> MultiHopState:
+    state = MultiHopState(question=question)
+
+    while state.hops < max_hops:
+        next_query = planner_fn(state.question, state.evidence)
+        if next_query is None:
+            state.stop_reason = "SUFFICIENT_EVIDENCE"
+            break
+
+        norm_q = next_query.strip().lower()
+        if norm_q in state.seen_queries:
+            state.stop_reason = "DUPLICATE_QUERY_GUARDRAIL"
+            break
+        state.seen_queries.add(norm_q)
+        state.hops += 1
+
+        new_added = 0
+        for doc_id, text in retriever_fn(next_query):
+            if doc_id not in state.evidence:
+                state.evidence[doc_id] = text
+                state.tokens_used += len(text.split())
+                new_added += 1
+
+        if state.tokens_used >= token_budget:
+            state.stop_reason = "TOKEN_BUDGET_REACHED"
+            break
+
+        state.stagnant_hops = 0 if new_added > 0 else state.stagnant_hops + 1
+        if state.stagnant_hops >= 2:
+            state.stop_reason = "STAGNATION_GUARDRAIL"
+            break
+    else:
+        state.stop_reason = "MAX_HOPS_REACHED"
+
+    return state
+
+
+if __name__ == "__main__":
+    kb = {
+        "doc_a": "NexusTech acquired Kiri Cloud in 2025.",
+        "doc_b": "Dara Sok, CEO of NexusTech, was born in Battambang.",
+    }
+
+    def simple_ret(q: str) -> list[tuple[str, str]]:
+        ql = q.lower()
+        if "kiri cloud" in ql and "doc_a" in kb:
+            return [("doc_a", kb["doc_a"])]
+        if "nexustech" in ql and "doc_b" in kb:
+            return [("doc_b", kb["doc_b"])]
+        return []
+
+    def simple_plan(q: str, ev: dict[str, str]) -> str | None:
+        joined = " ".join(ev.values())
+        if "NexusTech" not in joined:
+            return "Kiri Cloud acquisition"
+        if "Battambang" not in joined:
+            return "CEO of NexusTech birthplace"
+        return None
+
+    res = run_iterative_multihop("Birthplace of CEO of Kiri Cloud acquirer?", simple_ret, simple_plan)
+    print("Hops:", res.hops, "Stop:", res.stop_reason, "Evidence:", res.evidence)
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run python multihop_agent.py
+```
+
+*Illustrative Output:*
+```text
+Hops: 2 Stop: SUFFICIENT_EVIDENCE Evidence: {'doc_a': 'NexusTech acquired Kiri Cloud in 2025.', 'doc_b': 'Dara Sok, CEO of NexusTech, was born in Battambang.'}
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+# test_multihop_agent.py
+from multihop_agent import run_iterative_multihop
+
+
+def test_discovers_bridge_entity_across_two_hops() -> None:
+    kb = {
+        "doc_a": "NexusTech acquired Kiri Cloud in 2025.",
+        "doc_b": "Dara Sok, CEO of NexusTech, was born in Battambang.",
+    }
+
+    def ret(q: str):
+        if "kiri" in q.lower():
+            return [("doc_a", kb["doc_a"])]
+        if "nexustech" in q.lower():
+            return [("doc_b", kb["doc_b"])]
+        return []
+
+    def plan(q: str, ev: dict[str, str]):
+        joined = " ".join(ev.values())
+        if "NexusTech" not in joined:
+            return "Kiri Cloud buyer"
+        if "Battambang" not in joined:
+            return "NexusTech CEO birthplace"
+        return None
+
+    res = run_iterative_multihop("CEO birthplace?", ret, plan)
+    assert res.hops == 2
+    assert res.stop_reason == "SUFFICIENT_EVIDENCE"
+    assert set(res.evidence.keys()) == {"doc_a", "doc_b"}
+
+
+def test_duplicate_query_guardrail_stops_missing_doc_loop() -> None:
+    def ret(_q: str):
+        return [("doc_a", "NexusTech acquired Kiri Cloud in 2025.")]
+
+    def plan(_q: str, ev: dict[str, str]):
+        if "NexusTech" not in " ".join(ev.values()):
+            return "Kiri Cloud"
+        return "NexusTech CEO birthplace"  # Will repeat forever if doc_b is missing!
+
+    res = run_iterative_multihop("CEO?", ret, plan, max_hops=5)
+    assert res.stop_reason == "DUPLICATE_QUERY_GUARDRAIL"
+    assert res.hops == 2
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **Planner បង្កើត Query ដដែលៗពេល Doc ខ្វះ**: គ្មាន `seen_queries` ធ្វើឱ្យ Loop រត់ដល់ `max_hops` អស់លុយ API។
+2. **គ្មាន Progress Streaming ដល់ UI**: Multi-hop ចំណាយ `2–5s` ដូច្នេះត្រូវផ្ញើ SSE status (`"រកឃើញ NexusTech — កំពុងស្វែងរក CEO..."`) ឱ្យ Frontend ឃើញ។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Wall-Clock Deadline**: កំណត់ Global Async Timeout (`asyncio.wait_for(..., timeout=12.0)`) រួមជាមួយ Token Cap។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. បើ Hop នីមួយៗមាន Accuracy $p=0.90$, តើ ៣ Hops មាន End-to-End Success Probability ប៉ុន្មាន?
+2. តើសំណួរ *"ប្រៀបធៀបច្បាប់ពន្ធ SaaS កម្ពុជា និងវៀតណាម"* ត្រូវការ Sequential Multi-Hop ឬ Parallel Decomposition?
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    - $0.90^3 = 72.9\%$ (Error compounding)។
+    - **Parallel Decomposition** ព្រោះកម្ពុជា និងវៀតណាមមិនពឹងផ្អែកគ្នាជា Bridge entity ទេ។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="11-agentic-rag-engineering/multi-step-iterative-retrieval"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជា Parallel Sub-Query Decomposition តែមួយមុខមិនអាចដោះស្រាយសំណួរ Multi-Hop Bridge Entity បាន?",
+      options: [
+        "ព្រោះ Parallel Queries មិនអាចប្រើជាមួយ Vector DB បានទេ",
+        "ព្រោះ Query ជំហានទី ២ ត្រូវការ Bridge Entity ដែលទើបរកឃើញពីលទ្ធផលនៃជំហានទី ១ ជាមុន",
+        "ព្រោះ Parallel Queries មាន Latency ខ្ពស់ជាង Sequential ជានិច្ច",
+        "ព្រោះ Cosine Similarity មិនគាំទ្រសំណួរ ២ ព្រមគ្នា"
+      ],
+      correctIndex: 1,
+      explanation: "បើសំណួរមិនទាន់ប្រាប់ឈ្មោះក្រុមហ៊ុនដែលទិញយក ('NexusTech') អ្នកមិនអាចសរសេរ Query ទី ២ អំពី CEO របស់វាក្នុងពេលតែមួយបានទេ។"
+    },
+    {
+      id: "q2",
+      prompt: "តើ Guardrail ណាខ្លះដែលចាំបាច់ត្រូវមានក្នុង Iterative Retrieval State Machine?",
+      options: [
+        "គ្រាន់តែកំណត់ Temperature = 0.7",
+        "Max Hops Cap, Token/Cost Budget, Duplicate Query / Stagnation Detection និង Wall-Clock Timeout",
+        "ដាក់ max_hops = 100",
+        "លុប System Prompt ចេញនៅ Hop ទី ២"
+      ],
+      correctIndex: 1,
+      explanation: "គ្មាន Guardrails ទាំង ៤ នេះទេ Agent អាចជាប់គាំងសួរ Query ដដែលៗអស់លុយ API និង Timeout ក្នុង Production។"
+    },
+    {
+      id: "q3",
+      prompt: "តើអ្វីជាមូលហេតុដែលភាពត្រឹមត្រូវធ្លាក់ចុះលឿននៅពេលចំនួន Hops កើនឡើង (ឧ. 5 Hops)?",
+      options: [
+        "Error Compounding (p^H): កំហុសតូចមួយនៅ Hop ដំបូងបង្វែរ Hop បន្ទាប់ទាំងអស់ឱ្យដើរខុសផ្លូវ",
+        "Python Dictionary មិនអាចផ្ទុក 5 keys បានទេ",
+        "Embedding Dimensions កើនឡើង ៥ ដង",
+        "BM25 ឈប់ដំណើរការក្រោយ Hop ទី ២"
+      ],
+      correctIndex: 0,
+      explanation: "ប្រសិនបើ Hop នីមួយៗមាន accuracy p=0.85, 5 Hops មានឱកាសជោគជ័យ 0.85^5 ≈ 44% ប៉ុណ្ណោះ។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើអ្នកផ្សំ Knowledge Graph ជាមួយ Iterative Multi-Hop RAG យ៉ាងដូចម្តេច?">
+    ប្រើ Knowledge Graph Traversal ជា Pre-fetch សម្រាប់ Explicit Entity Relationships ($\lt 10\text{ ms}$) រួចប្រើ Iterative Retrieval តែសម្រាប់ Unstructured evidence។
+  </Accordion>
+  <Accordion title="២. តើធ្វើដូចម្តេចកុំឱ្យអ្នកប្រើរង់ចាំអេក្រង់ទទេពេល Agent រត់ 3 Hops?">
+    ប្រើ SSE Progress Streaming បង្ហាញ Event នៃជំហាននីមួយៗ (`"Hop 1 found NexusTech..."`)។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **IRCoT Multi-Hop Retrieval** ដោះស្រាយ Bridge Entities ដោយប្រើ Thought -> Retrieve -> Observation។
+- **Guardrails (`max_hops`, `token_budget`, `seen_queries`, `stagnant_hops`)** គឺជាខ្សែការពារមិនអាចខ្វះបាន។
+- ឯកសារយោង៖ [IRCoT Paper (Trivedi et al.)](https://arxiv.org/abs/2212.10509), [LangGraph Agentic RAG](https://langchain-ai.github.io/langgraph/tutorials/rag/langgraph_agentic_rag/)

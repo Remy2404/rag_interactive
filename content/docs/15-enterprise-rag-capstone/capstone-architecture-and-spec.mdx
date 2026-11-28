@@ -1,0 +1,258 @@
+---
+title: 15.1 Capstone Architecture & Engineering Spec
+description: ការសរសេរ Non-Functional Requirements (NFRs), Trust Boundaries, ADRs, STRIDE Threat Model និង Portfolio Architecture Specs ទាំង ៣។
+---
+
+<LessonProgress
+  lessonId="15-enterprise-rag-capstone/capstone-architecture-and-spec"
+  lessonTitle="Module 15 · Lesson 1: Capstone Architecture & Engineering Spec"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- កំណត់ **Non-Functional Requirements (NFRs)** (P95 TTFT $\le 1.2\text{s}$, End-to-End $\le 3.5\text{s}$, Zero ACL leaks, Bilingual KM/EN Recall@10 $\ge 0.90$, Faithfulness $\ge 0.92$)។
+- គូសប្លង់ **Trust Boundaries** ទាំង ៤ និងសរសេរ **Architecture Decision Records (ADRs)** សម្រាប់ Portfolio Projects ទាំង ៣។
+- អនុវត្ត **STRIDE Threat Modeling** (IDOR, Indirect Prompt Injection) និង Startup Invariant Validation ជាមួយ Pydantic។
+- សរសេរ Pytest ផ្ទៀងផ្ទាត់ Immutable Security Invariants (ហាម `post_filter` ACL mode)។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+RAG Demo ត្រូវបានបង្កើតក្នុង ១ ថ្ងៃ ប៉ុន្តែពេលដាក់ឱ្យបុគ្គលិក ៥,០០០ នាក់ប្រើ៖ Intern ទាញបានតួលេខប្រាក់ខែគណៈគ្រប់គ្រង (Data Leak), សំណួរភាសាខ្មែរធ្លាក់ Keyword matching, និង API Latency ឡើងដល់ ១២ វិនាទី។ គ្មានវិស្វករណាសង់អគារ ៣០ ជាន់ដោយគ្មាន Blueprint, Fire Exit Plan និង Acceptance Criteria មុនទេ!
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m15-capstone-trust"
+  title="Enterprise Knowledge Assistant Trust Boundaries"
+  objective="តាមដានលំហូរ Request ឆ្លងកាត់ Identity Verification, Permissioned Retrieval និង Grounded Generation។"
+  origin="TRUST BOUNDARIES"
+  zones={[
+    { id: "z-pep", label: "ENFORCEMENT ZONE", nodeIds: ["pep", "idx"] }
+  ]}
+  nodes={[
+    { id: "ui", label: "Untrusted Input", sublabel: "Query & PDF Uploads", x: 48, y: 64, treatment: "external", tag: "UNTRUST" },
+    { id: "pep", label: "Policy Gate (PEP)", sublabel: "Verified JWT -> Roles", x: 304, y: 64, treatment: "security", tag: "PEP" },
+    { id: "idx", label: "Permissioned Store", sublabel: "pgvector + ACL Filter", x: 560, y: 64, treatment: "store", tag: "INDEX" },
+    { id: "gen", label: "Grounded Generator", sublabel: "OpenRouter + Cite", x: 816, y: 64, treatment: "focal", tag: "LLM" }
+  ]}
+  edges={[
+    { id: "e1", from: "ui", to: "pep", label: "HTTPS + JWT", kind: "link" },
+    { id: "e2", from: "pep", to: "idx", label: "SERVER ROLES", kind: "primary" },
+    { id: "e3", from: "idx", to: "gen", label: "ACL CHUNKS", kind: "primary" }
+  ]}
+  steps={[
+    {
+      title: "១. Untrusted Input Boundary",
+      description: "គ្រប់ Query និង Uploaded PDFs ចាត់ទុកជា Untrusted (អាចមាន Prompt Injection ឬ Malformed UTF-8)។",
+      activeNodes: ["ui", "pep"],
+      activeEdges: ["e1"],
+      badge: "Zone 1 · Untrusted"
+    },
+    {
+      title: "២. Identity & Policy Enforcement Point (PEP)",
+      description: "FastAPI ផ្ទៀងផ្ទាត់ JWT/OIDC និងទាញ tenant_id + roles ពី Server Session — ហាមយក Roles ពី Request JSON Body!",
+      activeNodes: ["pep", "idx"],
+      activeEdges: ["e2"],
+      badge: "Zone 2 · PEP"
+    },
+    {
+      title: "៣. Permissioned Retrieval & Constrained Generation",
+      description: "PostgreSQL pgvector Pre-Filter ចម្រោះសិទ្ធិមុន ANN, ហើយ Output ឆ្លងកាត់ Citation Validator + PII Redactor។",
+      activeNodes: ["idx", "gen"],
+      activeEdges: ["e3"],
+      badge: "Zone 3-4 · Enforce"
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+### Architecture Decision Records (ADRs)
+- **ADR-001 (Hybrid + Cross-Encoder)**: ប្រើ Dense (`bge-m3`) + PostgreSQL `tsvector` RRF + Cross-Encoder Reranker ដើម្បីចាប់ទាំងកូដ SOP (`HR-POL-042`) និងអត្ថន័យខ្មែរ-អង់គ្លេស។
+- **ADR-002 (Mandatory Pre-Filter ACLs)**: បញ្ចូល `tenant_id` + `acl_roles` ក្នុង SQL `WHERE` / GIN index មុន Hybrid Ranking — ហាម Post-filtering។
+- **ADR-003 (Single Source of Truth in PostgreSQL + pgvector)**: រក្សា Relational metadata (`published_version_id`, RBAC, `chat_sessions`, `audit_logs`) រួមជាមួយ Vectors ក្នុង ACID database តែមួយ។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **Portfolio Map**:
+  1. `projects/01-document-intelligence-rag/`: Docling + HybridChunker + SentenceTransformers + pgvector + Citations
+  2. `projects/02-enterprise-customer-faq-rag/`: FastAPI + Next.js + RBAC + Draft/Publish + Hybrid/Rerank + Analytics
+  3. `projects/03-agentic-rag-platform/`: LangChain Tools + LangGraph HITL + Checkpointing + OTel Observability
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+uv init capstone-spec-lab --python 3.12
+cd capstone-spec-lab
+uv add pydantic pydantic-settings pytest
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+from __future__ import annotations
+
+from typing import FrozenSet, Literal
+from pydantic import BaseModel, Field, model_validator
+
+
+class VerifiedUserContext(BaseModel):
+    user_id: str = Field(min_length=1)
+    tenant_id: str = Field(min_length=1)
+    roles: FrozenSet[str] = Field(min_length=1)
+
+
+class EnterpriseRAGSpec(BaseModel):
+    embedding_model: str = "BAAI/bge-m3"
+    reranker_model: str = "BAAI/bge-reranker-v2-m3"
+    acl_filter_mode: Literal["pre_filter", "post_filter"] = "pre_filter"
+    top_k_candidates: int = Field(default=50, ge=10, le=200)
+    top_k_final: int = Field(default=5, ge=1, le=20)
+    sla_e2e_ms: int = Field(default=3500, le=5000)
+
+    @model_validator(mode="after")
+    def enforce_enterprise_invariants(self) -> EnterpriseRAGSpec:
+        if self.acl_filter_mode != "pre_filter":
+            raise ValueError("Enterprise policy requires pre_filter ACL enforcement.")
+        if self.top_k_final > self.top_k_candidates:
+            raise ValueError("top_k_final cannot exceed top_k_candidates.")
+        return self
+
+
+if __name__ == "__main__":
+    spec = EnterpriseRAGSpec()
+    print("Validated Capstone Spec:", spec.model_dump())
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run python capstone_spec.py
+```
+
+*Illustrative Output:*
+```text
+Validated Capstone Spec: {'embedding_model': 'BAAI/bge-m3', 'reranker_model': 'BAAI/bge-reranker-v2-m3', 'acl_filter_mode': 'pre_filter', 'top_k_candidates': 50, 'top_k_final': 5, 'sla_e2e_ms': 3500}
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+# test_capstone_spec.py
+import pytest
+from pydantic import ValidationError
+from capstone_spec import EnterpriseRAGSpec
+
+
+def test_fail_fast_rejects_post_filter_and_invalid_k() -> None:
+    with pytest.raises(ValidationError):
+        EnterpriseRAGSpec(acl_filter_mode="post_filter")
+    with pytest.raises(ValidationError):
+        EnterpriseRAGSpec(top_k_candidates=10, top_k_final=20)
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **Scope Creep អំឡុង Capstone**: កំណត់ ADR ឱ្យច្បាស់ — Feature ដែលនាំឱ្យ P95 Latency លើស `3.5s` ឬគ្មាន Golden Test case មិនត្រូវបញ្ចូល v1 ទេ។
+2. **Allowing `post_filter` via Env Flag**: កំណត់ Startup Validator ឱ្យ Fail-Fast ភ្លាមៗប្រសិនបើ Config បំពាន Security Invariants។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Automated Acceptance Gate**: បំលែង NFRs ទាំងអស់ក្នុង Spec (`Recall@10`, `Faithfulness`, `0` ACL leaks, `Latency`) ទៅជា CI Gates។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. គណនា TTFT & E2E Latency: Auth `15ms`, Embed `95ms`, Parallel `max(Dense=190ms, BM25=110ms)`, Rerank `260ms`, LLM TTFT `420ms`, Streaming `1,950ms`។ តើឆ្លង SLA ($\text{TTFT} \le 1200\text{ms}$, $\text{E2E} \le 3500\text{ms}$) ទេ?
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    - Retrieval Parallel = $\max(190, 110) = 190\text{ms}$
+    - $\text{TTFT} = 15 + 95 + 190 + 260 + 420 = 980\text{ms} \le 1200\text{ms}$ (**PASS**)
+    - $\text{E2E} = 980 + 1950 = 2930\text{ms} \le 3500\text{ms}$ (**PASS**)
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="15-enterprise-rag-capstone/capstone-architecture-and-spec"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ក្នុងស្ថាបត្យកម្ម Enterprise RAG តើ Principal ត្រឹមត្រូវបំផុតសម្រាប់កំណត់ user_roles មុនធ្វើ Vector Search គឺជាអ្វី?",
+      options: [
+        "ទទួល user_roles ពី JSON body ដែល Frontend ផ្ញើមក",
+        "ទាញ user_roles ពី Verified Server-Side JWT/OIDC Token នៅ Backend Policy Enforcement Point",
+        "បង្ហាញឯកសារទាំងអស់ឱ្យ LLM សម្រេចចិត្ត",
+        "ប្រើ Post-Filtering លើ Top-5 ក្រោយ Generation"
+      ],
+      correctIndex: 1,
+      explanation: "ការជឿជាក់លើ Client-supplied roles បង្កើត IDOR។ Server ត្រូវផ្ទៀងផ្ទាត់ JWT Token និងអនុវត្ត Pre-Filtering។"
+    },
+    {
+      id: "q2",
+      prompt: "ប្រសិនបើ Dense Search ចំណាយ 150ms និង BM25 Search ចំណាយ 90ms រត់ស្របគ្នា (Parallel) តើពេលវេលាសរុបមុនចូល RRF គឺប៉ុន្មាន?",
+      options: [
+        "240ms ព្រោះត្រូវបូកពេលទាំងពីរ",
+        "90ms ព្រោះយកតម្លៃលឿនបំផុត",
+        "150ms ព្រោះការរត់ Parallel រង់ចាំតែ Branch ដែលយូរជាងគេប៉ុណ្ណោះ",
+        "60ms"
+      ],
+      correctIndex: 2,
+      explanation: "RRF រង់ចាំដល់ Branch យូរជាងគេបញ្ចប់ គឺ max(150, 90) = 150ms។"
+    },
+    {
+      id: "q3",
+      prompt: "ហេតុអ្វីបានជា Enterprise Spec ត្រូវកំណត់ ACL Pre-Filtering ជំនួស Post-Filtering?",
+      options: [
+        "ព្រោះ Post-Filtering អាចឱ្យ Top-K ក្លាយជាទទេ ប្រសិនបើ Top-K ដើមសុទ្ធតែជាឯកសារគ្មានសិទ្ធិ",
+        "ព្រោះ Post-Filtering ត្រូវការ GPU ធំជាង",
+        "ព្រោះ Pre-Filtering បង្រួម Embedding dimension",
+        "ព្រោះ Post-Filtering មិនគាំទ្រភាសាខ្មែរ"
+      ],
+      correctIndex: 0,
+      explanation: "Post-Filtering ចម្រោះក្រោយទាញ Top-K ធ្វើឱ្យលទ្ធផលអាចសល់ 0 chunks ទោះមាន Public Docs ពាក់ព័ន្ធនៅ Rank 6 ក៏ដោយ។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើធ្វើដូចម្តេចកាត់ P95 Latency ពី 3.5s មក 1.5s ដោយមិនប៉ះពាល់ ACL Security?">
+    បន្ថយ `top_k_candidates` ទៅ Reranker (50 -> 25), បើក Permission-Scoped Redis Semantic Cache និងប្រើ Model Tiering។
+  </Accordion>
+  <Accordion title="២. តើធ្វើដូចម្តេចធានាថា NFRs ក្នុង Spec មិនគ្រាន់តែជាក្រដាស?">
+    បំលែង NFRs ទៅជា Automated CI/CD Gates (Pytest + Golden Set + ACL Adversarial Suite)។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **ADRs + NFRs + Trust Boundaries + Fail-Fast Pydantic Validation** កំណត់គ្រឹះរឹងមាំមុនសរសេរកូដ Portfolio Projects ទាំង ៣។
+- ឯកសារយោង៖ [Pydantic Settings](https://docs.pydantic.dev/latest/concepts/pydantic_settings/)

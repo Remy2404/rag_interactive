@@ -1,0 +1,10 @@
+{
+  "title": "11. Agentic RAG Engineering",
+  "pages": [
+    "index",
+    "query-routing-and-intent-classification",
+    "self-rag-and-crag",
+    "multi-step-iterative-retrieval",
+    "memory-and-multi-agent-rag"
+  ]
+}

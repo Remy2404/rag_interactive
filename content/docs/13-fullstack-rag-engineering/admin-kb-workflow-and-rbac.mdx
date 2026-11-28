@@ -1,0 +1,277 @@
+---
+title: 13.4 Admin KB Workflow & RBAC Console
+description: ការសាងសង់ Knowledge Base Admin Console៖ Upload to MinIO/FastAPI, Celery Indexing Status, Draft-to-Publish Approval Workflow, Feedback Analytics និង RBAC Guards។
+---
+
+<LessonProgress
+  lessonId="13-fullstack-rag-engineering/admin-kb-workflow-and-rbac"
+  lessonTitle="Module 13 · Lesson 4: Admin KB Workflow & RBAC Console"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- រចនា **Knowledge Base Lifecycle (`Draft` -> `Indexing` -> `Review` -> `Published` -> `Archived`)** ដើម្បីកុំឱ្យឯកសារកំពុងកែ ឬខូច ប៉ះពាល់ End-Users ភ្លាមៗ។
+- អនុវត្ត **RBAC Matrix (`viewer`, `editor`, `admin`)** នៅទាំង Next.js Route/Component UX និង FastAPI Server Authorization (Defense-in-depth)។
+- សាងសង់ **Feedback & Analytics Dashboard** (Thumbs up/down, Abstention rate, Top unanswered queries) សម្រាប់ Continuous Kaizen Improvement។
+- សរសេរ Automated tests ផ្ទៀងផ្ទាត់ Role transitions និង Invalid state transitions។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ក្នុង Enterprise FAQ RAG (Project 2), នៅពេល HR Staff បញ្ចូល PDF គោលការណ៍ឆ្នាំ 2026 ដែលមិនទាន់អនុម័ត (Draft) ឬ Upload ឯកសារដែល Docling parse ខុសតារាង ប្រសិនបើវាត្រូវបាន **Live immediately**, Chatbot នឹងឆ្លើយព័ត៌មានខុសទៅបុគ្គលិកទាំងអស់! ត្រូវការ **Draft -> Review -> Publish Workflow** និង **Role-Based Access Control (RBAC)**។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m13-admin-kb-rbac"
+  title="Enterprise KB Draft-to-Publish Lifecycle & RBAC"
+  objective="មើលពីដំណាក់កាល Upload, Celery Indexing, Admin Publish Gate និង Visibility ក្នុង Public Search។"
+  origin="ADMIN KB WORKFLOW"
+  nodes={[
+    { id: "up", label: "Upload (Editor+)", sublabel: "FastAPI -> MinIO S3", x: 48, y: 56, treatment: "input", tag: "EDITOR" },
+    { id: "idx", label: "Draft Indexing", sublabel: "Celery + pgvector", x: 304, y: 56, treatment: "backend", tag: "DRAFT" },
+    { id: "rev", label: "Preview & Approve", sublabel: "Admin RBAC Gate", x: 560, y: 56, treatment: "security", tag: "ADMIN" },
+    { id: "pub", label: "Published Search", sublabel: "status = 'published'", x: 816, y: 56, treatment: "focal", tag: "LIVE" }
+  ]}
+  edges={[
+    { id: "e1", from: "up", to: "idx", label: "ASYNC JOB", kind: "dashed" },
+    { id: "e2", from: "idx", to: "rev", label: "READY REVIEW" },
+    { id: "e3", from: "rev", to: "pub", label: "ATOMIC SWAP", kind: "primary" }
+  ]}
+  steps={[
+    {
+      title: "១. Editor Upload ឯកសារ (Draft)",
+      description: "Editor ផ្ទុក PDF/Markdown ទៅ Backend ហើយរក្សាទុកក្នុង MinIO ជាមួយ version_number ថ្មី (Status: draft)។",
+      activeNodes: ["up", "idx"],
+      activeEdges: ["e1"],
+      badge: "Step 1 · Upload Draft"
+    },
+    {
+      title: "២. Celery Worker Parse + Chunk + Embed",
+      description: "Celery Worker រត់ Docling HybridChunker + Embeddings ហើយសរសេរចូល pgvector ដោយដាក់ status='draft' (User ធម្មតាមើលមិនឃើញទេ!)។",
+      activeNodes: ["idx", "rev"],
+      activeEdges: ["e2"],
+      badge: "Step 2 · Isolated Indexing"
+    },
+    {
+      title: "៣. Admin Test Preview & Publish",
+      description: "Admin អាច Test Query លើ Draft Version រួចចុច Publish — PostgreSQL Transaction ប្តូរ Version ថ្មីទៅ 'published' និង Version ចាស់ទៅ 'archived'។",
+      activeNodes: ["rev", "pub"],
+      activeEdges: ["e3"],
+      badge: "Step 3 · Atomic Publish"
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+### RBAC Permissions Matrix (Poka-Yoke: Backend Always Enforces!)
+| Action | `viewer` | `editor` | `admin` |
+|---|---|---|---|
+| Chat & Cite Published FAQs | Yes | Yes | Yes |
+| Submit Thumbs Up/Down Feedback | Yes | Yes | Yes |
+| Upload Draft & Trigger Re-index | No | Yes | Yes |
+| Publish / Archive / Rollback Version | No | No | Yes |
+| View Analytics & Audit Logs | No | Read | Full |
+
+> UI Hiding (`if (role === 'admin') showButton`) គឺសម្រាប់ UX ប៉ុណ្ណោះ — Backend FastAPI ត្រូវតែ Check Permission + `tenant_id` Ownership គ្រប់ Endpoint ជានិច្ច (ការពារ Privilege Escalation / IDOR)!
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **Next.js Middleware / RBAC Guard Component**: ការពារ `/admin/*` routes មិនឱ្យ Render ទៅ Viewer។
+- **TanStack Query + Zod**: Polling Indexing Status, Analytics KPI cards, និង Atomic Publish mutations។
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+# សម្រាប់ Project 2 Full-Stack Admin Console
+pnpm add @tanstack/react-query zod lucide-react
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```ts
+// lib/rbac-workflow.ts
+export type UserRole = "viewer" | "editor" | "admin";
+export type KBStatus = "draft" | "indexing" | "ready_for_review" | "published" | "archived" | "failed";
+
+export type KBAction = "chat" | "upload_draft" | "publish" | "archive" | "view_analytics";
+
+const ROLE_PERMISSIONS: Record<UserRole, ReadonlySet<KBAction>> = {
+  viewer: new Set(["chat"]),
+  editor: new Set(["chat", "upload_draft", "view_analytics"]),
+  admin: new Set(["chat", "upload_draft", "publish", "archive", "view_analytics"]),
+};
+
+export function hasPermission(role: UserRole, action: KBAction): boolean {
+  return ROLE_PERMISSIONS[role].has(action);
+}
+
+const VALID_TRANSITIONS: Record<KBStatus, readonly KBStatus[]> = {
+  draft: ["indexing", "archived"],
+  indexing: ["ready_for_review", "failed"],
+  ready_for_review: ["published", "archived"],
+  published: ["archived"],
+  archived: ["ready_for_review"],
+  failed: ["indexing", "archived"],
+};
+
+export function canTransitionKBStatus(from: KBStatus, to: KBStatus): boolean {
+  return VALID_TRANSITIONS[from].includes(to);
+}
+```
+
+```tsx
+// components/admin/RoleGate.tsx
+"use client";
+
+import type { ReactNode } from "react";
+import { hasPermission, type KBAction, type UserRole } from "@/lib/rbac-workflow";
+
+interface RoleGateProps {
+  role: UserRole;
+  requires: KBAction;
+  fallback?: ReactNode;
+  children: ReactNode;
+}
+
+export function RoleGate({ role, requires, fallback = null, children }: RoleGateProps) {
+  if (!hasPermission(role, requires)) {
+    return <>{fallback}</>;
+  }
+  return <>{children}</>;
+}
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+នៅក្នុង `/admin/kb`:
+- `viewer` ឃើញសារ `"Permission denied"`។
+- `editor` អាច Upload PDF (Status: `draft` -> `indexing` -> `ready_for_review`) ប៉ុន្តែប៊ូតុង Publish ត្រូវបានបិទ/លាក់។
+- `admin` អាចចុច Publish ដោយជោគជ័យ ហើយ Version ចាស់ត្រូវ Archive ក្នុង SQL Transaction តែ ១។
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```ts
+// tests/rbac-workflow.test.ts
+import assert from "node:assert/strict";
+import test from "node:test";
+import { canTransitionKBStatus, hasPermission } from "../lib/rbac-workflow";
+
+test("RBAC enforces strict permission separation", () => {
+  assert.equal(hasPermission("viewer", "upload_draft"), false);
+  assert.equal(hasPermission("editor", "upload_draft"), true);
+  assert.equal(hasPermission("editor", "publish"), false);
+  assert.equal(hasPermission("admin", "publish"), true);
+});
+
+test("KB state machine blocks publishing unindexed draft directly", () => {
+  assert.equal(canTransitionKBStatus("draft", "published"), false);
+  assert.equal(canTransitionKBStatus("indexing", "published"), false);
+  assert.equal(canTransitionKBStatus("ready_for_review", "published"), true);
+});
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **Public Chat Query ភ្លេច `WHERE status = 'published'`**: ធ្វើឱ្យ `draft` ឬ `archived` chunks លេចចូលចម្លើយភ្លាមៗ!
+2. **Publish លុប Version ចាស់ដោយមិនមាន Rollback path**: ការកំណត់ Status `'archived'` ជំនួស `DELETE` អនុញ្ញាតឱ្យ Admin ត្រឡប់ Version ចាស់វិញក្នុង ១ ចុចប្រសិនបើ Version ថ្មីមានបញ្ហា។
+3. **ពឹងលើ Frontend `RoleGate` តែមួយមុខ**: អ្នកណាក៏អាចហៅ `POST /api/v1/kb/123/publish` តាម Postman បានដែរ! ត្រូវ Verify JWT role នៅ FastAPI `Depends(require_role("admin"))`។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Feedback Loop Analytics**: ប្រមូល Thumbs-down queries ជាមួយ `trace_id` ដើម្បីឱ្យ Admin មើលឃើញ Query ណាដែល Abstain ញឹកញាប់ ហើយ Upload FAQ ថ្មីបំពេញចន្លោះ (Continuous Kaizen)។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. បន្ថែម `AuditLogEntry` type ដែលកត់ត្រា `(actor_user_id, action, doc_id, from_status, to_status, timestamp)` រាល់ពេល Admin ចុច Publish ឬ Rollback។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    រាល់ Transition ក្នុង FastAPI Transaction ត្រូវ `INSERT INTO audit_logs (...)` ជាមួយ Document update ដើម្បីធានា Compliance។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="13-fullstack-rag-engineering/admin-kb-workflow-and-rbac"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជាការ Index ឯកសារថ្មីចូល Vector DB គួរដាក់ status = 'draft' មុនពេល Publish?",
+      options: [
+        "ដើម្បីឱ្យ Celery រត់យឺតជាងមុន",
+        "ដើម្បីឱ្យ Editor/Admin ផ្ទៀងផ្ទាត់ការ Parse/Chunking និង Preview ចម្លើយមុននឹងបង្ហាញទៅ End-Users ទូទៅ",
+        "ព្រោះ pgvector មិនគាំទ្រ status = 'published' ទេ",
+        "ដើម្បីលុបទិន្នន័យចាស់ទាំងអស់ភ្លាមៗ"
+      ],
+      correctIndex: 1,
+      explanation: "Draft-to-Publish workflow ការពារកុំឱ្យឯកសារមិនទាន់អនុម័ត ឬ Parsing errors ប៉ះពាល់ Users ហើយអនុញ្ញាតឱ្យ Atomic swap ជាមួយ Version ចាស់។"
+    },
+    {
+      id: "q2",
+      prompt: "ប្រសិនបើ React UI ប្រើ <RoleGate role={user.role} requires='publish'> លាក់ប៊ូតុង Publish ពី Editor តើវាគ្រប់គ្រាន់សម្រាប់ Security ទេ?",
+      options: [
+        "គ្រប់គ្រាន់ 100%",
+        "មិនគ្រប់គ្រាន់ទេ — Backend FastAPI ត្រូវតែផ្ទៀងផ្ទាត់ Role និង Tenant ownership លើគ្រប់ Endpoint ជានិច្ច",
+        "គ្រប់គ្រាន់ប្រសិនបើប្រើ Tailwind",
+        "គ្រប់គ្រាន់តែនៅលើ Chrome"
+      ],
+      correctIndex: 1,
+      explanation: "UI checks អាចត្រូវបានរំលងដោយ curl/DevTools យ៉ាងងាយ។ Authorization ពិតប្រាកដត្រូវរស់នៅលើ Backend API។"
+    },
+    {
+      id: "q3",
+      prompt: "តើអ្វីជាប្រយោជន៍នៃការប្តូរ Version ចាស់ទៅ status = 'archived' ជំនួសឱ្យការ DELETE ចោលភ្លាមៗពេល Publish Version ថ្មី?",
+      options: [
+        "អនុញ្ញាតឱ្យ Rollback ភ្លាមៗក្នុង 1 Click បើ Version ថ្មីមានបញ្ហា ឬ Regression",
+        "ធ្វើឱ្យ Vector Index ធំជាងមុន 10 ដង",
+        "ការពារកុំឱ្យ Tailwind CSS ខូច",
+        "ជំនួស GitHub Actions"
+      ],
+      correctIndex: 0,
+      explanation: "Soft archiving ផ្តល់ Instant Rollback និង Auditability ដោយគ្រាន់តែ Filter WHERE status = 'published'។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើធ្វើដូចម្តេចកុំឱ្យ Archived vectors បន្ថយ Recall នៃ Published HNSW search?">
+    ប្រើ PostgreSQL Partial HNSW Index `WHERE status = 'published'`! ដូច្នេះ HNSW Graph ផ្ទុកតែ Published chunks ប៉ុណ្ណោះ — លឿន និងគ្មាន Archived noise!
+  </Accordion>
+  <Accordion title="២. តើ Feedback Analytics ជួយកែលម្អ RAG Golden Dataset យ៉ាងដូចម្តេច?">
+    រាល់ Thumbs-down query ត្រូវបាន Export ទៅ Queue ឱ្យ Admin Review និងបញ្ចូលក្នុង Golden Dataset ដើម្បីទប់ស្កាត់ Regression នៅ Release បន្ទាប់។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **Draft -> Indexing -> Ready for Review -> Published -> Archived** + **Partial HNSW Index** + **Backend-Enforced RBAC** គឺជាឆ្អឹងខ្នងនៃ Project 2 (Enterprise Customer FAQ RAG)។
+- ឯកសារយោង៖ [Next.js Authentication & Authorization](https://nextjs.org/docs/app/guides/authentication), [FastAPI Security & Dependencies](https://fastapi.tiangolo.com/tutorial/security/)

@@ -1,0 +1,237 @@
+---
+title: Fine-Tuning vs Long Context vs RAG
+description: វាយតម្លៃ Trade-offs រវាង Fine-Tuning, Long Context និង RAG តាម Latency, Cost, Freshness, Context Rot និង Access Control (ACL)
+---
+
+<LessonProgress
+  lessonId="01-ai-llm-rag-fundamentals/why-rag-exists"
+  lessonTitle="Module 01 · Lesson 4: Fine-Tuning vs Long Context vs RAG"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- ប្រៀបធៀប **Fine-Tuning**, **Long Context** និង **RAG** តាម Data Freshness, Cost, Latency និង ACL។
+- វិភាគបាតុភូត **Context Rot (Lost in the Middle)** ក្នុង Long Context Window។
+- តាមដានលំហូរ ៥ ដំណាក់កាលនៃ RAG (Healthy Path vs Retrieval Failure)។
+- សរសេរ Cost & Architecture Decision Calculator ក្នុង Python។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ក្រុមហ៊ុនមានឯកសារ ១០,០០០ ទំព័រ (15M tokens) ដែលតម្លៃប្តូររាល់ថ្ងៃ និងមានឯកសារប្រាក់ខែសម្រាប់តែ Manager។ Fine-Tuning មិនអាចបិទបើកសិទ្ធិ Per-User ACL បានទេ ចំណែក Long Context មិនអាចដាក់ 15M tokens ចូល Prompt រាល់សំណួរបានឡើយ — **RAG** ដោះស្រាយទាំង Freshness, Scale, Cost និង ACL។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m01-why-rag-exists"
+  title="ដ្យាក្រាមសម្រេចចិត្តស្ថាបត្យកម្ម AI (Decision Flow)"
+  objective="បង្ហាញចំណុចត្រួតពិនិត្យស្នូលក្នុងការជ្រើសរើស RAG ទល់នឹងជម្រើស Hybrid ជាមួយ Fine-Tuning។"
+  origin="DECISION FLOW"
+  nodes={[
+    { id: "need", label: "Knowledge Gap", sublabel: "Private / Fresh Data?", x: 48, y: 112, treatment: "input", shape: "oval", tag: "START" },
+    { id: "scale", label: "Corpus & ACL Gate", sublabel: "Size > Window or RBAC?", x: 312, y: 112, treatment: "security", tag: "CHECK" },
+    { id: "rag", label: "RAG Pipeline", sublabel: "Retrieve Top-K + Cite", x: 600, y: 48, treatment: "focal", tag: "CORE" },
+    { id: "hybrid", label: "Hybrid (+FT)", sublabel: "Fine-Tune for Style", x: 600, y: 184, treatment: "optional", tag: "OPT" },
+  ]}
+  edges={[
+    { id: "e1", from: "need", to: "scale", label: "PRIVATE DATA" },
+    { id: "e2", from: "scale", to: "rag", label: "SCALE + ACL", kind: "primary" },
+    { id: "e3", from: "rag", to: "hybrid", label: "CUSTOM STYLE", kind: "dashed" },
+  ]}
+  steps={[
+    { id: "s1", title: "តើខ្វះ Private / Fresh Data ទេ?", explanation: "បើគ្រាន់តែប្តូរ Style/Format ប្រើ Prompting ឬ Fine-Tuning គ្រប់គ្រាន់។", activeNodeIds: ["need"], activeEdgeIds: [], formula: "General skill -> Prompt / FT" },
+    { id: "s2", title: "ពិនិត្យ Scale, Freshness និង ACL", explanation: "បើទិន្នន័យធំ Update ញឹក ឬត្រូវការ RBAC ត្រូវជ្រើស RAG។", activeNodeIds: ["need", "scale"], activeEdgeIds: ["e1"], formula: "Corpus > Budget OR ACL ⇒ RAG" },
+    { id: "s3", title: "RAG Pipeline + Citations", explanation: "ទាញ Top-K chunks ដែលអ្នកប្រើមានសិទ្ធិមើល រួចបញ្ជូនឱ្យ LLM។", activeNodeIds: ["scale", "rag"], activeEdgeIds: ["e2"], formula: "Tokens/Query = O(k · chunk_size)" },
+    { id: "s4", title: "Hybrid RAG + Fine-Tuning", explanation: "RAG ផ្តល់ចំណេះដឹងថ្មី; Fine-Tuning បង្រៀន Format/Domain Style។", activeNodeIds: ["rag", "hybrid"], activeEdgeIds: ["e3"], formula: "RAG (Knowledge) + FT (Behavior)" },
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+| លក្ខណៈវិនិច្ឆ័យ | Fine-Tuning | Long Context | RAG |
+|---|---|---|---|
+| **Data Freshness** | ខ្សោយ (Re-train) | ល្អ | **ល្អបំផុត** (Index ក្នុងវិនាទី) |
+| **Access Control (ACL)** | ពិបាកបំបែកតាម User | Filter មុនដាក់ចូល | **ល្អបំផុត** (SQL/Vector ACL Filter) |
+| **Cost per Query** | ទាប | ខ្ពស់ ($O(N_{\text{doc}})$) | **ទាប-មធ្យម** ($O(k \cdot c)$) |
+
+សាកល្បង Playground ខាងក្រោមដើម្បីមើល Healthy Path ទល់នឹង Failure Mode ក្នុង RAG Pipeline៖
+
+<RAGPipelineExplorer />
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+ក្នុង Production Enterprise stack របស់យើង៖
+- **PostgreSQL + `pgvector`**: រក្សាទុក Chunks + ACL Columns (`department`, `roles`) ដើម្បី Pre-filter មុនបញ្ជូនទៅ LLM។
+- **OpenRouter + LangChain**: គ្រប់គ្រង Generation លើ Top-K Context។
+
+---
+
+## 6. ការដំឡើង និងបរិស្ថានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+cd labs/01-ai-llm-rag-fundamentals
+uv sync
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+from pydantic import BaseModel
+
+
+class Workload(BaseModel):
+    corpus_tokens: int
+    queries_per_day: int
+    updates_per_week: int
+    requires_per_user_acl: bool
+    requires_citations: bool
+
+
+def recommend_architecture(w: Workload) -> str:
+    if w.requires_per_user_acl or w.requires_citations or w.corpus_tokens > 100_000:
+        return "RAG"
+    if w.updates_per_week >= 1:
+        return "Long Context" if w.corpus_tokens <= 30_000 else "RAG"
+    return "Prompt / Fine-Tuning"
+
+
+def monthly_input_cost_usd(
+    corpus_tokens: int,
+    queries_per_day: int,
+    rag_top_k_tokens: int = 2_000,
+    llm_price_per_1m: float = 0.15,
+    embed_price_per_1m: float = 0.02,
+) -> tuple[float, float]:
+    monthly_queries = queries_per_day * 30
+    lc_cost = monthly_queries * (corpus_tokens / 1_000_000) * llm_price_per_1m
+    rag_cost = ((corpus_tokens / 1_000_000) * embed_price_per_1m) + (
+        monthly_queries * (rag_top_k_tokens / 1_000_000) * llm_price_per_1m
+    )
+    return round(lc_cost, 2), round(rag_cost, 2)
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run pytest
+```
+
+*Illustrative Output:*
+
+```text
+Recommended: RAG
+Corpus= 500000 tokens -> LongContext=$11250.00/mo vs RAG=$45.01/mo
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+def test_recommend_rag_when_acl_required():
+    w = Workload(
+        corpus_tokens=20_000,
+        queries_per_day=100,
+        updates_per_week=0,
+        requires_per_user_acl=True,
+        requires_citations=False,
+    )
+    assert recommend_architecture(w) == "RAG"
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **ធ្វើ ACL Filtering ក្នុង System Prompt**: User អាច Jailbreak ទាញទិន្នន័យសម្ងាត់ចេញពី Context បាន! ត្រូវ Filter នៅ SQL/Vector DB **មុន** ដាក់ចូល Prompt។
+2. **Whole-Document Summarization**: RAG Top-5 មិនសាកសមសម្រាប់ *"សង្ខេបសៀវភៅ 200 ទំព័រ"* ទេ។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+RAG កាត់ Input Tokens រហូតដល់ `95–98%` ធៀបនឹង Long Context Stuffing ដែលកាត់បន្ថយទាំង API Cost និង Prefill TTFT។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+បើ Corpus មាន `100,000` tokens និង RAG បញ្ជូន `2,500` tokens/query តើ RAG សន្សំ Input Tokens បានប៉ុន្មានភាគរយ?
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    `1 - (2,500 / 100,000) = 97.5%`។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="01-ai-llm-rag-fundamentals/why-rag-exists"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វី Fine-Tuning តែមួយមុខមិនសាកសមសម្រាប់ Chatbot ដែលត្រូវការ Per-User Access Control?",
+      options: [
+        "ព្រោះ Fine-Tuning បញ្ចូលចំណេះដឹងចូល Weights រួមតែមួយ មិនអាចបិទបើកតាម User បានងាយ",
+        "ព្រោះមិនគាំទ្រភាសាអង់គ្លេស",
+        "ព្រោះត្រូវការ Vector DB",
+        "ព្រោះ Context កើនដល់ 10M"
+      ],
+      correctIndex: 0,
+      explanation: "Weights ត្រូវចែករំលែកគ្រប់ User ខណៈ RAG អាច Filter ឯកសារតាម User ACL នៅ Retrieval layer។"
+    },
+    {
+      id: "q2",
+      prompt: "តើ 'Context Rot / Lost in the Middle' មានន័យយ៉ាងដូចម្តេច?",
+      options: [
+        "Vector DB លុបឯកសារ",
+        "LLM មានទំនោរភ្លេចព័ត៌មានសំខាន់នៅកណ្តាល Prompt វែងៗ",
+        "Tokenizer ខូច",
+        "Embeddings ផ្លាស់ប្តូរ"
+      ],
+      correctIndex: 1,
+      explanation: "ការញាត់ Context វែងជ្រុលធ្វើឱ្យគុណភាពទាញការពិតនៅផ្នែកកណ្តាលធ្លាក់ចុះ។"
+    },
+    {
+      id: "q3",
+      prompt: "ក្នុងស្ថានភាពណាគួរផ្សំទាំង Fine-Tuning និង RAG?",
+      options: [
+        "ចង់ឱ្យ Model និយាយតាម Domain Tone/Format ពិសេស (Fine-Tuning) លើទិន្នន័យថ្មីៗ (RAG)",
+        "គ្មានទិន្នន័យសោះ",
+        "ចង់បង្កើន Latency",
+        "ចង់លុប Citations"
+      ],
+      correctIndex: 0,
+      explanation: "Fine-Tuning គ្រប់គ្រង Behavior/Format និង RAG គ្រប់គ្រង Fresh Facts + Citations។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើ RAG មានចំណុចខ្សោយធំបំផុតអ្វី?">
+    **Error Propagation**: បើ Retrieval បរាជ័យមិនទាញបាន Chunk ត្រូវ Generator មិនអាចឆ្លើយត្រូវបានទេ។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **RAG** ជាស្ថាបត្យកម្មស្នូលសម្រាប់ **Freshness, Scale, Citations និង ACL Enforcement**។
+- **Official References**: [Lewis et al. (2020) RAG Paper](https://arxiv.org/abs/2005.11401) · [Lost in the Middle (Liu et al., 2023)](https://arxiv.org/abs/2307.03172)

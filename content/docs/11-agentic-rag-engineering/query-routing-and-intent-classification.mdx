@@ -1,0 +1,329 @@
+---
+title: 11.1 Semantic Routing & Tool Selection
+description: ការរចនា Tiered Semantic Router (<15ms) និង LangChain Tool Calling Router ជាមួយ Confidence Threshold និង Decision Margin។
+---
+
+<LessonProgress
+  lessonId="11-agentic-rag-engineering/query-routing-and-intent-classification"
+  lessonTitle="Module 11 · Lesson 1: Semantic Routing & Tool Selection"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- បញ្ឈប់ Anti-pattern **"Always-Retrieve"** ដោយប្រើ Query Routing (`no_retrieval`, `vector_docs`, `sql_analytics`, `web_search`)។
+- ប្រៀបធៀប **Rule-Based**, **Embedding Semantic Router ($\lt 15\text{ ms}$)** និង **LLM Tool-Calling Router**។
+- អនុវត្ត **Confidence Threshold ($\tau$)** និង **Decision Margin ($\delta$)** ដើម្បីចាប់ Hybrid Queries។
+- សរសេរ LangChain `@tool` schema + Python Tiered Router ជាមួយ Pytest unit tests។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ក្នុង Always-Retrieve RAG ធម្មតា ពេល User វាយ `"សួស្តី! អរគុណ"` ប្រព័ន្ធទៅរុករក Vector DB បង្កើន Latency ដោយឥតប្រយោជន៍។ ពេល User សួរ `"បង្ហាញចំនួន Orders ថ្ងៃនេះ"` ប្រព័ន្ធទៅរក PDF ជំនួសឱ្យ SQL Tool! ចំណែកបើដាក់ LLM Router គ្រប់ Request ក៏បន្ថែម +500 ms និង API cost។ **Tiered Semantic + Tool Router** ដោះស្រាយ 75% នៃសំណួរច្បាស់លាស់ក្នុង `10 ms`។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m11-tiered-router"
+  title="Tiered Semantic & Tool-Calling Router"
+  objective="ប្រើ Semantic Router ល្បឿនលឿនជាស្រទាប់ទី ១ និង LangChain Tool Calling ជាស្រទាប់បម្រុងពេលសំណួរស្មុគស្មាញ។"
+  origin="TIERED ROUTER"
+  nodes={[
+    { id: "q", label: "Incoming Query", sublabel: "Rule + Embed Query", x: 48, y: 56, width: 160, treatment: "input", tag: "INPUT" },
+    { id: "sem", label: "Semantic Router", sublabel: "Cosine vs Anchors", x: 312, y: 56, width: 168, treatment: "focal", tag: "TIER 1" },
+    { id: "llm", label: "LLM Tool Router", sublabel: "sim < tau or gap < d", x: 312, y: 188, width: 168, treatment: "external", tag: "TIER 2" },
+    { id: "exec", label: "Target Tool", sublabel: "Vector / SQL / Chat", x: 640, y: 56, width: 168, treatment: "backend", tag: "EXEC" }
+  ]}
+  edges={[
+    { id: "e1", from: "q", to: "sem", label: "EMBED E(Q)", kind: "primary" },
+    { id: "e2", from: "sem", to: "llm", label: "AMBIGUOUS", kind: "dashed" },
+    { id: "e3", from: "llm", to: "exec", label: "PARALLEL TOOLS", kind: "link" },
+    { id: "e4", from: "sem", to: "exec", label: "FAST ROUTE", kind: "primary" }
+  ]}
+  steps={[
+    {
+      title: "១. Rule Check + Embed Query (Reuse Query Vector!)",
+      description: "សំណួរដូច 'សួស្តី' ទៅ no_retrieval ភ្លាម (<1ms)។ សម្រាប់សំណួរទូទៅ Embed q តែ ១ ដង ហើយប្រើ Vector នោះបន្តក្នុង Vector DB បើ route ទៅ vector_docs។",
+      activeNodes: ["q", "sem"],
+      activeEdges: ["e1"],
+      badge: "Step 1 · Fast Triage"
+    },
+    {
+      title: "២. ពិនិត្យ Threshold (tau) & Decision Margin (delta)",
+      description: "បើ top1_sim >= tau និង (top1_sim - top2_sim) >= delta -> Fast Route! បើ Routes ២ ប្រកៀកគ្នា (Hybrid query) -> Escalate ទៅ LLM។",
+      activeNodes: ["sem", "llm"],
+      activeEdges: ["e2"],
+      badge: "Step 2 · Margin Guard"
+    },
+    {
+      title: "៣. LangChain Parallel Tool Dispatch",
+      description: "OpenRouter LLM ជ្រើសរើស Tools ច្រើនព្រមគ្នា (ឧ. sql_analytics + vector_docs) ដោយផ្អែកលើ Pydantic Tool Schemas។",
+      activeNodes: ["llm", "exec"],
+      activeEdges: ["e3"],
+      badge: "Step 3 · Multi-Tool"
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+- **Threshold $\tau$**: ការពារ Semantic router កុំឱ្យបង្ខំចាត់សំណួរ Out-of-Domain ទៅឱ្យ Route ជិតបំផុតដោយងងឹតងងល់។
+- **Decision Margin $\delta = s_1 - s_2$**: សម្រាប់ `"Total Q1 revenue and refund policy"`, `sql_analytics = 0.82` និង `vector_docs = 0.74` ($\delta = 0.08 \lt 0.15$)។ Margin ទាបប្រាប់ Router ឱ្យ Escalate ទៅ LLM Tool Calling ដើម្បីហៅ **ទាំង ២ Tools**។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **LangChain `@tool` + `bind_tools(..., parallel_tool_calls=True)`**: Strict Pydantic input validation សម្រាប់ Tools។
+- **NumPy Cosine Centroid / Utterance Scorer**: Fast in-memory route scoring ($\lt 10\text{ ms}$).
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+uv init semantic-router-lab --python 3.12
+cd semantic-router-lab
+uv add langchain-core numpy pydantic pytest
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+from __future__ import annotations
+
+import os
+from typing import Literal
+import numpy as np
+from pydantic import BaseModel, Field
+
+
+RouteName = Literal["no_retrieval", "vector_docs", "sql_analytics"]
+
+
+class RouteDecision(BaseModel):
+    mode: Literal["FAST_ROUTE", "LLM_TOOL_ROUTER"]
+    selected_route: RouteName | None
+    top_score: float
+    margin: float
+
+
+class TieredSemanticRouter:
+    """Fast embedding-based router with confidence threshold and decision margin escalation."""
+
+    def __init__(
+        self,
+        route_centroids: dict[RouteName, np.ndarray],
+        threshold: float = 0.72,
+        margin: float = 0.15,
+    ) -> None:
+        self.threshold = threshold
+        self.margin = margin
+        self._centroids = {
+            name: (vec / (np.linalg.norm(vec) or 1.0)).astype(np.float32)
+            for name, vec in route_centroids.items()
+        }
+
+    def route(self, query_vec: np.ndarray) -> RouteDecision:
+        q = (query_vec / (np.linalg.norm(query_vec) or 1.0)).astype(np.float32)
+        scored = sorted(
+            ((name, float(np.dot(q, c))) for name, c in self._centroids.items()),
+            key=lambda x: x[1],
+            reverse=True,
+        )
+        top1_name, top1_score = scored[0]
+        top2_score = scored[1][1] if len(scored) > 1 else 0.0
+        diff = round(top1_score - top2_score, 4)
+
+        if top1_score >= self.threshold and diff >= self.margin:
+            return RouteDecision(
+                mode="FAST_ROUTE",
+                selected_route=top1_name,
+                top_score=round(top1_score, 4),
+                margin=diff,
+            )
+        return RouteDecision(
+            mode="LLM_TOOL_ROUTER",
+            selected_route=None,
+            top_score=round(top1_score, 4),
+            margin=diff,
+        )
+
+
+def define_langchain_tools():
+    """Define strictly typed LangChain tools for fallback LLM routing."""
+    from langchain_core.tools import tool
+
+    @tool
+    def search_policy_docs(query: str, language: str = "km") -> str:
+        """Search internal company HR, FAQ, and technical markdown/PDF policies."""
+        return f"policy_hits({language}): {query}"
+
+    @tool
+    def query_sales_analytics(metric: str, quarter: str) -> str:
+        """Query structured sales/order database aggregations (SUM, COUNT, AVG)."""
+        return f"sql_result({metric}, {quarter})"
+
+    return [search_policy_docs, query_sales_analytics]
+
+
+if __name__ == "__main__":
+    router = TieredSemanticRouter(
+        route_centroids={
+            "no_retrieval": np.array([1.0, 0.0, 0.0]),
+            "vector_docs": np.array([0.0, 1.0, 0.0]),
+            "sql_analytics": np.array([0.0, 0.0, 1.0]),
+        },
+        threshold=0.72,
+        margin=0.15,
+    )
+    print("Greeting:", router.route(np.array([0.98, 0.10, 0.05])).model_dump())
+    print("Ambiguous Hybrid:", router.route(np.array([0.05, 0.68, 0.72])).model_dump())
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run python tiered_router.py
+```
+
+*Illustrative Output:*
+```text
+Greeting: {'mode': 'FAST_ROUTE', 'selected_route': 'no_retrieval', 'top_score': 0.9936, 'margin': 0.8922}
+Ambiguous Hybrid: {'mode': 'LLM_TOOL_ROUTER', 'selected_route': None, 'top_score': 0.7261, 'margin': 0.0404}
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+# test_tiered_router.py
+import numpy as np
+from tiered_router import TieredSemanticRouter, define_langchain_tools
+
+
+def test_fast_route_vs_margin_escalation() -> None:
+    router = TieredSemanticRouter(
+        route_centroids={
+            "no_retrieval": np.array([1.0, 0.0, 0.0]),
+            "vector_docs": np.array([0.0, 1.0, 0.0]),
+            "sql_analytics": np.array([0.0, 0.0, 1.0]),
+        },
+        threshold=0.72,
+        margin=0.15,
+    )
+    clear_policy = router.route(np.array([0.05, 0.99, 0.05]))
+    assert clear_policy.mode == "FAST_ROUTE"
+    assert clear_policy.selected_route == "vector_docs"
+
+    # Hybrid query close to both vector_docs and sql_analytics triggers LLM_TOOL_ROUTER
+    hybrid = router.route(np.array([0.0, 0.70, 0.71]))
+    assert hybrid.mode == "LLM_TOOL_ROUTER"
+    assert hybrid.selected_route is None
+
+
+def test_langchain_tools_have_distinct_schemas() -> None:
+    tools = define_langchain_tools()
+    assert len(tools) == 2
+    assert {t.name for t in tools} == {"search_policy_docs", "query_sales_analytics"}
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **Tool Descriptions ជាន់គ្នា**: `"Search documents"` vs `"Search knowledge base"` ធ្វើឱ្យ LLM ហៅច្រឡំ។ ត្រូវបញ្ជាក់ Scope & Non-overlap ឱ្យច្បាស់។
+2. **Embed សំណួរម្តងទៀតក្រោយ Semantic Router**: បើ Semantic Router និង pgvector ប្រើ Model ដូចគ្នា (ឧ. `bge-m3`), ត្រូវ Reuse query vector ដើម្បីសន្សំ 1 Embedding API/GPU call!
+3. **គ្មាន Route `no_retrieval`**: ពាក្យសួរសុខទុក្ខ ឬ Translation prompt នឹងត្រូវបង្ខំទាញ Noise chunks។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Tool Argument Guardrails**: គ្រប់ `@tool` function ត្រូវ Validate inputs តាម Pydantic ហើយ Inject `tenant_id` / `auth_context` ពី Backend Server State ជានិច្ច (កុំឱ្យ LLM បញ្ជូន `tenant_id` ដោយសេរី!)។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. សម្រាប់សំណួរដែលមាន `sql_analytics=0.82` និង `vector_docs=0.58`, តើ `margin=0.10` vs `margin=0.28` ផ្តល់លទ្ធផលខុសគ្នាដូចម្តេច?
+2. តើសំណួរ `"បកប្រែប្រយោគខាងក្រោមជាភាសាខ្មែរ: ..."` គួរ Route ទៅណា?
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    - `0.82 - 0.58 = 0.24`: នៅ `margin=0.10` វាជ្រើស `FAST_ROUTE:sql_analytics` (បាត់ `vector_docs`) ប៉ុន្តែនៅ `margin=0.28` វា Escalate ទៅ `LLM_TOOL_ROUTER` ដើម្បីហៅទាំងពីរ។
+    - Translation prompt គួរទៅ `no_retrieval`។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="11-agentic-rag-engineering/query-routing-and-intent-classification"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជា Semantic Router (Embedding-based) ត្រូវបានដាក់មុន LLM Router ក្នុង Production Agentic RAG?",
+      options: [
+        "ព្រោះ Semantic Router អាចសរសេរ SQL Queries បានស្មុគស្មាញជាង LLM",
+        "ព្រោះ Semantic Router ចំណាយត្រឹម ~10ms និងថោកជាងឆ្ងាយសម្រាប់សំណួរច្បាស់លាស់ ហើយទុក LLM Router សម្រាប់តែករណីមិនច្បាស់",
+        "ព្រោះ LLM មិនគាំទ្រ Tool Calling ទេ",
+        "ព្រោះ Semantic Router មិនត្រូវការ Anchor Utterances ទេ"
+      ],
+      correctIndex: 1,
+      explanation: "Tiered Routing កាត់បន្ថយ P95 latency និង LLM API cost ដោយដោះស្រាយ 70–80% នៃសំណួរច្បាស់លាស់ក្នុង ~10ms។"
+    },
+    {
+      id: "q2",
+      prompt: "តើ Decision Margin (delta) រវាង Top-1 Route និង Top-2 Route ក្នុង Semantic Router មានប្រយោជន៍អ្វី?",
+      options: [
+        "ជួយបង្កើនទំហំ Vector Dimensions ពី 384 ទៅ 1536",
+        "សម្គាល់សំណួរកូនកាត់ដែលពាក់ព័ន្ធនឹង Routes ២ ព្រមគ្នា ដើម្បី Escalate ទៅ LLM Multi-Tool Calling",
+        "បង្ខំឱ្យប្រព័ន្ធបដិសេធគ្រប់សំណួរ",
+        "លុប Stopwords ចេញពី SQL"
+      ],
+      correctIndex: 1,
+      explanation: "នៅពេល Route ២ មានពិន្ទុប្រកៀកគ្នា សំណួរទំនងជាត្រូវការទិន្នន័យពីប្រភពទាំងពីរ ដូច្នេះ Escalation ការពារការបាត់ Tool ទី ២។"
+    },
+    {
+      id: "q3",
+      prompt: "តើមានបញ្ហាអ្វីកើតឡើងប្រសិនបើ RAG System គ្មាន Route 'no_retrieval' ទាល់តែសោះ?",
+      options: [
+        "Vector Database នឹងលុបឯកសារទាំងអស់",
+        "សំណួរសួរសុខទុក្ខ ឬសំណួរបកប្រែនឹងត្រូវបង្ខំឱ្យទាញ Random Chunks មកបង្កើន Latency និង Noise",
+        "LLM មិនអាចប្រើ System Prompt បានទេ",
+        "BM25 នឹងឈប់ដំណើរការ"
+      ],
+      correctIndex: 1,
+      explanation: "ការបង្ខំទាញឯកសារសម្រាប់ពាក្យ 'សួស្តី' បង្កើន Cost/Latency និង Context Noise ឥតប្រយោជន៍។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើហេតុអ្វីមិនគួរឱ្យ LLM បញ្ជូន `tenant_id` ជា Tool Argument?">
+    Indirect Prompt Injection អាចបញ្ឆោត LLM ឱ្យប្តូរ `tenant_id="competitor"`! ត្រូវ Inject `tenant_id` ពី LangGraph `RunnableConfig` / FastAPI Auth Context ប៉ុណ្ណោះ។
+  </Accordion>
+  <Accordion title="២. តើអ្នក Optimize Semantic Router យ៉ាងដូចម្តេចនៅពេលមាន 20 Routes?">
+    រក្សា Utterance embeddings ជា Normalized Matrix $(M \times d)$ ហើយគណនា Dot product តែ ១ Matrix multiply ($\lt 1\text{ ms}$)។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **Tiered Routing (Rules -> Semantic Margin -> LangChain Parallel Tools)** ផ្តល់ល្បឿនលឿនសម្រាប់សំណួរសាមញ្ញ និងភាពឆ្លាតវៃសម្រាប់សំណួរកូនកាត់។
+- ឯកសារយោង៖ [LangChain Tool Calling](https://python.langchain.com/docs/concepts/tool_calling/), [LangGraph Routing](https://langchain-ai.github.io/langgraph/tutorials/workflows/)

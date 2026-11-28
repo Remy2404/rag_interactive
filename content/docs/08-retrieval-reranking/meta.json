@@ -1,0 +1,10 @@
+{
+  "title": "08. Retrieval & Reranking Engineering",
+  "pages": [
+    "index",
+    "bm25-and-lexical-retrieval",
+    "hybrid-search-and-rrf",
+    "bi-encoders-vs-cross-encoders",
+    "reranking-and-context-compression"
+  ]
+}

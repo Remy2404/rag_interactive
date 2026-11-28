@@ -1,194 +1,98 @@
 ---
 title: Incremental & Idempotent Ingestion Pipelines
-description: ស្វែងយល់ពីការរចនា Ingestion Pipelines ដែលអាចដំណើរការឡើងវិញដោយសុវត្ថិភាព (Idempotency), SHA-256 Content Hashing, ការលុប Orphaned Chunks និង Tombstones
+description: រចនា Ingestion Pipelines ប្រកបដោយ Idempotency, Deterministic Chunk IDs (UUIDv5), Two-level SHA-256 Hashing និង Orphan Cleanup
 ---
 
 <LessonProgress
   lessonId="04-document-engineering/incremental-ingestion-pipelines"
-  lessonTitle="Module 4 · Lesson 4: Incremental & Idempotent Ingestion Pipelines"
+  lessonTitle="Module 04 · Lesson 4: Incremental & Idempotent Ingestion Pipelines"
 />
 
 ## 1. គោលបំណងសិក្សា (Learning Objectives)
 
 បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
 
-- ពន្យល់ពីបញ្ហាធំៗ ៣ ក្នុង Production Ingestion៖ **Duplicate Chunks**, **Stale/Orphaned Chunks** (ក្រោយឯកសារត្រូវកែប្រែ ឬលុប), និង **Re-embedding Cost**។
-- រចនា **Idempotent Sync Pipeline** ដោយប្រើ **Deterministic Chunk IDs** និង **SHA-256 Content Hashing** (Two-level: Document Hash + Chunk Hash)។
-- អនុវត្ត **Delete-Before-Insert / Upsert + Garbage Collection** ដើម្បីលុប Chunks ចាស់ដែលលែងប្រើ នៅពេលឯកសារខ្លីជាងមុន។
-- កសាង State Tracker (`doc_manifest`) ជា Python សុទ្ធ និងដឹងពីការការពារ Partial Failure ក្នុង Vector DB।
+- ការពារ **Duplicate Chunks**, **Orphaned/Zombie Chunks** និង **ការ Re-embed ដោយឥតប្រយោជន៍**។
+- អនុវត្ត **Deterministic Chunk IDs (`UUIDv5`)** និង **Two-Level SHA-256 Hashing** (Document + Chunk + Pipeline version)។
+- ប្រើលំដាប់សុវត្ថិភាព **Upsert ថ្មី $\to$ Prune Orphans $\to$ Commit Manifest** និង Mass-Deletion Circuit Breaker។
+- សរសេរ និងតេស្ត Incremental Sync Engine ក្នុង Python + Pytest។
 
 ---
 
-## 2. បញ្ហា និងការប្រៀបធៀបក្នុងជីវិតពិត (Problem & Real-World Analogy)
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
 
-### បញ្ហា៖ ឯកសារកែប្រែបន្តិច ប៉ុន្តែប្រព័ន្ធចំណាយលុយ Embed ទាំងអស់ ឬបង្កើតទិន្នន័យស្ទួន
-
-ឧបមាថាអ្នកមានឯកសារ $50,000$ ច្បាប់ ($1,000,000$ chunks) ក្នុង Google Drive / S3។ រៀងរាល់យប់មានឯកសារតែ $20$ ច្បាប់ប៉ុណ្ណោះដែលត្រូវបានកែប្រែ ឬលុបចោល៖
-- **បើ Re-ingest ទាំងអស់រៀងរាល់យប់**៖ ចំណាយថ្លៃ Embedding API & GPU ឥតប្រយោជន៍ និងប្រើពេលរាប់ម៉ោង។
-- **បើគ្រាន់តែ Insert បន្ថែមជាមួយ Random UUIDs**៖ ការរត់ Pipeline ២ ដងបង្កើត **Duplicate Chunks** ពេញ Vector DB — ធ្វើឱ្យ Top-5 មាន Chunk ដដែលៗ ៥ ដង និងបង្ហាញព័ត៌មានចាស់លាយព័ត៌មានថ្មី!
-- **បើឯកសារធ្លាប់មាន ១០ chunks ហើយក្រោយកែនៅសល់តែ ៦ chunks**៖ បើអ្នក Upsert តែ Chunks ០..៥ នោះ Chunks ៦..៩ ចាស់ៗនឹងក្លាយជា **Orphaned / Zombie Chunks**!
-
-### ការប្រៀបធៀប៖ ប្រព័ន្ធ Git Sync ទល់នឹង ការថតចម្លងរាល់យប់
-
-- **Naive Ingestion** ដូចការ Copy-Paste Folder ទាំងមូលទៅ USB ថ្មីរាល់ថ្ងៃ ទោះកែតែ ១ បន្ទាត់ក៏ដោយ។
-- **Incremental Idempotent Pipeline** ដូច `git status` / `rsync`: ពិនិត្យ **SHA-256 Hash** ជាមុន — ឯកសារណាមិនប្តូរ Skip ភ្លាម, ឯកសារណាកែប្រែ លុប Chunks ចាស់នៃ `doc_id` នោះ (ឬ Diff chunk hashes) រួច Upsert តែផ្នែកថ្មី, និងឯកសារណាលុប លុបចេញពី Index (Tombstone cleanup)។
+ប្រសិនបើមានឯកសារ $50,000$ ច្បាប់ ប៉ុន្តែរៀងរាល់យប់កែប្រែតែ $20$ ច្បាប់៖
+- Re-ingest ទាំងអស់ចំណាយ GPU/API ខ្ពស់ឥតប្រយោជន៍។
+- Insert ជាមួយ Random `uuid4()` បង្កើត Duplicate Chunks ពេញ Database។
+- ឯកសារដែលកាត់បន្ថយពី 10 chunks មក 6 chunks បន្សល់ Zombie Chunks 4 ទៀតបើមិន Prune Orphans។
 
 ---
 
-## 3. ទ្រឹស្តី (Theory)
-
-### ១. លក្ខណៈ Idempotency ក្នុង Ingestion
-
-ប្រតិបត្តិការ Ingestion គឺ **Idempotent** ប្រសិនបើការរត់វា $1$ ដង ឬ $10$ ដងលើទិន្នន័យដដែល ផ្តល់លទ្ធផលក្នុង Vector DB **ដូចគ្នាបេះបិទ** (គ្មាន Duplicate points, គ្មាន Stale chunks)។
-
-ដើម្បីសម្រេចបាន Idempotency ត្រូវការសសរស្តម្ភ ៣៖
-1. **Deterministic Chunk ID**: កុំប្រើ `uuid4()`! ត្រូវបង្កើត ID ពី `UUIDv5(namespace, f"{doc_id}:{chunk_index}:{chunk_hash}")` ឬ `sha256(f"{doc_id}#{chunk_index}")`។
-2. **Ingestion Manifest (State Store)**: តារាងក្នុង SQLite/Postgres រក្សាទុក `(doc_id, doc_hash, chunk_ids[], updated_at, status)` ដើម្បីដឹងថាឯកសារណា **Unchanged**, **Modified**, ឬ **Deleted**។
-3. **Atomic Doc Replacement / Chunk Diffing**:
-   - ពេល `doc_id` មាន `new_doc_hash != old_doc_hash`៖ អាចលុប Point ទាំងអស់ដែល `filter(doc_id == X)` ឬប្រើ **Chunk-level Diffing** (រក្សាទុក Chunks ដែល `chunk_hash` ដូចមុន, Embed តែ Chunks ថ្មី, និងលុប Orphaned `chunk_ids` ដែលលែងមាន)។
-
-### ២. Tombstones និង Soft Delete vs Hard Delete
-
-នៅពេលឯកសារត្រូវបានលុបពីប្រភពដើម (ឧ. លុបចេញពី Notion/S3) ត្រូវកត់ត្រា **Deletion / Tombstone** ក្នុង Sync job ដើម្បីលុប Points ដែលមាន `doc_id` នោះចេញពី Vector DB និង BM25 Index ព្រមគ្នា។ ប្រសិនបើប្រព័ន្ធត្រូវការ Audit Trail អាចប្រើ `is_active: false` សម្រាប់ Soft Delete រយៈពេលខ្លីមុន Hard Delete។
-
----
-
-## 4. ការពន្យល់តាមជំហានជាមួយរូបភាព (Step-by-Step Visual Explanation)
-
-តាមដានលំហូរ **Incremental Sync Decision Tree** រវាងប្រភពឯកសារ Manifest Store និង Vector Database៖
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
 
 <StepDiagram
+  slug="m04-incremental-sync"
   title="Incremental & Idempotent Sync Pipeline"
   objective="បង្ហាញពីការប្រៀបធៀប Content Hash, ការរំលងឯកសារមិនប្តូរ, និងការសម្អាត Orphaned Chunks ពេលឯកសារកែប្រែឬលុប។"
-  origin="simulated-toy"
+  origin="IDEMPOTENT SYNC"
   nodes={[
-    { id: "scan", label: "1. Source Scan", sublabel: "Compute doc SHA-256", x: 16, y: 80, role: "query" },
-    { id: "diff", label: "2. Manifest Diff", sublabel: "New / Modified / Deleted", x: 204, y: 80, role: "process" },
-    { id: "embed", label: "3. Chunk & Embed", sublabel: "Deterministic IDs Only", x: 392, y: 80, role: "data" },
-    { id: "sync", label: "4. Upsert + Prune", sublabel: "Delete Orphans & Commit", x: 580, y: 80, role: "output" },
+    { id: "scan", label: "Source Scan", sublabel: "Compute doc SHA-256", x: 48, y: 56, treatment: "input", tag: "SCAN" },
+    { id: "diff", label: "Manifest Diff", sublabel: "New / Mod / Del", x: 304, y: 56, treatment: "focal", tag: "DIFF" },
+    { id: "embed", label: "Chunk & Embed", sublabel: "UUIDv5 Deterministic", x: 560, y: 56, treatment: "backend", tag: "EMBED" },
+    { id: "sync", label: "Upsert + Prune", sublabel: "Delete Orphans", x: 816, y: 56, treatment: "store", tag: "SYNC" },
   ]}
   edges={[
-    { id: "e1", from: "scan", to: "diff", label: "doc_hash" },
-    { id: "e2", from: "diff", to: "embed", label: "changed only" },
-    { id: "e3", from: "embed", to: "sync", label: "atomic swap" },
+    { id: "e1", from: "scan", to: "diff", label: "DOC_HASH" },
+    { id: "e2", from: "diff", to: "embed", label: "CHANGED ONLY", kind: "primary" },
+    { id: "e3", from: "embed", to: "sync", label: "ATOMIC SWAP", kind: "primary" },
   ]}
   steps={[
-    {
-      id: "s1",
-      title: "ស្កេនប្រភព និងគណនា SHA-256 Document Hash",
-      explanation: "ទាញបញ្ជីឯកសារបច្ចុប្បន្ន និងគណនា sha256(normalized_content + metadata_version) សម្រាប់ឯកសារនីមួយៗ។",
-      activeNodeIds: ["scan"],
-      activeEdgeIds: [],
-      formula: "doc_hash = sha256(content_bytes).hexdigest()",
-    },
-    {
-      id: "s2",
-      title: "ប្រៀបធៀបជាមួយ Manifest State Store",
-      explanation: "ឯកសារដែលមាន doc_hash ដូចមុនត្រូវ Skip 100% (0 Embedding cost)។ ឯកសារបាត់ពី Source ត្រូវដាក់ជា Deleted។",
-      activeNodeIds: ["scan", "diff"],
-      activeEdgeIds: ["e1"],
-      formula: "UNCHANGED → skip | MODIFIED → re-sync | MISSING → delete",
-    },
-    {
-      id: "s3",
-      title: "កាត់ Chunks និងបង្កើត Deterministic Chunk IDs",
-      explanation: "សម្រាប់តែឯកសារ New/Modified ប៉ុណ្ណោះ៖ ធ្វើ Chunking និងបង្កើត Chunk IDs ថេរតាម doc_id + chunk_hash ហើយ Embed។",
-      activeNodeIds: ["diff", "embed"],
-      activeEdgeIds: ["e2"],
-      formula: "chunk_id = uuid5(NS, f'{doc_id}:{chunk_hash}')",
-    },
-    {
-      id: "s4",
-      title: "Upsert Chunks ថ្មី + Prune Orphaned Chunks + Update Manifest",
-      explanation: "Upsert Chunks ថ្មីជាមុន ទើបលុប old_chunk_ids ដែលលែងមាន និង Tombstones ហើយទើប Commit Manifest state ថ្មីចុងក្រោយ។",
-      activeNodeIds: ["embed", "sync"],
-      activeEdgeIds: ["e3"],
-      formula: "orphans = old_chunk_ids - new_chunk_ids",
-    },
+    { id: "s1", title: "គណនា SHA-256 Document Hash", explanation: "បញ្ចូលទាំង content + metadata + pipeline_version ក្នុង Hash។", activeNodeIds: ["scan"], activeEdgeIds: [], formula: "doc_hash = sha256(content + meta + ver)" },
+    { id: "s2", title: "Manifest Diff", explanation: "UNCHANGED ត្រូវ Skip (0 cost), MISSING ត្រូវលុប (Tombstone)។", activeNodeIds: ["scan", "diff"], activeEdgeIds: ["e1"], formula: "UNCHANGED → skip | MODIFIED → diff" },
+    { id: "s3", title: "Deterministic UUIDv5 IDs", explanation: "ប្រើ uuid5(NS, f'{doc_id}:{chunk_hash}:{occ}') ការពារ Duplicate chunks។", activeNodeIds: ["diff", "embed"], activeEdgeIds: ["e2"], formula: "chunk_id = uuid5(NS, ...)" },
+    { id: "s4", title: "Upsert ថ្មី → Delete Orphans → Commit", explanation: "Upsert ថ្មីមុនសិន ដើម្បីកុំឱ្យឯកសារបាត់ពី Search កំឡុង Sync។", activeNodeIds: ["embed", "sync"], activeEdgeIds: ["e3"], formula: "orphans = old_ids - new_ids" },
   ]}
 />
 
 ---
 
-## 5. មន្ទីរពិសោធន៍អន្តរកម្ម (Interactive Playground)
-
-តាមដានឧទាហរណ៍ការធ្វើ **Chunk-Level Diffing** នៅពេលឯកសារ `policy.md` ត្រូវបានកែប្រែពី $3$ chunks មក $2$ chunks (កែ Chunk ១, រក្សា Chunk ១, លុប Chunk ១)៖
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
 
 <AnimatedExplainer
   title="ការធ្វើ Incremental Sync & Orphan Cleanup"
   objective="សង្កេតមើលរបៀបដែល Content Hashing សន្សំ Embedding API calls និងលុប Zombie chunks។"
   origin="exact-math"
   steps={[
-    {
-      id: "v1",
-      title: "1. Sync លើកទី ១ (v1): Index 3 Chunks ដំបូង",
-      explanation: "policy.md មាន 3 chunks [H_a, H_b, H_c]។ ទាំង 3 ត្រូវបាន Embed និងកត់ត្រាក្នុង Manifest។",
-      inputPreview: "v1 chunks: [H_a, H_b, H_c]",
-      outputPreview: "Embed calls: 3 | Vector DB IDs: {id_a, id_b, id_c}",
-    },
-    {
-      id: "v2-edit",
-      title: "2. ឯកសារត្រូវកែ (v2): កែតែកថាខណ្ឌទី ២ និងលុបទី ៣",
-      explanation: "v2 មានតែ 2 chunks គឺ [H_a (ដដែល), H_b2 (ថ្មី)]។ Document hash ប្តូរ ដូច្នេះ Pipeline ចូលដំណាក់កាល Chunk Diffing។",
-      inputPreview: "v2 chunks: [H_a, H_b2]",
-      outputPreview: "Reuse: {H_a} | To Embed: {H_b2} | Orphans: {H_c, H_b}",
-    },
-    {
-      id: "v2-apply",
-      title: "3. Upsert H_b2 និង Delete Orphans {id_b, id_c}",
-      explanation: "យើងចំណាយ Embed តែ 1 chunk (H_b2) ជំនួសឱ្យ 2, ហើយលុប id_b និង id_c ចេញពី Vector DB ដើម្បីកុំឱ្យសល់ទិន្នន័យចាស់។",
-      formula: "to_embed = new - old,  to_delete = old - new",
-      outputPreview: "Embed calls: 1 (Saved 50%!) | DB IDs: {id_a, id_b2}",
-      visualBars: [
-        { label: "Naive Full Re-embed (3 chunks)", value: 1.0, highlight: false },
-        { label: "Doc-level Incremental (2 chunks)", value: 0.67, highlight: false },
-        { label: "Chunk-Diff Incremental (1 chunk)", value: 0.33, highlight: true },
-      ],
-    },
-    {
-      id: "idempotent-rerun",
-      title: "4. រត់ Sync លើកទី ៣ ដោយគ្មានការកែប្រែ (Idempotency Check)",
-      explanation: "doc_hash_v2 ដូចគ្នានឹង Manifest។ Pipeline Skip ភ្លាមៗ — Embed calls = 0, DB writes = 0!",
-      outputPreview: "Embed calls: 0 | Vector DB unchanged (100% Idempotent)",
-    },
+    { id: "v1", title: "1. Sync លើកទី ១ (v1): 3 Chunks", explanation: "Embed ទាំង 3 chunks និងកត់ត្រាក្នុង Manifest។", inputPreview: "v1: [H_a, H_b, H_c]", outputPreview: "Embed calls: 3" },
+    { id: "v2-edit", title: "2. ឯកសារត្រូវកែ (v2): កែទី ២ និងលុបទី ៣", explanation: "Reuse H_a, Embed តែ H_b2, Prune {id_b, id_c}។", formula: "to_embed = new - old | to_delete = old - new", outputPreview: "Embed calls: 1 (Saved 50%!)", visualBars: [{ label: "Naive Full Re-embed", value: 1.0, highlight: false }, { label: "Doc-level Incremental", value: 0.67, highlight: false }, { label: "Chunk-Diff Incremental", value: 0.33, highlight: true }] },
+    { id: "idempotent-rerun", title: "3. រត់ Sync លើកទី ៣ គ្មានការកែប្រែ", explanation: "doc_hash ដូចមុន → Skip 100% (Embed calls = 0)!", outputPreview: "100% Idempotent" },
   ]}
 />
 
 ---
 
-## 6. ការពន្យល់តាមគណិតវិទ្យា (Mathematical Explanation)
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
 
-### ១. Set Operations សម្រាប់ Incremental Chunk Sync
-
-ឧបមាថាសម្រាប់ `doc_id` មួយ Manifest រក្សាទុកសំណុំ Chunk Hashes ចាស់ $H_{\text{old}}$ និងឯកសារកំណែថ្មីបង្កើតសំណុំ $H_{\text{new}}$ (ដោយគិតទាំង `chunk_text` និង `metadata_hash`)៖
-
-$$
-H_{\text{add}} = H_{\text{new}} \setminus H_{\text{old}}, \qquad H_{\text{delete}} = H_{\text{old}} \setminus H_{\text{new}}, \qquad H_{\text{keep}} = H_{\text{new}} \cap H_{\text{old}}
-$$
-
-### ២. Deterministic Collision-Resistant ID
-
-ដោយប្រើ SHA-256 (២៥៦ ប៊ីត) លទ្ធភាពនៃ Hash Collision គឺ $\approx 2^{-128}$ (តាម Birthday Bound) ដែលអាចចាត់ទុកថាសូន្យក្នុងការអនុវត្ត៖
-
-$$
-\text{id}(d, c) = \text{UUIDv5}\big(\text{NAMESPACE},\; \text{doc\_id}(d) \parallel \text{"\#"} \parallel \text{sha256}(c)\big)
-$$
-
-*(សម្គាល់៖ ប្រសិនបើ Chunk text ដូចគ្នាអាចកើតឡើង ២ ដងក្នុងឯកសារតែមួយ ដូចជាតារាងដដែល ត្រូវបន្ថែម Occurrence counter `:occ` ចូលក្នុង Key ផងដើម្បីកុំឱ្យ ID ជាន់គ្នា។)*
+- **PostgreSQL Manifest (`ingestion_jobs` / `knowledge_versions`)**: រក្សាទុក `content_hash` និង Version lineage។
+- **Python `hashlib` + `uuid.uuid5`**: Deterministic content hashing និង collision-resistant IDs។
 
 ---
 
-## 7. ឧទាហរណ៍ Python ដំណើរការបាន (Runnable Python Example)
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
 
-ស្គ្រីប Python 3.10+ (Stdlib only) ខាងក្រោមអនុវត្ត **Idempotent Incremental Ingestion Engine** ពេញលេញ (មាន Manifest tracker, Deterministic UUIDv5 IDs, Chunk diffing, និង Tombstone deletion)។
+```bash
+cd labs/04-document-engineering
+uv sync
+```
 
-- **តម្រូវការ**: Python 3.10+ (Stdlib only)
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
 
 ```python
-from dataclasses import dataclass
 import hashlib
-from typing import Dict, List, Set, Tuple
 import uuid
+from dataclasses import dataclass
 
 NAMESPACE = uuid.UUID("12345678-1234-5678-1234-567812345678")
 
@@ -209,195 +113,159 @@ class SyncStats:
 
 
 class InMemoryIncrementalStore:
-    def __init__(self) -> None:
-        self.manifest: Dict[str, Tuple[str, Set[str]]] = {}  # doc_id -> (doc_hash, chunk_ids)
-        self.vector_db: Dict[str, str] = {}  # chunk_id -> text
+    def __init__(self, pipeline_version: str = "v2") -> None:
+        self.pipeline_version = pipeline_version
+        self.manifest: dict[str, tuple[str, set[str]]] = {}
+        self.vector_db: dict[str, str] = {}
 
-    def sync(self, docs: Dict[str, List[str]]) -> SyncStats:
+    def sync(self, docs: dict[str, list[str]]) -> SyncStats:
         stats = SyncStats()
-
-        # 1. Handle deleted docs (Tombstones)
-        deleted_doc_ids = set(self.manifest.keys()) - set(docs.keys())
-        for doc_id in deleted_doc_ids:
+        for doc_id in set(self.manifest.keys()) - set(docs.keys()):
             _, old_ids = self.manifest.pop(doc_id)
             for cid in old_ids:
                 self.vector_db.pop(cid, None)
                 stats.deleted_chunks += 1
 
-        # 2. Handle new / modified / unchanged docs
         for doc_id, chunks in docs.items():
-            doc_hash = sha256_text("\n---\n".join(chunks))
+            doc_hash = sha256_text(f"{self.pipeline_version}|" + "\n---\n".join(chunks))
             old_entry = self.manifest.get(doc_id)
             if old_entry and old_entry[0] == doc_hash:
                 stats.skipped_docs += 1
                 continue
 
             old_ids = old_entry[1] if old_entry else set()
-            seen_hashes: Dict[str, int] = {}
-            new_map: Dict[str, str] = {}
+            seen: dict[str, int] = {}
+            new_map: dict[str, str] = {}
             for ch in chunks:
                 ch_hash = sha256_text(ch)
-                occ = seen_hashes.get(ch_hash, 0)
-                seen_hashes[ch_hash] = occ + 1
-                cid = deterministic_chunk_id(doc_id, ch_hash, occ)
-                new_map[cid] = ch
+                occ = seen.get(ch_hash, 0)
+                seen[ch_hash] = occ + 1
+                new_map[deterministic_chunk_id(doc_id, ch_hash, occ)] = ch
 
             new_ids = set(new_map.keys())
-            to_embed = new_ids - old_ids
-            to_delete = old_ids - new_ids
-
-            for cid in to_embed:
+            for cid in new_ids - old_ids:
                 self.vector_db[cid] = new_map[cid]
                 stats.embedded_chunks += 1
-            for cid in to_delete:
+            for cid in old_ids - new_ids:
                 self.vector_db.pop(cid, None)
                 stats.deleted_chunks += 1
-
             self.manifest[doc_id] = (doc_hash, new_ids)
         return stats
-
-
-if __name__ == "__main__":
-    store = InMemoryIncrementalStore()
-    v1 = {"policy.md": ["Leave is 18 days.", "Sick leave is 10 days.", "Remote work allowed."]}
-    print("Run 1 (initial):", store.sync(v1), "| total_db:", len(store.vector_db))
-    print("Run 2 (repeat) :", store.sync(v1), "| total_db:", len(store.vector_db))
-
-    # Edit chunk #2, keep chunk #1, remove chunk #3
-    v2 = {"policy.md": ["Leave is 18 days.", "Sick leave is 12 days."]}
-    print("Run 3 (update) :", store.sync(v2), "| total_db:", len(store.vector_db))
-
-    # Delete entire document
-    print("Run 4 (delete) :", store.sync({}), "| total_db:", len(store.vector_db))
 ```
 
-**លទ្ធផលរំពឹងទុក (Expected Output)**៖
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+cd labs/04-document-engineering
+uv run pytest -v
+```
+
+*Illustrative Output:*
 
 ```text
-Run 1 (initial): SyncStats(skipped_docs=0, embedded_chunks=3, deleted_chunks=0) | total_db: 3
-Run 2 (repeat) : SyncStats(skipped_docs=1, embedded_chunks=0, deleted_chunks=0) | total_db: 3
-Run 3 (update) : SyncStats(skipped_docs=0, embedded_chunks=1, deleted_chunks=2) | total_db: 2
-Run 4 (delete) : SyncStats(skipped_docs=0, embedded_chunks=0, deleted_chunks=2) | total_db: 0
+Run 1: SyncStats(skipped=0, embedded=3, deleted=0)
+Run 2: SyncStats(skipped=1, embedded=0, deleted=0)
+Run 3: SyncStats(skipped=0, embedded=1, deleted=2)
 ```
 
 ---
 
-## 8. ការអនុវត្តជាមួយ Library ជាក់ស្តែង (Library Implementation)
-
-នៅក្នុង Production យើងរក្សា Manifest ក្នុង **PostgreSQL / SQLite** ហើយធ្វើ Vector Upsert/Delete ជាមួយ **Qdrant** ឬ **pgvector** ដោយធានាលំដាប់សុវត្ថិភាព៖ **Upsert ថ្មីសិន $\to$ Delete orphans $\to$ Commit Manifest** (ដើម្បីកុំឱ្យឯកសារបាត់ពី Search កំឡុងពេល Update)។
-
-- **តម្រូវការ**: `pip install qdrant-client` (និង `sqlite3` built-in)
-- **ប្រភពផ្លូវការ**: [Qdrant Points Upsert & Delete](https://qdrant.tech/documentation/concepts/points/)
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
 
 ```python
-import sqlite3
-from qdrant_client import QdrantClient, models
-
-def upsert_then_prune(
-    client: QdrantClient,
-    collection: str,
-    new_points: list[models.PointStruct],
-    orphan_ids: list[str],
-) -> None:
-    """Safe update order: insert new vectors first so search never goes empty mid-sync."""
-    if new_points:
-        client.upsert(collection_name=collection, points=new_points, wait=True)
-    if orphan_ids:
-        client.delete(
-            collection_name=collection,
-            points_selector=models.PointIdsList(points=orphan_ids),
-            wait=True,
-        )
+def test_incremental_sync_is_idempotent_and_prunes_orphans():
+    store = InMemoryIncrementalStore()
+    s1 = store.sync({"p.md": ["A", "B", "C"]})
+    assert (s1.embedded_chunks, len(store.vector_db)) == (3, 3)
+    s2 = store.sync({"p.md": ["A", "B", "C"]})
+    assert (s2.skipped_docs, s2.embedded_chunks) == (1, 0)
+    s3 = store.sync({"p.md": ["A", "B2"]})
+    assert (s3.embedded_chunks, s3.deleted_chunks, len(store.vector_db)) == (1, 2, 2)
 ```
-
-<Callout type="info" title="Troubleshooting Tips">
-  1. **ប្រើ Namespace ឬ `embed_model_version` ក្នុង Hash**: នៅពេលអ្នកប្តូរ `chunk_size` ឬប្តូរ Embedding Model (ឧ. ពី `v1` ទៅ `v2`) ត្រូវបញ្ចូល `pipeline_version` ចូលក្នុង `doc_hash`! បើមិនដូច្នោះទេ Manifest នឹងឃើញ Content មិនប្តូរ ហើយ Skip មិន Re-embed ដោយប្រើ Model ថ្មីឡើយ។
-  2. **Order of Operations Crash Safety**: ប្រសិនបើអ្នក Delete មុន Upsert ហើយ Embedding API ដាច់នៅពាក់កណ្តាល ឯកសារនោះនឹងបាត់ស្រឡះពី RAG។ ត្រូវ **Upsert ថ្មីមុន $\to$ Delete ចាស់ $\to$ Update Manifest**!
-</Callout>
 
 ---
 
-## 9. លំហាត់អនុវត្តផ្ទាល់ (Hands-on Exercises)
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
 
-1. **ស្វែងរកកំហុស Hash**: ប្រសិនបើអ្នកគណនា `doc_hash` ដោយផ្អែកតែលើ `raw_text` ប៉ុណ្ណោះ ប៉ុន្តែក្រោយមកវិស្វករបានបន្ថែម Role `"hr"` ចូលក្នុង `acl_roles` របស់ឯកសារនោះ តើមានបញ្ហាអ្វីកើតឡើងក្នុង Sync job?
-2. **Occurrence Counter Edge Case**: ហេតុអ្វីបានជាកូដ Section 7 ប្រើ `occ` (occurrence index) ក្នុង `deterministic_chunk_id(doc_id, ch_hash, occ)`?
-3. **Tombstone Safety**: ប្រសិនបើ S3 API ជួប Network error ហើយត្រឡប់បញ្ជីឯកសារទទេ (`[]`) ដោយច្រឡំ តើកូដ Sync ដែលលុប `set(manifest) - set(docs)` ដោយគ្មានការការពារនឹងធ្វើអ្វី? តើត្រូវការពារដោយវិធីណា?
+1. **ភ្លេចបញ្ចូល `pipeline_version` / `acl_roles` ក្នុង `doc_hash`**: ប្តូរ Embedding Model ឬ ACL ហើយ Sync Skip ដោយច្រឡំ។
+2. **Source API ត្រឡប់ `[]` ពេល Network Error**: បើគ្មាន Mass-Deletion Circuit Breaker ទេ Tombstone cleanup អាចលុប Vector DB ទាំងមូល!
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Crash-Safe Order**: **Upsert ថ្មី $\to$ Delete Orphans $\to$ Commit Manifest** (ឬប្រើ `knowledge_versions` swap ក្នុង PostgreSQL Transaction តែមួយ!)។
+- ដាក់ Mass-Deletion Circuit Breaker (`delete_ratio > 0.20 -> halt & alert`)។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+បន្ថែម `max_delete_ratio: float = 0.2` guard ទៅក្នុង `InMemoryIncrementalStore.sync()` ដើម្បីការពារការលុបទិន្នន័យលើស 20% ដោយស្វ័យប្រវត្តិ។
 
 <Accordions>
   <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
-    **១. ការភ្លេចបញ្ចូល Metadata/Version ក្នុង Hash៖**
-    - ដោយសារ `raw_text` មិនផ្លាស់ប្តូរ Pipeline នឹង Skip ឯកសារនោះ ធ្វើឱ្យ Vector DB មិនព្រម Update `acl_roles` ថ្មី! ដំណោះស្រាយ៖ Hash ត្រូវរួមបញ្ចូល `sha256(text + canonical_json(metadata) + pipeline_version)`។
-
-    **២. មូលហេតុនៃ Occurrence Counter `occ`៖**
-    - ប្រសិនបើឯកសារមាន Chunk អត្ថបទដូចគ្នាបេះបិទ ២ ដង (ឧ. Disclaimer ដដែលនៅ ២ ផ្នែក) ដោយគ្មាន `occ` នោះ IDs ទាំងពីរនឹងដូចគ្នា ហើយជាន់លើគ្នា។
-
-    **៣. Mass Deletion Guardrail (Circuit Breaker)៖**
-    - បើ Source scan បរាជ័យ ហើយត្រឡប់ `[]` នោះ Pipeline អាចលុប Vector DB ទាំងមូលចោល!
-    - ដំណោះស្រាយ៖ ត្រូវពិនិត្យថា Source listing succeeded (no API error) **និង** ដាក់ Circuit Breaker មិនឱ្យ Auto-delete ប្រសិនបើចំនួនឯកសារដែលត្រូវលុបលើស Threshold (ឧ. `> 20%` នៃ Corpus ក្នុងការរត់ម្តង) ដោយតម្រូវឱ្យមាន Manual approval។
+    ពិនិត្យ `if self.manifest and len(deleted_doc_ids) / len(self.manifest) > 0.2: raise RuntimeError("Mass deletion circuit breaker triggered")` មុនលុប Tombstones។
   </Accordion>
 </Accordions>
 
 ---
 
-## 10. សំណួរវាយតម្លៃ និងសំណួរសម្ភាសន៍ (Quiz & Interview Questions)
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
 
 <InteractiveQuiz
   lessonId="04-document-engineering/incremental-ingestion-pipelines"
   questions={[
     {
       id: "q1",
-      prompt: "តើអ្វីនឹងកើតឡើងប្រសិនបើ Ingestion Pipeline ប្រើ Random UUIDs (uuid4) សម្រាប់ Chunk IDs នៅពេលរត់ Sync ម្ដងទៀត?",
+      prompt: "តើអ្វីនឹងកើតឡើងបើ Ingestion Pipeline ប្រើ Random UUIDs (uuid4) សម្រាប់ Chunk IDs?",
       options: [
-        "Vector DB នឹងកាន់តែលឿន",
-        "បង្កើត Duplicate Chunks ដដែលៗនៅរាល់ពេលរត់ Pipeline (មិនមែន Idempotent)",
-        "Python នឹងបោះ SyntaxError",
-        "Cosine Similarity ក្លាយជា 0"
+        "Vector DB លឿនជាងមុន",
+        "បង្កើត Duplicate Chunks រាល់ពេលរត់ Sync (មិនមែន Idempotent)",
+        "Python បោះ SyntaxError",
+        "Cosine ក្លាយជា 0"
       ],
       correctIndex: 1,
-      explanation: "Random UUID បង្កើត ID ថ្មីរាល់ពេលរត់ ដូច្នេះ Upsert ក្លាយជា Insert ថ្មីជានិច្ច បង្កើត Chunks ស្ទួនគ្នាពេញ Index។"
+      explanation: "Random UUID បង្កើត ID ថ្មីរាល់ពេលរត់ បង្កើត Chunks ស្ទួនពេញ Vector DB។"
     },
     {
       id: "q2",
-      prompt: "នៅពេលឯកសារមួយត្រូវបានកាត់បន្ថយពី ១០ chunks មកនៅត្រឹម ៦ chunks តើ Orphaned Chunks (4 chunks ចាស់) គួរដោះស្រាយយ៉ាងដូចម្តេច?",
+      prompt: "ពេលឯកសារកាត់បន្ថយពី ១០ chunks មក ៦ chunks តើ 4 chunks ចាស់ត្រូវដោះស្រាយយ៉ាងណា?",
       options: [
-        "ទុកវាចោលក្នុង Vector DB",
-        "ប្រៀបធៀប old_chunk_ids - new_chunk_ids (ឬ Filter តាម doc_id) ដើម្បីលុប Chunks ចាស់ដែលលែងប្រើចេញ",
-        "ប្តូរ Embedding Model",
-        "កាត់ Overlap មក 0"
+        "ទុកចោល",
+        "គណនា old_chunk_ids - new_chunk_ids ដើម្បីលុប Orphaned chunks ចេញ",
+        "ប្តូរ Model",
+        "កាត់ Overlap ទៅ 0"
       ],
       correctIndex: 1,
-      explanation: "ប្រសិនបើមិនលុប Chunks ចាស់ចេញទេ ប្រព័ន្ធ RAG នឹងបន្ត Retrieve ទិន្នន័យហួសសម័យដែលត្រូវបានលុបចេញពីឯកសារដើម។"
+      explanation: "ត្រូវ Prune orphaned chunks កុំឱ្យ RAG ទាញព័ត៌មានហួសសម័យ។"
     },
     {
       id: "q3",
-      prompt: "តើលំដាប់ប្រតិបត្តិការណាមួយមានសុវត្ថិភាពបំផុតកំឡុងពេល Update ឯកសារដែលកំពុងបម្រើ Traffic អ្នកប្រើប្រាស់?",
+      prompt: "តើលំដាប់ប្រតិបត្តិការណាសុវត្ថិភាពបំផុតពេល Update ឯកសារកំពុងបម្រើ Traffic?",
       options: [
-        "Delete Chunks ចាស់ $\\rightarrow$ រង់ចាំ 10 នាទី $\\rightarrow$ Upsert ថ្មី",
-        "Upsert Chunks ថ្មី $\\rightarrow$ Delete Orphaned Chunks ចាស់ $\\rightarrow$ Commit Manifest",
-        "Update Manifest មុនពេល Embed",
-        "Drop Collection ទាំងមូលរាល់ថ្ងៃ"
+        "Delete ចាស់ -> រង់ចាំ -> Upsert ថ្មី",
+        "Upsert Chunks ថ្មី -> Delete Orphaned ចាស់ -> Commit Manifest",
+        "Update Manifest មុន Embed",
+        "Drop Collection"
       ],
       correctIndex: 1,
-      explanation: "ការ Upsert ថ្មីមុន Delete ចាស់ ការពារកុំឱ្យឯកសារបាត់ពីលទ្ធផលស្វែងរកប្រសិនបើប្រព័ន្ធគាំងនៅពាក់កណ្តាលទី។"
+      explanation: "Upsert ថ្មីមុនការពារកុំឱ្យឯកសារបាត់ពី Search កំឡុង Sync។"
     }
   ]}
 />
 
-### សំណួរសម្ភាសន៍វិស្វករ RAG (Interview Questions)
-
 <Accordions>
-  <Accordion title="១. នៅពេលផ្លាស់ប្តូរ Chunking Strategy ឬ Embedding Model តើ Incremental Hashing អាចធ្វើឱ្យខុសដោយរបៀបណា?">
-    ប្រសិនបើ `doc_hash` គិតតែអត្ថបទដើម នោះ Pipeline នឹងគិតថាឯកសារមិនប្តូរ ហើយ Skip ការ Re-embed ទោះបី Model ឬ Chunk size បានប្តូរក៏ដោយ! ត្រូវបញ្ចូល `chunking_config_hash` និង `embedding_model_id` ចូលក្នុង Hash Key ឬបង្កើត Index Collection ថ្មី (`v2`) តាម Blue-Green Deployment។
-  </Accordion>
-  <Accordion title="២. តើអ្នករចនា Circuit Breaker សម្រាប់ Tombstone Deletion យ៉ាងដូចម្តេច?">
-    ដាក់លក្ខខណ្ឌ ២ ជាន់៖ (១) បើ Source Connector មាន Error ឬ Timeout ហាមចូលដំណាក់កាល Delete Tombstones ដាច់ខាត; (២) បើចំនួនឯកសារដែលត្រូវ Delete ក្នុង ១ ជុំលើសពី Threshold (ឧ. `> 10%` ឬ `> 500` docs) ត្រូវ Pause Sync ហើយផ្ញើ Alert ឱ្យវិស្វករ Approve មុន។
+  <Accordion title="១. តើអ្នករចនា Circuit Breaker សម្រាប់ Tombstone Deletion យ៉ាងដូចម្តេច?">
+    (១) ហាមលុបបើ Source scan មាន Error/Timeout, និង (២) បញ្ឈប់ស្វ័យប្រវត្តិ + Alert ប្រសិនបើចំនួនលុបលើស Threshold (ឧ. >10–20% នៃ Corpus)។
   </Accordion>
 </Accordions>
 
 ---
 
-## 11. សេចក្តីសង្ខេប (Summary)
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
 
-- **Idempotency** ធានាថាការរត់ Ingestion ច្រើនដងមិនបង្កើត Duplicate chunks តាមរយៈ **Deterministic Chunk IDs (`UUIDv5`)**។
-- **Two-Level SHA-256 Hashing** (Document + Chunk + Metadata/Pipeline version) កាត់បន្ថយថ្លៃដើម Embedding នៅពេលឯកសារភាគច្រើនមិនប្រែប្រួល។
-- អនុវត្តលំដាប់សុវត្ថិភាព **Upsert ថ្មី $\to$ Prune Orphans/Tombstones $\to$ Commit Manifest** រួមជាមួយ Mass-Deletion Circuit Breaker។
+- ប្រើ **UUIDv5**, **SHA-256 Hashing** (រួមទាំង Metadata/Pipeline version) និង **Upsert-First + Circuit Breaker**។
+- **Official References**: [Python `uuid.uuid5`](https://docs.python.org/3/library/uuid.html#uuid.uuid5) · [PostgreSQL Transactions](https://www.postgresql.org/docs/current/tutorial-transactions.html)

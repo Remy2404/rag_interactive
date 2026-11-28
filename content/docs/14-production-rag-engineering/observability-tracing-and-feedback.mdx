@@ -1,0 +1,312 @@
+---
+title: "14.3 Observability: OTel, Prometheus, Grafana & LangSmith"
+description: ការតាមដាន Production RAG ជាមួយ OpenTelemetry Tracing, Prometheus Histograms, Grafana Dashboards, LangSmith Spans និង Privacy-Safe Feedback Data Flywheel។
+---
+
+<LessonProgress
+  lessonId="14-production-rag-engineering/observability-tracing-and-feedback"
+  lessonTitle="Module 14 · Lesson 3: Observability: OTel, Prometheus, Grafana & LangSmith"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- រចនា **OpenTelemetry Distributed Spans** (`rag.embed` -> `rag.retrieve` -> `rag.rerank` -> `rag.generate`) និងបញ្ជូន `X-Trace-Id` ទៅ Frontend។
+- បង្កើត **Prometheus Metrics** (`Histogram` សម្រាប់ TTFT/Retrieval Latency, `Counter` សម្រាប់ Requests, Cache Hits, Abstentions, Token Cost) សម្រាប់ **Grafana** Alerts។
+- ភ្ជាប់ **LangSmith** Traces ជាមួយ **Zero Raw PII Logging**។
+- សាងសង់ **Data Flywheel** ភ្ជាប់ Thumbs-Down feedback ទៅ Golden Regression Cases។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ប្រព័ន្ធ RAG ត្រឡប់ `HTTP 200 OK` គ្រប់ Request ប៉ុន្តែអត្រា Thumbs-Down ឡើងដល់ 40% ក្នុងសប្តាហ៍នេះ! ដោយសារអ្នក Log តែ `200 OK - 850ms` អ្នកមិនដឹងថា `median(top1_score)` ធ្លាក់ពី `0.86` មក `0.48` ដោយសារ Docling ingestion ថ្មីខូច encoding ឬ `P99` ឡើងដល់ 6 វិនាទីឡើយ។ **OTel + Prometheus + Grafana + LangSmith** បង្ហាញគ្រប់ Span ដូច Black-box Flight Recorder។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m14-otel-flywheel"
+  title="OpenTelemetry, Prometheus/Grafana & Feedback Flywheel"
+  objective="ភ្ជាប់ Trace Spans, PII Scrubber, Prometheus Metrics និង Thumbs-Down Flywheel ទៅ Golden Dataset។"
+  origin="OBSERVABILITY STACK"
+  nodes={[
+    { id: "trace", label: "OTel + LangSmith", sublabel: "Embed -> VDB -> LLM", x: 48, y: 56, treatment: "input", tag: "OTEL" },
+    { id: "prom", label: "Prom / Grafana", sublabel: "RED + P95 + Abstain%", x: 304, y: 56, treatment: "store", tag: "METRICS" },
+    { id: "fb", label: "User Feedback", sublabel: "Thumb + X-Trace-Id", x: 560, y: 56, treatment: "external", tag: "FEEDBACK" },
+    { id: "flywheel", label: "Golden Update", sublabel: "Triage -> CI Eval Set", x: 816, y: 56, treatment: "focal", tag: "FLYWHEEL" }
+  ]}
+  edges={[
+    { id: "e1", from: "trace", to: "prom", label: "RECORD SPANS", kind: "primary" },
+    { id: "e2", from: "prom", to: "fb", label: "SCRUB TRACE_ID" },
+    { id: "e3", from: "fb", to: "flywheel", label: "WEEKLY RCA", kind: "primary" },
+    { id: "e4", from: "flywheel", to: "trace", label: "IMPROVE EVAL", kind: "loop" }
+  ]}
+  steps={[
+    {
+      title: "១. OpenTelemetry Spans & BatchSpanProcessor",
+      description: "វាស់ពេលវេលា embed_ms, retrieve_ms, rerank_ms, ttft_ms និងកត់ត្រាតែ chunk_ids + top1_score (គ្មាន Raw PII)។",
+      activeNodes: ["trace", "prom"],
+      activeEdges: ["e1"],
+      badge: "Step 1 · Tracing"
+    },
+    {
+      title: "២. Prometheus Histograms & Grafana Alerts",
+      description: "Alert ភ្លាមៗនៅពេល median(top1_score) ធ្លាក់ ឬ abstention_rate ឡើងហួស 30% ទោះ HTTP 200 OK ក៏ដោយ។",
+      activeNodes: ["prom", "fb"],
+      activeEdges: ["e2"],
+      badge: "Step 2 · Metrics & Alerts"
+    },
+    {
+      title: "៣. Feedback Data Flywheel",
+      description: "Frontend ផ្ញើ trace_id ពេល User ចុច Thumbs-Down ដើម្បីឱ្យ Engineering Triage (Retrieval vs Generation) និងបន្ថែមចូល Golden CI Set។",
+      activeNodes: ["fb", "flywheel"],
+      activeEdges: ["e3"],
+      badge: "Step 3 · Flywheel"
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+1. **`P50` vs `P95` vs `P99` (Tail Latency)**: បើ 95% នៃ Queries ចំណាយ `300 ms` និង 5% ចំណាយ `5,000 ms`, Mean មើលទៅល្អ (`535 ms`) តែ `P95 = 5,000 ms`! ត្រូវប្រើ Prometheus `histogram_quantile(0.95, ...)` លើ Grafana ជានិច្ច។
+2. **BatchSpanProcessor**: កុំប្រើ `SimpleSpanProcessor` ក្នុង Production ព្រោះវាអាចពន្យឺត HTTP response។
+3. **Zero Raw PII Logging**: កត់ត្រា `sha256(user_id)`, `chunk_ids`, `scores`, `token_counts` ជំនួសឱ្យ raw emails ឬ raw confidential document text។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **`opentelemetry-api` + `opentelemetry-sdk`**
+- **`prometheus-client`** (`Counter`, `Histogram`, `/metrics` endpoint សម្រាប់ Grafana scrape)
+- **`langsmith`** (`@traceable`)
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+uv init observability-lab --python 3.12
+cd observability-lab
+uv add opentelemetry-api opentelemetry-sdk prometheus-client pydantic pytest
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+from __future__ import annotations
+
+import math
+from typing import Sequence
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from prometheus_client import CollectorRegistry, Counter, Histogram, generate_latest
+from pydantic import BaseModel
+
+
+def setup_telemetry_registry():
+    """Create isolated Prometheus registry + OTel tracer suitable for FastAPI and unit tests."""
+    reg = CollectorRegistry()
+    req_counter = Counter(
+        "rag_requests_total",
+        "Total RAG requests partitioned by outcome",
+        labelnames=("tenant_id", "outcome"),  # outcome: answered | abstained | error
+        registry=reg,
+    )
+    ttft_hist = Histogram(
+        "rag_ttft_seconds",
+        "Time to first token latency in seconds",
+        buckets=(0.05, 0.15, 0.3, 0.6, 1.0, 2.0, 5.0),
+        registry=reg,
+    )
+    top1_score_hist = Histogram(
+        "rag_retrieval_top1_score",
+        "Distribution of top-1 similarity score to detect silent ingestion regressions",
+        buckets=(0.2, 0.4, 0.55, 0.7, 0.85, 0.95),
+        registry=reg,
+    )
+    provider = TracerProvider()
+    tracer = provider.get_tracer("rag.academy")
+    return reg, req_counter, ttft_hist, top1_score_hist, tracer
+
+
+class FeedbackPayload(BaseModel):
+    trace_id: str
+    rating: int  # 1 or -1
+    reason_category: str
+
+
+def nearest_rank_percentile(values: Sequence[float], pct: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    idx = max(1, math.ceil(pct * len(ordered))) - 1
+    return ordered[idx]
+
+
+def record_rag_observation(
+    tenant_id: str,
+    abstained: bool,
+    top1_score: float,
+    ttft_seconds: float,
+    chunk_ids: Sequence[str],
+    deps: tuple,
+) -> str:
+    _, req_counter, ttft_hist, score_hist, tracer = deps
+    with tracer.start_as_current_span("rag.request") as span:
+        span.set_attribute("rag.tenant_id", tenant_id)
+        span.set_attribute("rag.chunk_ids", list(chunk_ids))
+        span.set_attribute("rag.top1_score", top1_score)
+        outcome = "abstained" if abstained else "answered"
+        req_counter.labels(tenant_id=tenant_id, outcome=outcome).inc()
+        ttft_hist.observe(ttft_seconds)
+        score_hist.observe(top1_score)
+        return format(span.get_span_context().trace_id, "032x")
+
+
+if __name__ == "__main__":
+    deps = setup_telemetry_registry()
+    tid = record_rag_observation("acme", False, 0.86, 0.38, ["hr#c1", "hr#c2"], deps)
+    print("Trace ID:", tid)
+    print("Prometheus Sample:\n", generate_latest(deps[0]).decode("utf-8")[:400])
+    print("P95 of [120..1500]:", nearest_rank_percentile([120, 150, 180, 200, 210, 220, 250, 300, 900, 1500], 0.95))
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run python observability_rag.py
+```
+
+*Illustrative Output:*
+```text
+Trace ID: ...
+Prometheus Sample:
+ # HELP rag_requests_total Total RAG requests partitioned by outcome
+ # TYPE rag_requests_total counter
+ rag_requests_total{outcome="answered",tenant_id="acme"} 1.0
+...
+P95 of [120..1500]: 1500
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+# test_observability_rag.py
+from prometheus_client import generate_latest
+from observability_rag import nearest_rank_percentile, record_rag_observation, setup_telemetry_registry
+
+
+def test_records_prometheus_metrics_and_returns_valid_trace_id() -> None:
+    deps = setup_telemetry_registry()
+    trace_id = record_rag_observation("acme", True, 0.31, 0.04, ["c1"], deps)
+    assert len(trace_id) == 32
+    metrics_text = generate_latest(deps[0]).decode("utf-8")
+    assert 'rag_requests_total{outcome="abstained",tenant_id="acme"} 1.0' in metrics_text
+
+
+def test_percentile_exposes_tail_latency() -> None:
+    latencies = [120, 150, 180, 200, 210, 220, 250, 300, 900, 1500]
+    assert nearest_rank_percentile(latencies, 0.50) == 210
+    assert nearest_rank_percentile(latencies, 0.95) == 1500
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **Prometheus High-Cardinality Label Explosion**: ហាមដាក់ `user_id` ឬ `query_text` ជា Prometheus Label! វាបង្កើត Millions of time series បំបែក RAM របស់ Prometheus! ដាក់តែ Low-cardinality labels (`tenant_id`, `outcome`, `model`) ហើយរក្សា `trace_id` ក្នុង OpenTelemetry/LangSmith។
+2. **ប្រើ `SimpleSpanProcessor` ក្នុង Production**: ប្រើ `BatchSpanProcessor` ជានិច្ចដើម្បី Export asynchronously។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Grafana Alert Rules**:
+  - Alert 1: `histogram_quantile(0.95, rate(rag_ttft_seconds_bucket[5m])) > 2.0`
+  - Alert 2: `abstained / total > 0.35` (សញ្ញាថា Index ingestion ថ្មីខូច ឬ KB ខ្វះឯកសារ)។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. ក្នុង Trace មួយ `embed=25ms`, `retrieve=35ms`, `top1_score=0.42`, `answer="ខ្ញុំមិនអាចរកឃើញ..."` ហើយ User ចុច Thumbs-Down ព្រោះឯកសារពិតជាមាន។ តើបញ្ហានៅកន្លែងណា?
+2. រចនា Safe Feedback JSON payload ដែលមិនប៉ះពាល់ Privacy។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    - **Root Cause**: Generator ធ្វើត្រូវ (Safe abstention) ប៉ុន្តែ **Retrieval / Ingestion** ខូច (`top1_score=0.42`)។
+    - **Safe Feedback Payload**: `{"trace_id": "...", "rating": -1, "reason_category": "missing_info"}` (មិនផ្ញើ Raw chunks/email ទេ)។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="14-production-rag-engineering/observability-tracing-and-feedback"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជាការតាមដាន Median (P50) និង Mean Latency តែមួយមុខមិនគ្រប់គ្រាន់សម្រាប់ Production RAG?",
+      options: [
+        "Mean ងាយស្រួលលាក់បាំង Tail Latency (P95/P99) ដែលប៉ះពាល់ដល់អ្នកប្រើប្រាស់ 5% ដែលជួបការរង់ចាំយូរខ្លាំង",
+        "P50 មិនអាចគណនាលើលេខមិល្លីវិនាទីបានទេ",
+        "OpenTelemetry គាំទ្រតែ P99 ប៉ុណ្ណោះ",
+        "Mean តែងតែធំជាង P99"
+      ],
+      correctIndex: 0,
+      explanation: "Tail Latency (P95/P99) បង្ហាញបទពិសោធន៍អាក្រក់បំផុតដែលអ្នកប្រើពិតប្រាកដជួប។"
+    },
+    {
+      id: "q2",
+      prompt: "តើ Signal ណាមួយក្នុង Retrieval Telemetry អាចជួយចាប់ Silent Failure ទាន់ពេល ទោះបី HTTP Status ទាំងអស់ 200 OK ក៏ដោយ?",
+      options: [
+        "Disk Free Space របស់ Frontend",
+        "ការធ្លាក់ចុះភ្លាមៗនៃ Median Top-1 Similarity Score និងការកើនឡើងនៃ Empty Retrieval / Abstention Rate",
+        "ចំនួន CSS classes ក្នុង UI",
+        "ចំនួន Git commits ប្រចាំថ្ងៃ"
+      ],
+      correctIndex: 1,
+      explanation: "ពេល Ingestion/Embedding mismatch កើតឡើង API នៅតែឆ្លើយ 200 OK ប៉ុន្តែ Top-1 Scores ធ្លាក់ចុះ និង Abstention កើនឡើងភ្លាម។"
+    },
+    {
+      id: "q3",
+      prompt: "ហេតុអ្វីហាមដាក់ user_id ឬ query_text ជា Prometheus Label?",
+      options: [
+        "Prometheus Labels មិនគាំទ្រ ASCII ទេ",
+        "វាបង្កជា Unbounded High-Cardinality Time Series បំបែក Memory របស់ Prometheus Server",
+        "វាធ្វើឱ្យ Grafana ឈប់ Render",
+        "វាលុប OTel trace_id"
+      ],
+      correctIndex: 1,
+      explanation: "Prometheus Labels ត្រូវមាន Cardinality ទាប (ដូចជា tenant_id, outcome, status); រក្សា high-cardinality IDs ក្នុង OTel/LangSmith Traces។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើ Data Flywheel ភ្ជាប់ User Feedback ទៅ CI Evaluation ដូចម្តេច?">
+    ភ្ជាប់ `trace_id` ពី `👍/👎` UI button -> Triage ករណី Thumbs-Down ប្រចាំសប្តាហ៍ -> បន្ថែមចូល **Golden Dataset (Module 12)** ដើម្បីទប់ស្កាត់ Regression ជារៀងរហូត។
+  </Accordion>
+  <Accordion title="២. តើអ្នករួមបញ្ចូល LangSmith ជាមួយ Prometheus/Grafana ដូចម្តេច?">
+    Prometheus + Grafana តាមដាន **Infra/SLA Health** (`P95`, Error rate, Cost counters) ចំណែក LangSmith/OTel ផ្តល់ **Deep Trace Inspection** (Prompts, Retrieved chunks, Token breakdown នៃ Request នីមួយៗ)។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **OpenTelemetry + Prometheus + Grafana + LangSmith** រួមបញ្ចូលគ្នាផ្តល់ទាំង Real-time Alerting និង Per-Request Root-Cause Tracing ដោយគ្មាន Raw PII Leaks។
+- ឯកសារយោង៖ [OpenTelemetry Python Docs](https://opentelemetry.io/docs/languages/python/), [Prometheus Metric Best Practices](https://prometheus.io/docs/practices/naming/)

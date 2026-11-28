@@ -1,0 +1,232 @@
+---
+title: "Specialization B3: Long-Context Caching & Context Engineering"
+description: "ឯកទេសកម្រិតខ្ពស់៖ Long-Context LLMs ទល់នឹង RAG, Context Rot, Prefix/KV Caching និង Hybrid Context Engineering"
+---
+
+<LessonProgress
+  lessonId="appendices/long-context-models-vs-rag-frontiers"
+  lessonTitle="Specialization B3 · Long-Context Caching & Context Engineering"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀនឯកទេសនេះ អ្នកនឹងអាច៖
+
+- វិភាគភាពខុសគ្នា និងការផ្សំរវាង **Long-Context LLMs**, **Cache-Augmented Generation (CAG)** និង **RAG**។
+- ពន្យល់ពី **Context Rot (Needle-in-a-Haystack Degradation)**។
+- គណនាសេដ្ឋកិច្ចនៃ **Prefix / KV Prompt Caching** និង Break-Even Point។
+- រៀបចំ Prompt Layout ពី **Static Cached Prefix** ទៅ **Dynamic RAG Suffix**។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ការបោះឯកសារ 500K tokens ចូល Context Window រាល់សំណួរធ្វើឱ្យថ្លៃ API កើន $100\times$, TTFT យឺតដល់ 10–30 វិនាទី, កើត **Context Rot** និងគ្មាន **Per-User ACL Isolation**។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="app-hybrid-kv-rag"
+  title="Hybrid Context Engineering (Prefix Cache + RAG)"
+  objective="បង្ហាញការរៀបចំ Prompt ពី Static Prefix (Cached) ទៅ Dynamic RAG Suffix ដើម្បីទទួលបាន Cache Hit និង Precision ខ្ពស់។"
+  origin="PREFIX CACHE + RAG"
+  nodes={[
+    { id: "prefix", label: "Static Prefix", sublabel: "Rules + Core Manual", x: 48, y: 56, treatment: "input", tag: "PREFIX" },
+    { id: "kv", label: "KV Cache Lookup", sublabel: "Reuse Prefill (90% off)", x: 304, y: 56, treatment: "focal", tag: "KV CACHE" },
+    { id: "rag", label: "RAG Suffix", sublabel: "ACL Top-5 + Query", x: 560, y: 56, treatment: "store", tag: "SUFFIX" },
+    { id: "decode", label: "Fast Decode", sublabel: "Low TTFT + Accurate", x: 816, y: 56, treatment: "backend", tag: "DECODE" },
+  ]}
+  edges={[
+    { id: "e1", from: "prefix", to: "kv", label: "EXACT HASH", kind: "primary" },
+    { id: "e2", from: "kv", to: "rag", label: "APPEND SUFFIX" },
+    { id: "e3", from: "rag", to: "decode", label: "STREAM TOKENS", kind: "primary" },
+  ]}
+  steps={[
+    { id: "s1", title: "រៀបចំ Static Prefix ថេរ", explanation: "ដាក់ System Prompt + Glossary ដែលមិនប្រែប្រួលនៅផ្នែកខាងលើបំផុត។", activeNodeIds: ["prefix"], activeEdgeIds: [], formula: "Prefix = [SystemRules + CoreGlossary]" },
+    { id: "s2", title: "KV Cache Hit Lookup", explanation: "Server ផ្ទុក KV Tensors ចាស់ភ្លាមៗដោយមិនបាច់គណនា Prefill ឡើងវិញ។", activeNodeIds: ["prefix", "kv"], activeEdgeIds: ["e1"], formula: "TTFT drops 80%" },
+    { id: "s3", title: "បន្តភ្ជាប់ Dynamic RAG Suffix", explanation: "ទាញ ACL-Filtered Top-5 Chunks ដាក់នៅ Suffix ជាមួយ User Query។", activeNodeIds: ["kv", "rag"], activeEdgeIds: ["e2"], formula: "Suffix = [ACL_Top5 + Query]" },
+    { id: "s4", title: "Fast Grounded Generation", explanation: "ទទួលបានទាំង Core Manual (Cached) និង Evidence ជាក់លាក់ (RAG) ក្នុងតម្លៃថោក។", activeNodeIds: ["rag", "decode"], activeEdgeIds: ["e3"], formula: "Total Equiv = 0.1*Prefix + 1.0*Suffix" },
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+<AnimatedExplainer
+  title="ការប្រៀបធៀប: Full Long-Context vs CAG Prefix Cache vs Hybrid RAG"
+  objective="មើលភាពខុសគ្នានៃ Equivalent Token Cost និង P95 TTFT សម្រាប់ 1,000 Queries លើ 100K KB។"
+  origin="exact-math"
+  steps={[
+    { id: "lc1", title: "1. Naive Long-Context", explanation: "100K uncached tokens × 1,000 queries = 100M tokens, TTFT ~4.5s។", formula: "Cost = 100.0M equiv tokens", inputPreview: "No Cache, No RAG", outputPreview: "100% baseline cost", visualBars: [{ label: "Naive Long-Context", value: 1.0, highlight: true }, { label: "Target", value: 0.2, highlight: false }] },
+    { id: "lc2", title: "2. Pure CAG (Prefix Cache)", explanation: "95% Cache Hit @ 0.1x cost = 14.5M equiv tokens។ នៅតែខ្វះ Per-user ACL។", formula: "Cost = 14.5M equiv tokens", inputPreview: "100K static KB cached", outputPreview: "85.5% cheaper", visualBars: [{ label: "Naive", value: 1.0, highlight: false }, { label: "CAG Cache", value: 0.145, highlight: true }] },
+    { id: "lc3", title: "3. Hybrid Cache + RAG", explanation: "20K Cached Prefix + 4K ACL RAG Suffix = 6.0M equiv tokens (94% off!)។", formula: "Cost = 6.0M equiv tokens", inputPreview: "20K cached + 4K RAG", outputPreview: "94% cheaper + ACLs", visualBars: [{ label: "Naive", value: 1.0, highlight: false }, { label: "CAG", value: 0.145, highlight: false }, { label: "Hybrid Cache+RAG", value: 0.06, highlight: true }] },
+  ]}
+/>
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **OpenRouter / Provider Prompt Caching** (`cache_control`, OpenAI Automatic Prefix Caching, Gemini Context Caching)։
+
+---
+
+## 6. ការដំឡើង និងបរិស្ថានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+uv venv --python 3.12
+uv pip install httpx pytest
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+import hashlib
+from dataclasses import dataclass, field
+
+
+@dataclass
+class PrefixCacheSimulator:
+    block_size_chars: int = 32
+    cached_hashes: set[str] = field(default_factory=set)
+
+    def process_prompt(self, full_prompt: str) -> float:
+        blocks = [full_prompt[i : i + self.block_size_chars] for i in range(0, len(full_prompt), self.block_size_chars)]
+        hit_blocks = 0
+        running = ""
+        matching = True
+        for blk in blocks:
+            running = hashlib.sha256((running + blk).encode("utf-8")).hexdigest()[:16]
+            if matching and running in self.cached_hashes:
+                hit_blocks += 1
+            else:
+                matching = False
+            self.cached_hashes.add(running)
+        return hit_blocks / max(1, len(blocks))
+
+
+if __name__ == "__main__":
+    manual = "SYSTEM: Cite [chunk_id]. GLOSSARY: SLA=3.5s, ACL=pre_filter. "
+    for label, bad in [("Bad (Timestamp First)", True), ("Good (Static First)", False)]:
+        sim = PrefixCacheSimulator()
+        hits = [
+            sim.process_prompt(f"TS={t} | {manual} | Q={q}" if bad else f"{manual} | TS={t} | Q={q}")
+            for t, q in [("01", "SLA?"), ("02", "ACL?"), ("03", "RRF?")]
+        ]
+        print(f"{label}: warmup_avg_hit={sum(hits[1:])/2:.1%}")
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run python prefix_cache_simulator.py
+```
+
+*Illustrative Output:*
+
+```text
+Bad (Timestamp First): warmup_avg_hit=0.0%
+Good (Static First): warmup_avg_hit=75.0%
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+def test_static_prefix_achieves_cache_hits():
+    sim = PrefixCacheSimulator(block_size_chars=16)
+    prefix = "A" * 32
+    assert sim.process_prompt(prefix + "query1") == 0.0
+    assert sim.process_prompt(prefix + "query2") >= 0.5
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+**`cache_read_input_tokens == 0`**: ពិនិត្យថា Prefix គ្រប់ Minimum Threshold ($1,024\text{–}2,048$ tokens) ហើយគ្មាន Timestamp/Request ID នៅខាងដើម។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+កុំដាក់ Confidential User Data ចូល Shared Prefix Cache ប្រសិនបើ Cache Partition មិនដាច់តាម Tenant។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+គណនាការសន្សំប្រសិនបើ Prompt មាន `45,000` static tokens (`90%` cache discount) និង `5,000` dynamic RAG tokens។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    `(45,000 * 0.1) + 5,000 = 9,500` equivalent tokens $\implies$ សន្សំ `(50,000 - 9,500)/50,000 = 81%`។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="appendices/long-context-models-vs-rag-frontiers"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជា Long-Context LLMs មិនអាចជំនួស RAG ទាំងស្រុងក្នុង Enterprise?",
+      options: [
+        "ព្រោះ Prefill Cost ខ្ពស់, TTFT យឺត, Context Rot និងខ្វះ Per-User ACL",
+        "ព្រោះមិនអាចអានអង់គ្លេស",
+        "ព្រោះមិនគាំទ្រ JSON",
+        "ព្រោះ RAG ប្រើ Memory ច្រើនជាង"
+      ],
+      correctIndex: 0,
+      explanation: "Long-Context ថ្លៃ យឺត និងរង Context Rot លើសពីនេះមិនអាចផ្ទុក Corpus រាប់លានមាន ACL បានទេ។"
+    },
+    {
+      id: "q2",
+      prompt: "តើ Error ណាធ្វើឱ្យ Prefix Caching ធ្លាក់ Hit Rate មក 0%?",
+      options: [
+        "ដាក់ Dynamic Timestamp/User ID នៅខាងដើមបំផុតនៃ Prompt",
+        "ប្រើ Temperature = 0.0",
+        "បើក Streaming Output",
+        "ប្រើ Model 200K"
+      ],
+      correctIndex: 0,
+      explanation: "KV Prefix Caching ត្រូវការ Exact Prefix Match ចាប់ពី Token ទី ១។"
+    },
+    {
+      id: "q3",
+      prompt: "ក្នុង Hybrid Context Engineering តើទិន្នន័យណាគួរដាក់ក្នុង Static Prefix?",
+      options: [
+        "User Query",
+        "System Prompt + Glossary ថេរ (Cached) ហើយទុក RAG Chunks + Query នៅ Suffix",
+        "Embeddings",
+        "មិនប្រើ System Prompt"
+      ],
+      correctIndex: 1,
+      explanation: "Static rules នៅ Prefix ជួយ KV Cache Hit ខណៈ ACL-Filtered RAG chunks នៅ Suffix ផ្តល់ភស្តុតាងថ្មី។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើអ្នកវាស់ 'Context Rot' មុននឹងបង្កើន Top-K ពី 5 ទៅ 50 យ៉ាងដូចម្តេច?">
+    រត់ Controlled Ablation លើ Golden Set ដោយតេស្ត $K \in \{5, 10, 20, 40, 50\}$ រួចវាស់ Faithfulness និង P95 TTFT។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **Prefix Caching + RAG** ផ្តល់តុល្យភាពល្អបំផុតរវាង ថ្លៃដើម ល្បឿន និង ACL Security។
+- **Official References**: [Anthropic Prompt Caching](https://docs.anthropic.com/en/docs/build-with-claude/prompt-caching) · [OpenAI Prompt Caching](https://platform.openai.com/docs/guides/prompt-caching)

@@ -1,0 +1,307 @@
+---
+title: 10.4 Framework Trade-offs (LlamaIndex, Haystack, DSPy)
+description: ការប្រៀបធៀបស្ថាបត្យកម្មវិស្វកម្មរវាង LangChain/LangGraph (Primary Stack) ជាមួយ LlamaIndex, Haystack, LightRAG និង DSPy Prompt Optimization។
+---
+
+<LessonProgress
+  lessonId="10-advanced-rag-engineering/framework-tradeoffs-llamaindex-haystack-dspy"
+  lessonTitle="Module 10 · Lesson 4: Framework Trade-offs (LlamaIndex, Haystack, DSPy)"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- ប្រៀបធៀប **Primary Stack (FastAPI + LangChain + LangGraph + pgvector)** ទល់នឹង **LlamaIndex**, **Haystack**, **LightRAG** និង **DSPy** ផ្អែកលើ Criteria វិស្វកម្មពិតប្រាកដ។
+- យល់ដឹងពីពេលណាដែលគួរប្រើ **DSPy MIPRO/BootstrapFewShot** ដើម្បី Compile prompts ដោយផ្អែកលើ Metric ជំនួសឱ្យការសរសេរ Prompt ដោយដៃ។
+- ជៀសវាង **Framework Lock-in** ដោយដាក់ Business Logic ក្នុង Clean Python Services/Protocols។
+- សរសេរ Benchmark harness ប្រៀបធៀប Retrieval/Prompt pipeline adapters ដោយមាន Pytest verification។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+រៀងរាល់សប្តាហ៍មាន AI Framework ថ្មីៗលេចឡើង។ ក្រុមហ៊ុនខ្លះជួល Developer មកសរសេរប្រព័ន្ធ RAG ដោយជាប់ស្អិតក្នុង Framework តែមួយទាំង Backend API, DB Storage និង Prompt Templates — ៦ ខែក្រោយពេល Framework ផ្លាស់ប្តូរ API breaking change ឬត្រូវប្តូរពី Vector RAG ទៅ Stateful Agentic Approval (Human-in-the-Loop), ក្រុមការងារត្រូវ Rewrite ប្រព័ន្ធទាំងមូល! វិស្វករ RAG ជាន់ខ្ពស់ដឹងច្បាស់ពី Strength នៃ Framework នីមួយៗ និងរបៀប Isolation។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m10-framework-acl"
+  title="Anti-Corruption Layer: រក្សា Domain ឯករាជ្យពី AI Frameworks"
+  objective="បង្ហាញពីរបៀបដាក់ FastAPI + Domain Services នៅកណ្តាល ហើយដោត LangGraph, LlamaIndex ឬ DSPy ជា Adapter។"
+  origin="CLEAN PORTS"
+  nodes={[
+    { id: "api", label: "FastAPI + Auth", sublabel: "HTTP / SSE / RBAC", x: 48, y: 116, width: 160, treatment: "input", tag: "API" },
+    { id: "svc", label: "RAG Domain Service", sublabel: "Ports & Telemetry", x: 312, y: 116, width: 168, treatment: "focal", tag: "DOMAIN" },
+    { id: "lc", label: "LangChain + Graph", sublabel: "Primary Orchestrator", x: 592, y: 48, width: 168, treatment: "focal", tag: "PRIMARY" },
+    { id: "alt", label: "LlamaIndex / DSPy", sublabel: "Optional Adapters", x: 592, y: 184, width: 168, treatment: "optional", tag: "OPT" },
+    { id: "db", label: "PostgreSQL + Vec", sublabel: "Single Source of Truth", x: 864, y: 116, width: 160, treatment: "store", tag: "DB" }
+  ]}
+  edges={[
+    { id: "e1", from: "api", to: "svc", label: "TYPED DTO", kind: "primary" },
+    { id: "e2", from: "svc", to: "lc", label: "DEFAULT", kind: "primary" },
+    { id: "e3", from: "svc", to: "alt", label: "SWAP ADAPTER", kind: "dashed" },
+    { id: "e4", from: "lc", to: "db", label: "ACID STORE", kind: "primary" },
+    { id: "e5", from: "alt", to: "db", label: "SHARED INDEX", kind: "dashed" }
+  ]}
+  steps={[
+    {
+      title: "១. FastAPI + Auth Boundary",
+      description: "គ្រប់គ្រង JWT, RBAC, Rate Limit និង SSE — គ្មាន Framework imports ក្នុង Route handlers ទេ។",
+      activeNodes: ["api", "svc"],
+      activeEdges: ["e1"],
+      badge: "Step 1 · Boundary"
+    },
+    {
+      title: "២. Primary Stack: LangChain + LangGraph",
+      description: "សមស្របបំផុតសម្រាប់ Stateful Agents, Checkpointing, Human-in-the-Loop និង LangSmith observability (Project 2 & 3)។",
+      activeNodes: ["svc", "lc", "db"],
+      activeEdges: ["e2", "e4"],
+      badge: "Step 2 · Primary Stack"
+    },
+    {
+      title: "៣. Optional Specialists (LlamaIndex, Haystack, DSPy)",
+      description: "LlamaIndex ខ្លាំងខាង Data connectors/Index abstractions; Haystack ខ្លាំងខាង Modular DAG pipelines; DSPy ខ្លាំងខាង Algorithmic prompt tuning។",
+      activeNodes: ["svc", "alt", "db"],
+      activeEdges: ["e3", "e5"],
+      badge: "Step 3 · Trade-offs"
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+### តារាងប្រៀបធៀប Frameworks
+
+| Framework | ចំណុចខ្លាំងបំផុត | ពេលណាគួរប្រើ | ពេលណាគួរចៀសវាង |
+|---|---|---|---|
+| **LangChain + LangGraph (Primary)** | Stateful graphs, Tool calling, Checkpointing, HITL, LangSmith | Production Agents, Multi-step workflows (Project 3) | Simple 1-step cosine query ដែល `httpx` + SQL គ្រប់គ្រាន់ |
+| **LlamaIndex** | Rich Data Connectors (`LlamaHub`), Auto-merging/Hierarchical indices | Rapid document-heavy indexing prototypes | ពេលត្រូវការ Complex cyclic multi-agent state machines |
+| **Haystack (deepset)** | Explicit Typed Component DAGs, Pure YAML/Python enterprise pipelines | Teams ចូលចិត្ត Strongly-typed static DAGs, on-prem search | ពេលត្រូវការ Dynamic Cyclic Loops ដូច LangGraph |
+| **DSPy** | Programmatic Prompt + Weight Compilation (`MIPROv2`) តាម Eval metrics | ពេលផ្លាស់ប្តូរ OpenRouter models ញឹកញាប់ ហើយចង់ Auto-optimize prompts | ពេលគ្មាន Golden Eval Dataset (DSPy ត្រូវការ Metric!) |
+| **LightRAG** | Lightweight incremental Entity-Graph + Dual-level retrieval (ថោកជាង MS GraphRAG) | Domain graph retrieval ដែល MS GraphRAG ថ្លៃជ្រុល | ពេល Fact Lookup ធម្មតាដោយ `pgvector` Hybrid គ្រប់គ្រាន់ |
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **Primary Stack**: LangChain (`langchain-openai` -> OpenRouter), LangGraph (`StateGraph`), FastAPI, PostgreSQL/pgvector។
+- **Optional Stack Comparison**: DSPy signature-based programming (`class GenerateAnswer(dspy.Signature): ...`) ទល់នឹង Explicit LangChain `ChatPromptTemplate`។
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+uv init framework-comparison --python 3.12
+cd framework-comparison
+uv add pydantic pytest
+# Optional packages សម្រាប់សាកល្បងជាក់ស្តែង:
+# uv add llama-index haystack-ai dspy-ai
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+កូដខាងក្រោមបង្ហាញពីរបៀបអនុវត្ត **DSPy-style Declarative Evaluation Loop** ទល់នឹង **Fixed Prompt Adapter** នៅក្រោម `RAGStrategy` Protocol តែមួយ (Zero Lock-in)៖
+
+```python
+from __future__ import annotations
+
+from typing import Protocol, Sequence
+from pydantic import BaseModel
+
+
+class EvalSample(BaseModel):
+    query: str
+    context: str
+    expected_keyword: str
+
+
+class RAGStrategy(Protocol):
+    name: str
+    def run(self, query: str, context: str) -> str: ...
+
+
+class StaticTemplateStrategy:
+    """Explicit prompt template (FastAPI / LangChain baseline style)."""
+
+    name = "langchain_static_template"
+
+    def __init__(self, instruction: str) -> None:
+        self.instruction = instruction
+
+    def run(self, query: str, context: str) -> str:
+        # Deterministic simulation of prompt response quality for offline comparison
+        if "exact quote" in self.instruction.lower() and "18 days" in context:
+            return f"Based on policy: 18 days ({query})."
+        return f"Summary generated for {query}."
+
+
+class MetricOptimizedStrategy:
+    """DSPy-inspired selector: picks the few-shot/instruction variant maximizing eval score."""
+
+    name = "dspy_compiled_variant"
+
+    def __init__(self, candidates: Sequence[str], devset: Sequence[EvalSample]) -> None:
+        self.best_instruction = self._compile(candidates, devset)
+        self._inner = StaticTemplateStrategy(self.best_instruction)
+
+    def _compile(self, candidates: Sequence[str], devset: Sequence[EvalSample]) -> str:
+        best_instr = candidates[0]
+        best_score = -1.0
+        for instr in candidates:
+            strat = StaticTemplateStrategy(instr)
+            hits = sum(1 for s in devset if s.expected_keyword.lower() in strat.run(s.query, s.context).lower())
+            score = hits / max(1, len(devset))
+            if score > best_score:
+                best_score = score
+                best_instr = instr
+        return best_instr
+
+    def run(self, query: str, context: str) -> str:
+        return self._inner.run(query, context)
+
+
+def benchmark_strategies(strategies: Sequence[RAGStrategy], testset: Sequence[EvalSample]) -> dict[str, float]:
+    report: dict[str, float] = {}
+    for strat in strategies:
+        passed = sum(
+            1 for sample in testset if sample.expected_keyword.lower() in strat.run(sample.query, sample.context).lower()
+        )
+        report[strat.name] = round(passed / max(1, len(testset)), 3)
+    return report
+
+
+if __name__ == "__main__":
+    dev = [EvalSample(query="Leave?", context="Annual leave is 18 days.", expected_keyword="18 days")]
+    baseline = StaticTemplateStrategy("Answer briefly.")
+    optimized = MetricOptimizedStrategy(
+        candidates=["Answer briefly.", "Include exact quote numbers from context."],
+        devset=dev,
+    )
+    print("Benchmark Accuracy:", benchmark_strategies([baseline, optimized], dev))
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run python framework_compare.py
+```
+
+*Illustrative Output:*
+```text
+Benchmark Accuracy: {'langchain_static_template': 0.0, 'dspy_compiled_variant': 1.0}
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+# test_framework_compare.py
+from framework_compare import EvalSample, MetricOptimizedStrategy, StaticTemplateStrategy, benchmark_strategies
+
+
+def test_compiled_strategy_selects_higher_metric_prompt() -> None:
+    dev = [EvalSample(query="Leave?", context="Policy allows 18 days leave.", expected_keyword="18 days")]
+    base = StaticTemplateStrategy("Be concise.")
+    compiled = MetricOptimizedStrategy(["Be concise.", "Cite exact quote numbers."], dev)
+    scores = benchmark_strategies([base, compiled], dev)
+    assert scores[compiled.name] > scores[base.name]
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **ប្រើ DSPy Optimizer ដោយគ្មាន Eval Dataset**: DSPy គ្មាន Metric ល្អគឺគ្មានន័យ (Garbage Metric = Broken Prompt)។
+2. **យក Framework Internal Document Object ចូល Database/API Responses**: បើ Backend return `llama_index.core.schema.TextNode` ផ្ទាល់ទៅ Frontend, អ្នកនឹងជាប់ Lock-in ភ្លាម។ ត្រូវ Map ទៅ Pydantic DTO ផ្ទាល់ខ្លួនជានិច្ច។
+3. **ដំឡើង LightRAG/GraphRAG ទាំងដែលមិនទាន់សាក `pgvector` Hybrid + Rerank**: Complexity កើន $5\times$ ដោយឥតប្រយោជន៍។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Upgrade Rule**: ចាប់ផ្តើមពី **Plain SQL/pgvector + LangChain + OpenRouter**; បន្ថែម **LangGraph** នៅពេលត្រូវការ Conditional loops / Tool calling / HITL (Project 3); ពិចារណា **DSPy** តែលើ High-volume stable pipelines ដែលមាន Golden Dataset ធំ។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. ក្រុមហ៊ុនមាន Golden Dataset ៣០០ សំណួរ រួចផ្លាស់ប្តូរ LLM ពី `gpt-4o-mini` ទៅ Open-weights model ដូចជា `qwen-2.5-72b` លើ OpenRouter ហើយគុណភាព JSON ធ្លាក់ចុះ។ តើ Framework ណាជួយ Re-optimize prompts ដោយស្វ័យប្រវត្តិ?
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    - **DSPy (`BootstrapFewShot` / `MIPROv2`)**: ព្រោះវា Compile Few-shot examples និង Prompt instructions ថ្មីឱ្យសមនឹង Target Open-weights model ដោយផ្អែកលើ Golden Metric ៣០០ សំណួរនោះ។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="10-advanced-rag-engineering/framework-tradeoffs-llamaindex-haystack-dspy"
+  questions={[
+    {
+      id: "q1",
+      prompt: "តើពេលណាដែល LangGraph សមស្របជាង Haystack ឬ Linear Chain?",
+      options: [
+        "នៅពេលត្រូវការតែ Embedding 1 ដងគ្មាន LLM",
+        "នៅពេលត្រូវការ Cyclic Workflows, Self-Correction (CRAG), Persistent Checkpointing និង Human-in-the-Loop Approval",
+        "នៅពេលសរសេរ SQL migrations",
+        "នៅពេល Render HTML Tailwind UI"
+      ],
+      correctIndex: 1,
+      explanation: "LangGraph ត្រូវបានរចនាឡើងសម្រាប់ Cyclic Stateful Agent Workflows ជាមួយ Checkpoints និង Interrupts។"
+    },
+    {
+      id: "q2",
+      prompt: "តើលក្ខខណ្ឌចាំបាច់បំផុតមុននឹងយក DSPy មក Optimize Prompts គឺជាអ្វី?",
+      options: [
+        "ត្រូវប្រើ Neo4j",
+        "ត្រូវមាន Labeled Golden/Dev Dataset និង Quantitative Metric ច្បាស់លាស់",
+        "ត្រូវលុប Pydantic schemas ទាំងអស់",
+        "ត្រូវប្រើ React Hook Form"
+      ],
+      correctIndex: 1,
+      explanation: "DSPy ប្រៀបដូច Compiler ដែល Optimize Prompts ប្រឆាំងនឹង Objective Metric លើ Eval Dataset។"
+    },
+    {
+      id: "q3",
+      prompt: "តើហេតុអ្វីបានជា Backend Service គួរ Map Framework Output ទៅ Pydantic Domain DTOs ជានិច្ច?",
+      options: [
+        "ដើម្បីជៀសវាង Framework Lock-in និងការពារ Breaking Changes ពេល Upgrade ឬ Swap Framework",
+        "ដើម្បីធ្វើឱ្យ Vector Database ធំជាងមុន",
+        "ដើម្បីបំលែង Python ទៅ TypeScript",
+        "ព្រោះ JSON មិនគាំទ្រ Dictionary ទេ"
+      ],
+      correctIndex: 0,
+      explanation: "Anti-Corruption Layer (Ports & Pydantic DTOs) រក្សា API contract និង Tests ឱ្យឯករាជ្យពី Vendor/Framework internals។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. ប្រៀបធៀប LightRAG ទល់នឹង Microsoft GraphRAG ក្នុង ២ ប្រយោគ?">
+    Microsoft GraphRAG សាងសង់ Hierarchical Leiden Communities និងធ្វើ Global Map-Reduce (ថ្លៃខ្លាំងពេល Index និង Query) ចំណែក LightRAG ប្រើ Dual-level (Low-level entity + High-level theme) Key-Value retrieval ដែលសន្សំ Tokens និងងាយស្រួល Incremental update ជាង។
+  </Accordion>
+  <Accordion title="២. ហេតុអ្វី RAG Academy ជ្រើស LangChain/LangGraph ជា Primary Stack ជំនួស LlamaIndex/Haystack?">
+    LangChain + LangGraph តភ្ជាប់យ៉ាងរលូនពី Simple RAG (Module 09) ទៅ Stateful Cyclic Agents + HITL (Module 11) និង LangSmith Observability (Module 12–14) ដោយប្រើ Ecosystem តែមួយ។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **Primary Stack (FastAPI + LangChain + LangGraph + pgvector)** ផ្តល់ភាពបត់បែនខ្ពស់បំផុតពី RAG មូលដ្ឋានដល់ Stateful Agents។
+- **DSPy, LlamaIndex, Haystack, LightRAG** គឺជាជម្រើសពិសេសដែលគួរដោតតាម `RAGStrategy` Protocol ដើម្បីចៀសវាង Lock-in។
+- ឯកសារយោង៖ [LangGraph Docs](https://langchain-ai.github.io/langgraph/), [DSPy Docs](https://dspy.ai/), [Haystack Docs](https://docs.haystack.deepset.ai/)

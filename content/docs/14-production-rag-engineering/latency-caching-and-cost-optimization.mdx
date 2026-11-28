@@ -1,0 +1,324 @@
+---
+title: 14.1 Latency, Redis Caching & Cost Optimization
+description: ការគ្រប់គ្រង Latency Budget (TTFT, P95), Permission-Scoped Redis Semantic Caching, Prompt Prefix Caching និង OpenRouter Model Tiering។
+---
+
+<LessonProgress
+  lessonId="14-production-rag-engineering/latency-caching-and-cost-optimization"
+  lessonTitle="Module 14 · Lesson 1: Latency, Redis Caching & Cost Optimization"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- បំបែក **End-to-End Latency Budget** (`Embed + pgvector Hybrid + Rerank + OpenRouter TTFT + Generation`) នៅកម្រិត **P95**។
+- រចនា **Permission-Scoped Exact & Semantic Cache** ក្នុង **Redis** ដោយភ្ជាប់ `scope_hash` + `index_version` + **Numeric/Entity Guard**។
+- កាត់បន្ថយ API Cost ៥០%+ ដោយ **Prompt Prefix Caching**, **Embedding Batching** និង **Model Tier Routing**។
+- សរសេរ Pytest ផ្ទៀងផ្ទាត់ Tenant isolation និង Numeric mismatch protection ក្នុង Cache។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+នៅក្នុង Lab ប្រព័ន្ធ RAG មាន `Recall@5 = 0.94`។ ប៉ុន្តែពេល Deploy ឱ្យបុគ្គលិក ៥,០០០ នាក់៖
+1. ៣៥% នៃសំណួរគឺដដែលៗ (*"សុំច្បាប់ឈប់សម្រាកយ៉ាងម៉េច?"*), ប៉ុន្តែប្រព័ន្ធនៅតែរត់ Embedding + pgvector + Reranker + Flagship LLM ឡើងវិញរាល់ដង!
+2. P95 TTFT ហក់ដល់ `3.8s` ព្រោះប្រើ Model ធំពេកសម្រាប់ FAQ ធម្មតា។
+3. បើដាក់ Global Semantic Cache ដោយគ្មាន `tenant_id + roles` partition, User ធម្មតានឹងទទួលចម្លើយសម្ងាត់ពី Cache របស់ HR Admin!
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m14-scoped-cache"
+  title="លំហូរ Permission-Scoped Redis Cache & Model Tiering"
+  objective="ត្រួតពិនិត្យ Auth Scope, Index Version និង Numeric Guard មុនបម្រើ Cache Hit ក្នុង ~15ms ឬបញ្ជូនទៅ Full RAG Path។"
+  origin="SCOPED CACHE"
+  nodes={[
+    { id: "auth", label: "Auth & Scope Hash", sublabel: "sha256(t + roles + v)", x: 48, y: 56, treatment: "security", tag: "SCOPE" },
+    { id: "cache", label: "Redis Cache + Guard", sublabel: "Exact / Sim >= 0.95", x: 304, y: 56, treatment: "focal", tag: "CACHE" },
+    { id: "rag", label: "Full RAG + Tier LLM", sublabel: "Fast vs Flagship LLM", x: 560, y: 56, treatment: "backend", tag: "RAG" },
+    { id: "store", label: "Cache Write + TTL", sublabel: "Bust on KB publish", x: 816, y: 56, treatment: "store", tag: "WRITE" }
+  ]}
+  edges={[
+    { id: "e1", from: "auth", to: "cache", label: "SCOPE_HASH", kind: "primary" },
+    { id: "e2", from: "cache", to: "rag", label: "CACHE MISS", kind: "dashed" },
+    { id: "e3", from: "rag", to: "store", label: "STORE RESP", kind: "primary" },
+    { id: "e4", from: "store", to: "cache", label: "NEXT HIT ~15MS", kind: "loop" }
+  ]}
+  steps={[
+    {
+      title: "១. គណនា Canonical Permission Scope Hash",
+      description: "ភ្ជាប់ tenant_id + sorted(roles) + index_version (មិនមែន user_id តែម្នាក់ឯងទេ ដើម្បីឱ្យ Staff ក្នុង Role ដូចគ្នា Share cache បានដោយសុវត្ថិភាព)។",
+      activeNodes: ["auth", "cache"],
+      activeEdges: ["e1"],
+      badge: "Step 1 · Scope Partition"
+    },
+    {
+      title: "២. Redis Lookup + Numeric/Entity Guard",
+      description: "សំណួរ 'គោលការណ៍ឆ្នាំ 2024' និង 'ឆ្នាំ 2025' មាន Cosine 0.95+ ដូចគ្នា! ត្រូវផ្ទៀងផ្ទាត់ថាលេខ/ឆ្នាំ/លេខកូដត្រូវគ្នាមុន Hit Cache។",
+      activeNodes: ["cache", "rag"],
+      activeEdges: ["e2"],
+      badge: "Step 2 · Entity Guard"
+    },
+    {
+      title: "៣. Model Tiering & Prefix Caching ពេល Miss",
+      description: "សំណួរ FAQ សាមញ្ញប្រើ Fast model លើ OpenRouter, ដាក់ Static System Prompt នៅដើមដើម្បីទទួល KV Prefix Cache discount។",
+      activeNodes: ["rag", "store"],
+      activeEdges: ["e3"],
+      badge: "Step 3 · Tiered Inference"
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+### Effective Latency & Cost Formula
+$$L_{\text{eff}} = h \cdot L_{\text{cache}} + (1 - h) \cdot L_{\text{cold}}$$
+ប្រសិនបើ $h = 0.40$ (40% Hit Rate), $L_{\text{cache}} = 40\text{ ms}$, $L_{\text{cold}} = 800\text{ ms}$ $\implies L_{\text{eff}} = 0.4(40) + 0.6(800) = 496\text{ ms}$ (កាត់បន្ថយទាំង Latency និងថ្លៃ LLM 40%)។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **Redis (`redis.asyncio`)**: Exact + Version-scoped Response Caching និង Rate limiting។
+- **OpenRouter Model Routing**: កំណត់ Small Fast models សម្រាប់ Rewrite/Simple FAQ និង Flagship models សម្រាប់ Multi-hop synthesis។
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+uv init cache-cost-lab --python 3.12
+cd cache-cost-lab
+uv add numpy pydantic pytest
+# Production: uv add redis redisvl
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+from __future__ import annotations
+
+import hashlib
+import re
+from typing import Sequence
+import numpy as np
+from pydantic import BaseModel
+
+
+def compute_scope_hash(tenant_id: str, roles: Sequence[str], index_version: str) -> str:
+    """Canonical partition key shared across users with identical ACL + index version."""
+    canonical = f"{tenant_id}|{index_version}|{','.join(sorted(set(roles)))}"
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+
+def extract_numeric_entities(text: str) -> set[str]:
+    """Extract years, policy numbers, and alphanumeric codes to prevent false semantic cache hits."""
+    return set(re.findall(r"\b\d+(?:\.\d+)?\b|[A-Z]{2,}-\d+", text))
+
+
+class CachedEntry(BaseModel):
+    scope_hash: str
+    query: str
+    entities: frozenset[str]
+    vector: list[float]
+    answer: str
+
+
+class ScopedSemanticCache:
+    """In-memory mirror of Redis Scoped SemanticCache with Entity Guard and Index Versioning."""
+
+    def __init__(self, similarity_threshold: float = 0.95) -> None:
+        self.threshold = similarity_threshold
+        self._entries: list[CachedEntry] = []
+
+    @staticmethod
+    def _norm(v: Sequence[float]) -> np.ndarray:
+        arr = np.asarray(v, dtype=np.float32)
+        n = float(np.linalg.norm(arr))
+        return arr / n if n > 0 else arr
+
+    def lookup(
+        self,
+        tenant_id: str,
+        roles: Sequence[str],
+        index_version: str,
+        query: str,
+        query_vec: Sequence[float],
+    ) -> str | None:
+        scope = compute_scope_hash(tenant_id, roles, index_version)
+        q_entities = frozenset(extract_numeric_entities(query))
+        q_vec = self._norm(query_vec)
+
+        best_score = -1.0
+        best_answer: str | None = None
+        for entry in self._entries:
+            if entry.scope_hash != scope:
+                continue
+            if entry.entities != q_entities:
+                continue  # Prevent '2024' hitting cached '2025' answer!
+            sim = float(np.dot(q_vec, np.asarray(entry.vector, dtype=np.float32)))
+            if sim >= self.threshold and sim > best_score:
+                best_score = sim
+                best_answer = entry.answer
+        return best_answer
+
+    def store(
+        self,
+        tenant_id: str,
+        roles: Sequence[str],
+        index_version: str,
+        query: str,
+        query_vec: Sequence[float],
+        answer: str,
+    ) -> None:
+        scope = compute_scope_hash(tenant_id, roles, index_version)
+        self._entries.append(
+            CachedEntry(
+                scope_hash=scope,
+                query=query,
+                entities=frozenset(extract_numeric_entities(query)),
+                vector=self._norm(query_vec).tolist(),
+                answer=answer,
+            )
+        )
+
+
+if __name__ == "__main__":
+    cache = ScopedSemanticCache(similarity_threshold=0.95)
+    vec = [0.9, 0.1, 0.0]
+    cache.store("acme", ["hr_admin"], "v2", "Policy for 2024?", vec, "2024 leave: 15 days")
+    print("Guest attempt:", cache.lookup("acme", ["guest"], "v2", "Policy for 2024?", vec))
+    print("HR 2025 attempt:", cache.lookup("acme", ["hr_admin"], "v2", "Policy for 2025?", vec))
+    print("HR 2024 hit:", cache.lookup("acme", ["hr_admin"], "v2", "Policy for 2024?", vec))
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run python scoped_cache.py
+```
+
+*Illustrative Output:*
+```text
+Guest attempt: None
+HR 2025 attempt: None
+HR 2024 hit: 2024 leave: 15 days
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+# test_scoped_cache.py
+from scoped_cache import ScopedSemanticCache
+
+
+def test_cache_blocks_cross_role_and_year_mismatch() -> None:
+    cache = ScopedSemanticCache(similarity_threshold=0.95)
+    v = [0.8, 0.6]
+    cache.store("acme", ["hr_admin"], "v1", "Leave policy 2024?", v, "15 days")
+
+    assert cache.lookup("acme", ["viewer"], "v1", "Leave policy 2024?", v) is None
+    assert cache.lookup("acme", ["hr_admin"], "v1", "Leave policy 2025?", v) is None
+    assert cache.lookup("acme", ["hr_admin"], "v2", "Leave policy 2024?", v) is None
+    assert cache.lookup("acme", ["hr_admin"], "v1", "Leave policy 2024?", v) == "15 days"
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **`redisvl` Distance vs Similarity Confusion**: `distance_threshold=0.05` មានន័យថា `cosine_similarity >= 0.95`! កុំដាក់ `0.95` ជា distance។
+2. **Cache Key ប្រើ `user_id` ជំនួស `scope_hash`**: Hit rate ធ្លាក់ទាបព្រោះបុគ្គលិក Role ដូចគ្នាមិនអាច Share cache គ្នាបាន។
+3. **ភ្លេច Invalidate Cache ពេល KB Publish Version ថ្មី**: ដាក់ `kb_version` ក្នុង `scope_hash` ជួយ Invalidate cache ចាស់ដោយស្វ័យប្រវត្តិពេល Publish!
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Prefix Caching**: រក្សា System Instructions + Schema នៅដើម Messages ជានិច្ច ដើម្បីទទួល 50–90% Prompt Caching discount លើ OpenRouter/Anthropic/OpenAI។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. គណនា Effective Average TTFT ប្រសិនបើ Cold TTFT = `800 ms`, Cache Hit = `40 ms`, Hit Rate = `40%`។
+2. គណនា Max Reranker Budget បើ P95 TTFT Target = `900 ms`, Embed+VDB = `120 ms`, LLM Prefill = `550 ms`។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    - Effective TTFT: $0.40 \times 40 + 0.60 \times 800 = 496\text{ ms}$។
+    - Rerank Budget $\le 900 - (120 + 550) = 230\text{ ms}$។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="14-production-rag-engineering/latency-caching-and-cost-optimization"
+  questions={[
+    {
+      id: "q1",
+      prompt: "តើអ្វីជាហានិភ័យសុវត្ថិភាពធំបំផុតនៃការដាក់ Global Semantic Cache ដោយមិនបែងចែក Permission Scope?",
+      options: [
+        "Embedding dimension កើនឡើង 2 ដង",
+        "Cross-Tenant / Privilege Data Leak ដែលអ្នកប្រើធម្មតាទទួលចម្លើយសម្ងាត់ពី Cache របស់ Admin",
+        "LLM ឈប់បង្ហាញ Streaming",
+        "Vector Database មិនអាចប្រើ BM25 បាន"
+      ],
+      correctIndex: 1,
+      explanation: "Global Cache ដែលមិន Filter តាម tenant_id និង roles មុន Cosine Lookup បង្កជា Authorization Bypass។"
+    },
+    {
+      id: "q2",
+      prompt: "ហេតុអ្វីបានជា Cosine Similarity >= 0.95 តែមួយមុខនៅតែអាចបង្កកំហុស Cache Hit?",
+      options: [
+        "ព្រោះប្រយោគដូច 'គោលការណ៍ឆ្នាំ 2024' និង 'ឆ្នាំ 2025' មាន Cosine Similarity ខ្ពស់ខ្លាំង តែត្រូវការចម្លើយខុសគ្នា",
+        "ព្រោះ Cosine Similarity មិនអាចលើស 0.5 បានទេ",
+        "ព្រោះ Redis មិនគាំទ្រអង់គ្លេស",
+        "ព្រោះ TTL មិនដំណើរការ"
+      ],
+      correctIndex: 0,
+      explanation: "ការប្តូរលេខ/ឆ្នាំ/កូដផ្លាស់ប្តូរ Cosine តិចតួចប៉ុណ្ណោះ ទើបត្រូវការ Numeric/Entity Guard មុន Cache Hit។"
+    },
+    {
+      id: "q3",
+      prompt: "ដំណាក់កាលណាដែលកាត់បន្ថយថ្លៃ Token និង Input Latency ដោយមិនប៉ះពាល់គុណភាពចម្លើយ?",
+      options: [
+        "បង្កើន Top-K ពី 5 ទៅ 50",
+        "ដាក់ Static System Instructions នៅដើម Prompt ដើម្បីទាញយក Prompt Prefix Caching + កាត់ Chunk ឥតប្រយោជន៍ចេញ",
+        "លុប Streaming ចោល",
+        "បំប្លែង Vector ពី float32 ទៅ string"
+      ],
+      correctIndex: 1,
+      explanation: "Static prompt prefix កាត់បន្ថយ Prefill compute និង Input token pricing បាន 50–90% លើ Providers ទំនើប។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. ហេតុអ្វីត្រូវដាក់ `index_version` ចូលក្នុង Redis Cache Key?">
+    ពេល Admin Publish KB Version ថ្មី (ឧ. ប្តូរថ្ងៃឈប់សម្រាកពី 15 ទៅ 18 ថ្ងៃ), `index_version` ផ្លាស់ប្តូរ ធ្វើឱ្យ Cache ចាស់មិនបង្ហាញព័ត៌មានហួសសម័យឡើយ។
+  </Accordion>
+  <Accordion title="២. តើ Model Tiering ដំណើរការយ៉ាងដូចម្តេចជាមួយ OpenRouter?">
+    សំណួរ Query Rewrite / Simple FAQ ប្រើ Fast/Cheap Model; សំណួរ Multi-hop Synthesis ប្រើ Flagship Reasoning Model តាម Router decision។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **Permission-Scoped Redis Cache + Entity Guard + Index Versioning** កាត់បន្ថយ Latency & Cost ដោយគ្មាន Data Leak។
+- ឯកសារយោង៖ [RedisVL Semantic Cache Docs](https://docs.redisvl.com/), [OpenRouter Prompt Caching](https://openrouter.ai/docs/features/prompt-caching)

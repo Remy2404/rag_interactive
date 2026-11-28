@@ -1,0 +1,350 @@
+---
+title: 8.3 Bi-Encoders vs Cross-Encoders
+description: ស្ថាបត្យកម្ម Retrieve-and-Rerank Two-Stage Pipeline ជាមួយ Sentence Transformers Bi-Encoder និង CrossEncoder, Mean Pooling និង Latency Budgeting។
+---
+
+<LessonProgress
+  lessonId="08-retrieval-reranking/bi-encoders-vs-cross-encoders"
+  lessonTitle="Module 08 · Lesson 3: Bi-Encoders vs Cross-Encoders"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- ពន្យល់ពីភាពខុសគ្នាខាង Architecture និង Computational Complexity រវាង **Bi-Encoder ($O(1)$ query + Index)** និង **Cross-Encoder ($O(K)$ pair scoring)**។
+- គណនា Latency budget សម្រាប់ Candidate pool $K$ នៅ Stage-2 Reranking ក្រោម Strict API SLA។
+- អនុវត្ត Two-Stage Pipeline ពិតប្រាកដដោយប្រើ `sentence-transformers` (`SentenceTransformer` + `CrossEncoder`) ជាមួយ `torch.inference_mode()` និង Graceful fallback។
+- សរសេរ Pytest ផ្ទៀងផ្ទាត់ Pairwise ranking logic និង Negation sensitivity។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+Bi-Encoder បំលែង Query ទៅជា ១ Vector និង Chunk ទៅជា ១ Vector ដាច់ពីគ្នា — វាមិនឃើញ Interaction រវាងពាក្យក្នុង Query និងពាក្យបដិសេធ (`"មិនអនុញ្ញាត"`, `"except for contractors"`) ក្នុង Chunk ឡើយ។ ឧទាហរណ៍ Query: *"Can interns get full annual leave?"* អាចទាញបាន Chunk *"Full-time staff get 18 days annual leave. Interns are not eligible."* នៅ Rank #1 ព្រោះពាក្យច្រើនដូចគ្នា! **Cross-Encoder** អាន `[CLS] query [SEP] chunk [SEP]` រួមគ្នាតាម Full Self-Attention ដើម្បីកាត់ពិន្ទុឯកសារខុសអត្ថន័យទាំងនោះចេញ។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m08-bi-vs-cross-encoder"
+  title="Two-Stage Retrieve-and-Rerank Pipeline"
+  objective="បង្ហាញពីល្បឿន Bi-Encoder + HNSW (Stage 1) រួមជាមួយ Cross-Encoder Full Attention Scoring (Stage 2)។"
+  origin="TWO-STAGE RERANK"
+  nodes={[
+    { id: "q", label: "Query Input", sublabel: "Encode O(1) ~8ms", x: 48, y: 56, width: 160, treatment: "input", tag: "QUERY" },
+    { id: "s1", label: "Bi-Encoder + HNSW", sublabel: "1M -> Top-40 Pool", x: 304, y: 56, width: 168, treatment: "store", tag: "STAGE 1" },
+    { id: "s2", label: "Cross-Encoder", sublabel: "[CLS] q [SEP] d_i", x: 560, y: 56, width: 168, treatment: "focal", tag: "STAGE 2" },
+    { id: "out", label: "Top-5 Precision", sublabel: "Negation Checked", x: 816, y: 56, width: 160, treatment: "backend", tag: "TOP-5" }
+  ]}
+  edges={[
+    { id: "e1", from: "q", to: "s1", label: "O(LOG N) ANN" },
+    { id: "e2", from: "s1", to: "s2", label: "TOP-40 PAIRS", kind: "primary" },
+    { id: "e3", from: "s2", to: "out", label: "BATCH SCORE", kind: "primary" }
+  ]}
+  steps={[
+    {
+      id: "s1",
+      title: "Stage 1: Bi-Encoder + Hybrid Prefetch",
+      explanation: "Bi-Encoder បំប្លែង Query តែម្តង (~8ms) ហើយប្រើ HNSW + FTS ទាញយកបេក្ខជន Top-40 លឿនទាន់ SLA។",
+      activeNodeIds: ["q", "s1"],
+      activeEdgeIds: ["e1"],
+      formula: "O(1) encode + O(log N) ANN"
+    },
+    {
+      id: "s2",
+      title: "Stage 2: Cross-Encoder Full Self-Attention",
+      explanation: "Cross-Encoder អាន Query + Chunk រួមគ្នាលើ 40 គូដើម្បីចាប់យក Negation ('not eligible') មុនផ្តល់ Top-5។",
+      activeNodeIds: ["s2", "out"],
+      activeEdgeIds: ["e2", "e3"],
+      formula: "O(K) pairs (K=40 -> 65-90ms)"
+    }
+  ]}
+/>
+
+<AnimatedExplainer
+  title="ស្ថាបត្យកម្ម Two-Stage Retrieve-and-Rerank"
+  objective="ប្រៀបធៀបល្បឿន និង Token interaction នៃ Bi-Encoder (Stage 1) និង Cross-Encoder (Stage 2)។"
+  origin="CONCEPTUAL ARCHITECTURE — TWO-STAGE PIPELINE"
+  steps={[
+    {
+      title: "Stage 1 · Bi-Encoder + Hybrid Search (1,000,000 Chunks -> Top 40)",
+      description: "Document vectors ត្រូវបាន Pre-compute ទុកក្នុង pgvector/HNSW។ ពេល Query ចូល Encoding កើតឡើងតែ 1 ដង (~8 ms) ហើយ ANN + FTS ទាញយកបេក្ខជន 40 នាក់ (~15 ms)។",
+      formula: "Latency ≈ O(1) encode + O(log N) ANN ≈ 20 ms",
+      metrics: [
+        { label: "Recall@40", value: 94, color: "var(--rag-emerald)" },
+        { label: "Top-5 Precision", value: 68, color: "var(--rag-amber)" }
+      ]
+    },
+    {
+      title: "Stage 2 · Cross-Encoder Reranking (Top 40 -> Top 5)",
+      description: "Cross-Encoder ដំណើរការ Full Cross-Attention លើគូ (Query, Chunk_i) ទាំង 40 ដងជា Batch តែមួយ ដើម្បីចាប់យក Negation និង Nuance មុនបញ្ជូនទៅ LLM។",
+      formula: "Latency ≈ O(K) forward passes (K=40 ≈ 65–90 ms on GPU/ONNX)",
+      metrics: [
+        { label: "Precision@5", value: 93, color: "var(--rag-emerald)" },
+        { label: "Latency Overhead", value: 38, color: "var(--rag-blue)" }
+      ]
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+### ១. ហេតុអ្វី Cross-Encoder មិនអាច Index ក្នុង Vector DB?
+- **Bi-Encoder** គណនា $\mathbf{u} = f_\theta(q)$ និង $\mathbf{v}_d = f_\theta(d)$ ឯករាជ្យពីគ្នា — ទើបអាច Pre-compute $\mathbf{v}_d$ ទុកក្នុង PostgreSQL `pgvector` បាន។
+- **Cross-Encoder** ទាមទារ Input រួម `[CLS] q [SEP] d [SEP]` ឆ្លងកាត់ Self-Attention ទាំង 12–24 Transformer layers ដើម្បីបញ្ចេញ **១ Scalar logit** $s(q, d) \in \mathbb{R}$។ គ្មាន Vector ឯករាជ្យរបស់ $d$ ឡើយ!
+
+### ២. Reranking Latency Budget Formula
+
+$$K_{\max} = \left\lfloor \frac{\text{SLA}_{\text{retrieval}} - L_{\text{stage1}}}{L_{\text{per\_pair}}} \right\rfloor$$
+
+ឧទាហរណ៍ SLA សម្រាប់ Retrieval+Rerank = `150 ms`, Stage-1 (Embed + pgvector + RRF) = `25 ms`, Cross-Encoder ONNX/GPU batch amortizes ដល់ `2.5 ms/chunk` $\implies K_{\max} = \lfloor 125 / 2.5 \rfloor = 50$ chunks (ក្នុង Production កំណត់ `K = 30..40` ដើម្បីទុក Safety margin)។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **`sentence-transformers`**:
+  - `SentenceTransformer("BAAI/bge-m3")` (Bi-Encoder ពហុភាសា ខ្មែរ + អង់គ្លេស)
+  - `CrossEncoder("BAAI/bge-reranker-v2-m3")` (Multilingual Cross-Encoder រឹងមាំសម្រាប់ ខ្មែរ + អង់គ្លេស) ឬ `cross-encoder/ms-marco-MiniLM-L-6-v2` (English fast CPU/ONNX)
+- **Production Alternatives**: **Cohere Rerank API** / **Jina Reranker API** (តាម HTTPX async client) បើ Backend Server គ្មាន GPU។
+
+---
+
+## 6. ការដំឡើង និងបរិស្ថានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+uv init two-stage-rag --python 3.12
+cd two-stage-rag
+uv add sentence-transformers numpy pydantic pytest
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+កូដខាងក្រោមរចនា `TwoStageRetriever` ជាមួយ **Protocol Interface** (អាចដាក់ Local `CrossEncoder` ក្នុង Production និង Deterministic Scorer ក្នុង Fast Unit Tests ដោយមិនចាំបាច់ Download 2GB model ពេល CI רត់)៖
+
+```python
+from __future__ import annotations
+
+import math
+from typing import Protocol, Sequence
+from pydantic import BaseModel, Field
+
+
+class ScoredChunk(BaseModel):
+    chunk_id: str
+    text: str
+    stage1_score: float
+    rerank_score: float | None = None
+
+
+class RerankerProtocol(Protocol):
+    def score_pairs(self, query: str, passages: Sequence[str]) -> list[float]: ...
+
+
+class SentenceTransformersCrossEncoder:
+    """Production wrapper around sentence_transformers.CrossEncoder (lazy loaded)."""
+
+    def __init__(self, model_name: str = "BAAI/bge-reranker-v2-m3", max_length: int = 512) -> None:
+        from sentence_transformers import CrossEncoder
+
+        self._model = CrossEncoder(model_name, max_length=max_length)
+
+    def score_pairs(self, query: str, passages: Sequence[str]) -> list[float]:
+        if not passages:
+            return []
+        pairs = [(query, p) for p in passages]
+        raw_scores = self._model.predict(pairs, batch_size=16, show_progress_bar=False)
+        return [float(s) for s in raw_scores]
+
+
+class NegationAwareMockReranker:
+    """Deterministic lightweight cross-interaction scorer for fast offline CI tests."""
+
+    def score_pairs(self, query: str, passages: Sequence[str]) -> list[float]:
+        q_terms = set(query.lower().split())
+        scores: list[float] = []
+        for p in passages:
+            lower = p.lower()
+            overlap = sum(1 for t in q_terms if t in lower)
+            penalty = 1.5 if ("not eligible" in lower or "មិនអនុញ្ញាត" in lower) else 0.0
+            logit = overlap - penalty
+            scores.append(round(1.0 / (1.0 + math.exp(-logit)), 4))
+        return scores
+
+
+class TwoStagePipeline:
+    def __init__(self, reranker: RerankerProtocol, max_rerank_candidates: int = 40) -> None:
+        self.reranker = reranker
+        self.max_rerank_candidates = max_rerank_candidates
+
+    def rerank(
+        self,
+        query: str,
+        stage1_candidates: Sequence[ScoredChunk],
+        top_k: int = 5,
+    ) -> list[ScoredChunk]:
+        pool = list(stage1_candidates[: self.max_rerank_candidates])
+        if not pool:
+            return []
+        scores = self.reranker.score_pairs(query, [c.text for c in pool])
+        rescored = [
+            c.model_copy(update={"rerank_score": round(s, 4)})
+            for c, s in zip(pool, scores)
+        ]
+        rescored.sort(key=lambda c: c.rerank_score or 0.0, reverse=True)
+        return rescored[:top_k]
+
+
+if __name__ == "__main__":
+    candidates = [
+        ScoredChunk(
+            chunk_id="c1",
+            text="Full-time staff get 18 days annual leave. Interns are not eligible for paid annual leave.",
+            stage1_score=0.89,
+        ),
+        ScoredChunk(
+            chunk_id="c2",
+            text="Intern benefits handbook: interns receive paid sick leave and public holiday stipend.",
+            stage1_score=0.82,
+        ),
+    ]
+    pipeline = TwoStagePipeline(reranker=NegationAwareMockReranker())
+    top = pipeline.rerank("Are interns eligible for paid annual leave?", candidates, top_k=2)
+    for item in top:
+        print(item.model_dump())
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run python two_stage_rerank.py
+# ក្នុង Production ជំនួស NegationAwareMockReranker() ដោយ:
+# SentenceTransformersCrossEncoder("BAAI/bge-reranker-v2-m3")
+```
+
+*Illustrative Output:*
+
+```text
+{'chunk_id': 'c2', 'text': 'Intern benefits handbook: ...', 'stage1_score': 0.82, 'rerank_score': 0.9975}
+{'chunk_id': 'c1', 'text': 'Full-time staff get 18 days ...', 'stage1_score': 0.89, 'rerank_score': 0.989}
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+# test_two_stage_rerank.py
+from two_stage_rerank import NegationAwareMockReranker, ScoredChunk, TwoStagePipeline
+
+
+def test_reranker_enforces_candidate_cap_and_promotes_correct_passage() -> None:
+    candidates = [
+        ScoredChunk(chunk_id="bad", text="Interns are not eligible for leave bonus.", stage1_score=0.95),
+        ScoredChunk(chunk_id="good", text="Interns receive paid sick leave and training.", stage1_score=0.80),
+        ScoredChunk(chunk_id="extra", text="Unused candidate outside cap", stage1_score=0.70),
+    ]
+    pipeline = TwoStagePipeline(reranker=NegationAwareMockReranker(), max_rerank_candidates=2)
+    out = pipeline.rerank("interns leave", candidates, top_k=2)
+    assert [c.chunk_id for c in out] == ["good", "bad"]
+    assert all(c.rerank_score is not None for c in out)
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **Truncation Limit 512 Tokens នៅក្នុង Cross-Encoder**: បើ Chunk មាន 800 tokens, `bge-reranker` កាត់ចុង chunk ចោល! *ដំណោះស្រាយ*: រក្សា Chunk size $\le 400$ tokens (Module 05 `HybridChunker`) ដើម្បីឱ្យ `[CLS] query + chunk [SEP]` ស្ថិតក្នុង 512 tokens។
+2. **ដំណើរការ Cross-Encoder លើ CPU ដោយគ្មាន ONNX / Timeout**: 50 pairs × 512 tokens លើ CPU អាចចំណាយ 1.5–3 វិនាទី។ *ដំណោះស្រាយ*: កំណត់ `K <= 25` លើ CPU, ប្រើ ONNX Runtime INT8 ឬ API Reranker។
+3. **បង្កើត `CrossEncoder(...)` ក្នុង Endpoint function**: វានឹង Load 2GB weights ចូល RAM រាល់ HTTP request! ត្រូវ Load តែ ១ ដងក្នុង FastAPI `lifespan`។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Confidence Thresholding + Score Gap**: បើ Cross-Encoder score អតិបរមាទាបជាង Threshold (ឧ. logit `< -4.0` ឬ sigmoid `< 0.15`), កុំបញ្ជូន Chunk ឥតប្រយោជន៍ទៅ LLM — ឆ្លើយ `"មិនមានព័ត៌មានគ្រប់គ្រាន់"` ជំនួសវិញ ដើម្បីកាត់បន្ថយ Hallucination។
+- **Skip Rerank Optimization**: បើ Stage-1 ត្រឡប់មកតែ 0–1 chunks ត្រូវ Filter ACL, រំលង Cross-Encoder ដើម្បីសន្សំ Latency។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. SLA សម្រាប់ Retrieval ទាំងមូលគឺ `150 ms`, Stage-1 (Hybrid `pgvector` + RRF) ចំណាយ `20 ms`, ហើយ Cross-Encoder ចំណាយ `2.5 ms` ក្នុង ១ Candidate។ តើ $K$ អតិបរមាដែលអ្នកអាចបញ្ជូនទៅ Rerank ស្មើប៉ុន្មាន?
+2. បន្ថែម `min_rerank_score: float` filter ទៅក្នុង `TwoStagePipeline.rerank` ដើម្បីទម្លាក់ Chunks ដែលគ្មានន័យចេញមុន Prompt Packing។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    1. ពេលវេលាសល់ = $150 - 20 = 130\text{ ms} \implies K_{\max} = \lfloor 130 / 2.5 \rfloor = 52$ candidates (កំណត់ `K = 40` សម្រាប់ Production safety margin)។
+    2. Filtering: `[c for c in rescored if (c.rerank_score or 0.0) >= min_rerank_score][:top_k]`។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="08-retrieval-reranking/bi-encoders-vs-cross-encoders"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជា Bi-Encoder លឿនជាង Cross-Encoder រាប់ពាន់ដងសម្រាប់ការស្វែងរកលើឯកសារ 1 លាន?",
+      options: [
+        "Bi-Encoder មិនប្រើ Transformer ទេ",
+        "Bi-Encoder អាច Pre-compute Document vectors ទុកក្នុង Vector DB ជាមុន ហើយពេល Query គ្រាន់តែ Encode Query ម្តង",
+        "Bi-Encoder ប្រើអក្សរខ្មែរតិចជាង",
+        "Bi-Encoder លុបពាក្យមិនសំខាន់ចេញមុនពេលប្រៀបធៀប"
+      ],
+      correctIndex: 1,
+      explanation: "Bi-Encoder បំប្លែង Query និង Document ដាច់ដោយឡែកពីគ្នា ទើប Document vectors អាច Index ទុកក្នុង pgvector/HNSW ជាមុនបាន។"
+    },
+    {
+      id: "q2",
+      prompt: "តើអ្វីជាមូលហេតុចម្បងដែល Cross-Encoder ផ្តល់ពិន្ទុ Ranking ត្រឹមត្រូវជាង Bi-Encoder?",
+      options: [
+        "វាប្រើ Vector វិមាត្រ 10,000",
+        "វាអនុញ្ញាតឱ្យគ្រប់ Token ក្នុង Query និង Document ធ្វើ Cross-Attention ជាមួយគ្នាឆ្លងកាត់គ្រប់ Transformer layers",
+        "វាប្រើ Cosine Similarity 2 ដង",
+        "វាបង្កើតចម្លើយជំនួស LLM តែម្តង"
+      ],
+      correctIndex: 1,
+      explanation: "ការបញ្ចូល [CLS] q [SEP] d [SEP] រួមគ្នាអនុញ្ញាតឱ្យ Self-Attention ផ្ទៀងផ្ទាត់ឃ្លា និងបរិបទបដិសេធ (negation) ដោយផ្ទាល់។"
+    },
+    {
+      id: "q3",
+      prompt: "ក្នុងស្ថាបត្យកម្ម Two-Stage RAG តើការបង្កើន K (ឧទាហរណ៍ពី Top-10 ទៅ Top-50 មុន Rerank) ប៉ះពាល់អ្វីខ្លះ?",
+      options: [
+        "បង្កើន Recall នៃបេក្ខជនដែល Cross-Encoder អាចរកឃើញ ប៉ុន្តែក៏បង្កើន Reranking Latency ផងដែរ",
+        "ធ្វើឱ្យ Vector DB ឈប់ដំណើរការ",
+        "កាត់បន្ថយទំហំ Storage ក្នុង Vector DB",
+        "មិនប៉ះពាល់ Latency ទេព្រោះ Cross-Encoder ចំណាយ O(1)"
+      ],
+      correctIndex: 0,
+      explanation: "K ធំជួយចាប់ឯកសារល្អដែល Stage-1 ដាក់លេខ 15-40 ប៉ុន្តែ Cross-Encoder ត្រូវរត់ O(K) forward passes។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. ប្រសិនបើ Reranker ធ្វើឱ្យ P95 Latency ឡើងដល់ 800ms តើអ្នកកែលម្អដោយវិធីណាខ្លះ?">
+    (1) កាត់បន្ថយ $K$ ពី 100 មក 25–40; (2) ប្តូរទៅ ONNX Runtime / FP16 GPU batching; (3) Cache repeated queries ក្នុង Redis; (4) Skip rerank ពេល Candidate $\le 1$។
+  </Accordion>
+  <Accordion title="២. តើការប្រើ Bi-Encoder ផ្ទាល់ដោយគ្មាន Cross-Encoder អាចគ្រប់គ្រាន់នៅពេលណា?">
+    នៅពេល Latency budget តឹងរ៉ឹងខ្លាំង ($\lt 30\text{ ms}$), ឯកសារមានទម្រង់ខ្លីច្បាស់លាស់ (FAQs ១ សំណួរ ១ ចម្លើយ) ឬ Hybrid Search + RRF ទទួលបាន Precision@5 ខ្ពស់គ្រប់គ្រាន់រួចហើយតាម Ragas/Recall benchmark។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **Bi-Encoder + Hybrid Search** ដោះស្រាយ Scale ($O(\log N)$) ខណៈ **Cross-Encoder** ដោះស្រាយ Precision ($O(K)$ Token-by-token interaction)។
+- **Two-Stage Retrieve-and-Rerank** គឺជា Standard Architecture សម្រាប់ Enterprise FAQ និង Document Intelligence RAG។
+- ឯកសារយោង៖ [Sentence Transformers Cross-Encoders](https://www.sbert.net/docs/cross_encoder/usage/usage.html), [BAAI BGE Reranker v2-m3](https://huggingface.co/BAAI/bge-reranker-v2-m3)

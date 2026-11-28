@@ -1,0 +1,360 @@
+---
+title: 11.2 Corrective RAG (CRAG) & Self-RAG
+description: ការសាងសង់ LangGraph Corrective RAG (Correct / Ambiguous / Incorrect) ជាមួយ Knowledge Strip Refinement, Web/Fallback Rewrite និង Max-Rewrite Cap។
+---
+
+<LessonProgress
+  lessonId="11-agentic-rag-engineering/self-rag-and-crag"
+  lessonTitle="Module 11 · Lesson 2: Corrective RAG (CRAG) & Self-RAG"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- អនុវត្ត **Corrective RAG (CRAG)** StateGraph ក្នុង **LangGraph** ជាមួយ Retrieval Grader (`CORRECT`, `AMBIGUOUS`, `INCORRECT`)។
+- បែងចែក **CRAG (Pre-Generation Context Repair)** ពី **Self-RAG (`Retrieve`, `IsRel`, `IsSup`, `IsUse` Verification)**។
+- បន្ថែម **Max-Rewrite Guardrail (`max_rewrites = 2`)** និង **Safe Abstention** ដើម្បីការពារ Infinite Loops។
+- សរសេរ Automated Pytest tests ផ្ទៀងផ្ទាត់ Conditional edges របស់ LangGraph។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ក្នុង Naive RAG បើ Retriever ទាញបាន Chunks មិនពាក់ព័ន្ធសោះ (ឧ. សួរពី `"Refund"` តែទាញបាន `"Shipping Policy"`), ប្រព័ន្ធនៅតែបញ្ជូន Context ខុសនោះទៅ LLM! លទ្ធផលគឺ Hallucination ឬចម្លើយឥតប្រយោជន៍។ **CRAG** បញ្ចូល **Retrieval Grader** នៅចន្លោះ Retriever និង Generator ដើម្បីបោះចោល Chunks មិនពាក់ព័ន្ធ, កែសំណួរឡើងវិញ (Rewrite) ឬ Fallback មុននឹង Generate។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m11-crag-selfrag"
+  title="CRAG & Self-RAG Self-Correction Loop (LangGraph)"
+  objective="ត្រួតពិនិត្យគុណភាព Retrieval (Correct/Ambiguous/Incorrect), កែសំណួរឡើងវិញដោយមាន Max Loop Cap និងផ្ទៀងផ្ទាត់ IsSupported។"
+  origin="LANGGRAPH CRAG"
+  nodes={[
+    { id: "ret", label: "retrieve_node", sublabel: "Hybrid pgvector Search", x: 48, y: 56, width: 168, treatment: "input", tag: "RETRIEVE" },
+    { id: "grade", label: "grade_docs_node", sublabel: "Correct / Bad / Ambig", x: 328, y: 56, width: 168, treatment: "focal", tag: "GRADE" },
+    { id: "fix", label: "rewrite_fallback", sublabel: "If Bad & retries < 2", x: 328, y: 188, width: 168, treatment: "security", tag: "CORRECT" },
+    { id: "verify", label: "generate_verify", sublabel: "IsSup / Abstain", x: 640, y: 56, width: 168, treatment: "backend", tag: "VERIFY" }
+  ]}
+  edges={[
+    { id: "e1", from: "ret", to: "grade", label: "DOCS", kind: "primary" },
+    { id: "e2", from: "grade", to: "fix", label: "BAD / AMBIG", kind: "dashed" },
+    { id: "e3", from: "fix", to: "verify", label: "SAFE CONTEXT", kind: "primary" },
+    { id: "e4", from: "grade", to: "verify", label: "PASS DIRECT", kind: "primary" }
+  ]}
+  steps={[
+    {
+      title: "១. retrieve_node: ទាញបេក្ខជនដំបូង",
+      description: "ទាញ Top-K chunks ពី Vector/Hybrid store រួចរក្សាទុកក្នុង LangGraph State។",
+      activeNodes: ["ret"],
+      activeEdges: [],
+      badge: "Node 1 · Retrieve"
+    },
+    {
+      title: "២. grade_docs_node: វាយតម្លៃគុណភាពបេក្ខជន",
+      description: "Cross-Encoder / Lightweight Grader ចាត់ថ្នាក់ជា CORRECT, AMBIGUOUS ឬ INCORRECT ហើយលុប Off-topic sentences (Decompose-then-Recompose)។",
+      activeNodes: ["ret", "grade"],
+      activeEdges: ["e1"],
+      badge: "Node 2 · Grade"
+    },
+    {
+      title: "៣. Conditional Edge -> rewrite_or_fallback",
+      description: "បើ INCORRECT និង retry_count < max_rewrites, Rewrite Query រួចស្វែងរកក្នុង Fallback Store; បើអស់ Retry -> Abstain ដោយសុវត្ថិភាព។",
+      activeNodes: ["grade", "fix"],
+      activeEdges: ["e2"],
+      badge: "Node 3 · Correct"
+    },
+    {
+      title: "៤. generate_verify: បង្កើតចម្លើយ និងពិនិត្យ IsSupported",
+      description: "សរសេរចម្លើយផ្អែកលើ Refined Context ហើយផ្ទៀងផ្ទាត់ Support Check មុនបញ្ជូនទៅ User។",
+      activeNodes: ["fix", "verify"],
+      activeEdges: ["e3"],
+      badge: "Node 4 · Verify"
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+- **CRAG (Yan et al., 2024)**:
+  - `CORRECT`: កាត់ Knowledge Strips (រក្សាតែប្រយោគពាក់ព័ន្ធ) រួច Generate។
+  - `INCORRECT`: បោះបង់ Docs ដើមទាំងអស់, Rewrite Query + Fallback search។
+  - `AMBIGUOUS`: ផ្សំ Filtered Internal Docs + Rewritten Fallback។
+- **Self-RAG (Asai et al., 2023)**: ត្រួតពិនិត្យ `Retrieve` -> `IsRel` -> `IsSup` (Hallucination check) -> `IsUse` (Utility)។
+- **Production Latency Optimization**: ប្រើ Cross-Encoder / BGE Reranker ($\approx 40\text{ ms}$) ជំនួស LLM Call សម្រាប់ Grading ដើម្បីកាត់បន្ថយ Latency ពី `1.5s` មក `45 ms`!
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **`langgraph` (`StateGraph`, `START`, `END`, `add_conditional_edges`)**: រចនា Cyclic Self-Correction Graph ជាមួយ `TypedDict` State។
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+uv init crag-langgraph-lab --python 3.12
+cd crag-langgraph-lab
+uv add langgraph langchain-core pydantic pytest
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+កូដខាងក្រោមបង្កើត **Runnable LangGraph `StateGraph`** ពិតប្រាកដសម្រាប់ CRAG ជាមួយ Retry Cap guardrails និង Safe Abstention៖
+
+```python
+from __future__ import annotations
+
+from typing import Literal, TypedDict
+from langgraph.graph import END, START, StateGraph
+
+
+class CRAGState(TypedDict):
+    query: str
+    rewritten_query: str
+    docs: list[str]
+    grade: Literal["CORRECT", "AMBIGUOUS", "INCORRECT"]
+    retries: int
+    max_rewrites: int
+    answer: str
+
+
+CORPUS = {
+    "policy_leave": "Full-time staff receive 18 days annual leave per year.",
+    "policy_shipping": "Domestic shipping takes 2 to 3 business days.",
+}
+FALLBACK_KB = {
+    "refund_guide": "Refund requests are approved within 14 days of purchase receipt.",
+}
+
+
+def grade_overlap(query: str, docs: list[str]) -> Literal["CORRECT", "AMBIGUOUS", "INCORRECT"]:
+    q_terms = {t for t in query.lower().split() if len(t) >= 3}
+    if not q_terms or not docs:
+        return "INCORRECT"
+    best = max(len(q_terms & set(d.lower().replace(".", "").split())) / len(q_terms) for d in docs)
+    if best >= 0.45:
+        return "CORRECT"
+    if best >= 0.25:
+        return "AMBIGUOUS"
+    return "INCORRECT"
+
+
+def retrieve_node(state: CRAGState) -> dict:
+    q = state.get("rewritten_query") or state["query"]
+    if "shipping" in q.lower():
+        hits = [CORPUS["policy_shipping"]]
+    elif "leave" in q.lower():
+        hits = [CORPUS["policy_leave"]]
+    elif "refund" in q.lower() and state["retries"] > 0:
+        hits = [FALLBACK_KB["refund_guide"]]
+    else:
+        hits = [CORPUS["policy_shipping"]]  # Simulate poor initial hit for refund
+    return {"docs": hits}
+
+
+def grade_node(state: CRAGState) -> dict:
+    q = state.get("rewritten_query") or state["query"]
+    return {"grade": grade_overlap(q, state["docs"])}
+
+
+def rewrite_node(state: CRAGState) -> dict:
+    q = state["query"]
+    rewritten = "refund requests purchase receipt guide" if "money back" in q.lower() or "refund" in q.lower() else q
+    return {"rewritten_query": rewritten, "retries": state["retries"] + 1}
+
+
+def generate_node(state: CRAGState) -> dict:
+    if state["grade"] == "INCORRECT":
+        return {"answer": "ABSTAIN: No supporting documents found after correction retries."}
+    return {"answer": f"Grounded Answer ({state['grade']}): {' | '.join(state['docs'])}"}
+
+
+def route_after_grade(state: CRAGState) -> Literal["rewrite", "generate"]:
+    if state["grade"] in {"INCORRECT", "AMBIGUOUS"} and state["retries"] < state["max_rewrites"]:
+        return "rewrite"
+    return "generate"
+
+
+def build_crag_graph():
+    builder = StateGraph(CRAGState)
+    builder.add_node("retrieve", retrieve_node)
+    builder.add_node("grade_docs", grade_node)
+    builder.add_node("rewrite", rewrite_node)
+    builder.add_node("generate", generate_node)
+
+    builder.add_edge(START, "retrieve")
+    builder.add_edge("retrieve", "grade_docs")
+    builder.add_conditional_edges("grade_docs", route_after_grade, {"rewrite": "rewrite", "generate": "generate"})
+    builder.add_edge("rewrite", "retrieve")
+    builder.add_edge("generate", END)
+    return builder.compile()
+
+
+if __name__ == "__main__":
+    graph = build_crag_graph()
+    result = graph.invoke(
+        {
+            "query": "How do I get refund money back?",
+            "rewritten_query": "",
+            "docs": [],
+            "grade": "INCORRECT",
+            "retries": 0,
+            "max_rewrites": 2,
+            "answer": "",
+        }
+    )
+    print("CRAG Final State:", result)
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run python crag_graph.py
+```
+
+*Illustrative Output:*
+```text
+CRAG Final State: {'query': 'How do I get refund money back?', 'rewritten_query': 'refund requests purchase receipt guide', 'docs': ['Refund requests are approved within 14 days of purchase receipt.'], 'grade': 'CORRECT', 'retries': 1, 'max_rewrites': 2, 'answer': 'Grounded Answer (CORRECT): Refund requests are approved within 14 days of purchase receipt.'}
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+# test_crag_graph.py
+from crag_graph import build_crag_graph
+
+
+def test_crag_rewrites_and_recovers_on_poor_initial_retrieval() -> None:
+    graph = build_crag_graph()
+    res = graph.invoke(
+        {
+            "query": "How do I get refund money back?",
+            "rewritten_query": "",
+            "docs": [],
+            "grade": "INCORRECT",
+            "retries": 0,
+            "max_rewrites": 2,
+            "answer": "",
+        }
+    )
+    assert res["retries"] == 1
+    assert res["grade"] == "CORRECT"
+    assert "14 days" in res["answer"]
+
+
+def test_crag_abstains_when_max_rewrites_exhausted() -> None:
+    graph = build_crag_graph()
+    res = graph.invoke(
+        {
+            "query": "Explain quantum warp engines",
+            "rewritten_query": "",
+            "docs": [],
+            "grade": "INCORRECT",
+            "retries": 0,
+            "max_rewrites": 1,
+            "answer": "",
+        }
+    )
+    assert res["retries"] == 1
+    assert res["answer"].startswith("ABSTAIN:")
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **Infinite Correction Loop ក្នុង LangGraph**: ភ្លេចពិនិត្យ `retries < max_rewrites` ក្នុង `route_after_grade` ធ្វើឱ្យ Graph រត់ដល់ `GraphRecursionError`! ត្រូវដាក់ `max_rewrites = 2` ជានិច្ច។
+2. **ទុក Chunks `INCORRECT` លាយជាមួយ Fallback Chunks**: ពេល `grade == "INCORRECT"` ត្រូវជំនួស `docs` ទាំងស្រុង (Replace) មិនមែន Append លើ Noise ចាស់ទេ។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Fast Grading**: ប្រើ `bge-reranker` threshold ឬ Small Classifier ($< 50\text{ ms}$) ជំនួស LLM Grader ធំ។
+- **Recursion Limit**: កំណត់ `graph.invoke(state, config={"recursion_limit": 12})` ជាខ្សែការពារកម្រិត Runtime។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. បន្ថែម `post_verify_node` (Self-RAG `IsSupported` check) មុន `END` ដើម្បីចាប់ប្រយោគដែលគ្មានប្រភពក្នុង `docs`។
+2. ពន្យល់ពីអ្វីដែលកើតឡើងប្រសិនបើ `grade_overlap` ជួប `int_05: "Purchase receipts are sent via email."` សម្រាប់សំណួរ `"How do I get my money back after purchase?"`។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    - `q_terms` មាន ៦ ពាក្យសំខាន់, ត្រូវតែ `purchase` មួយ ($1/6 \approx 0.167 \lt 0.25$) ដូច្នេះ Grader សម្គាល់ជា **`INCORRECT`** ដោយត្រឹមត្រូវ ការពារ False-positive passage។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="11-agentic-rag-engineering/self-rag-and-crag"
+  questions={[
+    {
+      id: "q1",
+      prompt: "តើអ្វីជាភាពខុសគ្នាស្នូលរវាង Corrective RAG (CRAG) និង Naive RAG?",
+      options: [
+        "CRAG មិនប្រើ Vector Database ទេ",
+        "CRAG វាយតម្លៃគុណភាពឯកសារដែលទាញបាន (Correct/Ambiguous/Incorrect) មុន Generation ហើយចេះ Rewrite ឬ Fallback បើឯកសារមិនល្អ",
+        "CRAG ប្រើ Chunk Size ធំជាង 10,000 tokens",
+        "CRAG មិនអនុញ្ញាតឱ្យប្រើ Query Rewriting ទេ"
+      ],
+      correctIndex: 1,
+      explanation: "CRAG បញ្ចូល Relevance Grader និង Corrective Actions នៅចន្លោះ Retrieval និង Generation។"
+    },
+    {
+      id: "q2",
+      prompt: "ក្នុង CRAG នៅពេល Grader ផ្តល់លទ្ធផល 'INCORRECT' លើគ្រប់ឯកសារក្នុង Vector DB តើជំហានបន្ទាប់គួរធ្វើអ្វី?",
+      options: [
+        "ប្រាប់ LLM ឱ្យទាយចម្លើយពី Parametric Memory",
+        "បោះចោលឯកសារមិនពាក់ព័ន្ធទាំងនោះ Rewrite សំណួរ និង Fallback ទៅប្រភពបន្ថែម (ឬ Abstain បើអស់ Retry)",
+        "បង្កើន Temperature ដល់ 1.5",
+        "រក្សាទុកឯកសារខុសទាំងនោះហើយសង្ខេបវា"
+      ],
+      correctIndex: 1,
+      explanation: "ការបោះបង់ Irrelevant Chunks ការពារ Noise Poisoning ហើយ Rewrite + Fallback ផ្តល់ឱកាសរកព័ត៌មានពិតមុននឹង Abstain។"
+    },
+    {
+      id: "q3",
+      prompt: "តើ Reflection Check ណាមួយក្នុង Self-RAG ដែលទទួលខុសត្រូវចាប់ Hallucination បន្ទាប់ពី LLM សរសេរចម្លើយរួច?",
+      options: [
+        "Retrieve Decision",
+        "IsSupported (Support / Faithfulness Verification ធៀបនឹង Context)",
+        "Token Fertility Check",
+        "Embedding Norm Check"
+      ],
+      correctIndex: 1,
+      explanation: "IsSupported ផ្ទៀងផ្ទាត់ថាចម្លើយរបស់ LLM ត្រូវបានគាំទ្រដោយភស្តុតាងក្នុង Retrieved Chunks ឬអត់។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើ CRAG និង Self-RAG បន្ថែម Latency ប៉ុន្មាន ហើយធ្វើដូចម្តេចកាត់បន្ថយវា?">
+    បើប្រើ LLM Grader + Critic ទាំងពីរអាចបន្ថែម `1–3s`។ ក្នុង Production គេប្រើ **BGE Cross-Encoder (~40 ms)** សម្រាប់ CRAG Grader និងប្រើ `IsSupported` Critic តែលើ High-risk answers ឬ Async post-check។
+  </Accordion>
+  <Accordion title="២. តើ 'Knowledge Refinement (Decompose-then-Recompose)' ខុសពី Sentence Compression ធម្មតាដូចម្តេច?">
+    Knowledge Refinement វាយតម្លៃ Knowledge Strips នីមួយៗដាច់ដោយឡែកធៀបនឹង Query បន្ទាប់ពី Grading ហើយរក្សាទុកតែ Strips ដែលឆ្លង Threshold។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **LangGraph CRAG StateGraph** ជួសជុល Poor Retrieval មុន Generation និងកម្រិត `max_rewrites` ដើម្បីការពារ Infinite Loops។
+- ឯកសារយោង៖ [LangGraph Corrective RAG Tutorial](https://langchain-ai.github.io/langgraph/tutorials/rag/langgraph_crag/), [CRAG Paper](https://arxiv.org/abs/2401.15884)

@@ -1,0 +1,321 @@
+---
+title: 13.3 SSE Streaming Citations & Chat History
+description: ការប្រើ fetch ReadableStream Parse SSE Events (sources/delta/abstain/error/done) ក្នុង React, AbortController Cancellation, Citation Drawer និង Chat Persistence។
+---
+
+<LessonProgress
+  lessonId="13-fullstack-rag-engineering/streaming-citations-and-chat-history"
+  lessonTitle="Module 13 · Lesson 3: SSE Streaming Citations & Chat History"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- ពន្យល់ពីមូលហេតុដែល `EventSource` របស់ Browser មិនអាចប្រើជាមួយ **`POST /chat/stream`** + Custom Headers/Body បាន ហើយត្រូវប្រើ **`fetch` + `ReadableStream` + `TextDecoder` Line Buffer** ជំនួស។
+- អនុវត្ត **Chunk-Boundary-Safe SSE Frame Parser** (ដោះស្រាយបញ្ហា JSON បែកកណ្តាល TCP packet ឬ UTF-8 multi-byte split លើអក្សរខ្មែរ!)។
+- បន្ថែម **`AbortController`** Stop Generation button និង **Chat History Persistence** ជាមួយ Optimistic message list។
+- សរសេរ TypeScript tests ផ្ទៀងផ្ទាត់ការ Parse SSE chunks ដែលបែកពាក់កណ្តាល។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+Developer ថ្មីតែងសរសេរ `const payload = JSON.parse(chunk.replace("data: ", ""))` នៅក្នុង `reader.read()` loop។ ក្នុង Production ២ បញ្ហាកើតឡើងភ្លាមៗ៖
+1. TCP packet កាត់ JSON តែ ១ កំណាត់ (`data: {"text": "សួ` នៅ chunk ទី ១ និង `ស្តី"}\n\n` នៅ chunk ទី ២) -> `JSON.parse` ផ្ទុះ Crash!
+2. តួអក្សរខ្មែរ (3 bytes UTF-8) ត្រូវបានកាត់កណ្តាលប្រសិនបើភ្លេច `decoder.decode(value, { stream: true })` -> ចេញសញ្ញា `` ។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m13-sse-client"
+  title="Client-Side SSE ReadableStream Pipeline (Post-Capable)"
+  objective="បំលែង Byte Chunks ពី FastAPI SSE ទៅជា Sources, Streaming Tokens និង Persisted Chat History ដោយគ្មាន UTF-8/Frame bugs។"
+  origin="SSE CLIENT PARSER"
+  nodes={[
+    { id: "post", label: "fetch POST + Abort", sublabel: "Body JSON + signal", x: 48, y: 56, treatment: "external", tag: "POST" },
+    { id: "dec", label: "TextDecoder(stream)", sublabel: "Preserve Khmer UTF-8", x: 304, y: 56, treatment: "backend", tag: "UTF-8" },
+    { id: "buf", label: "Frame Buffer (\\n\\n)", sublabel: "Complete SSE events", x: 560, y: 56, treatment: "focal", tag: "BUFFER" },
+    { id: "ui", label: "React State & UI", sublabel: "Sources -> Tokens -> Done", x: 816, y: 56, treatment: "input", tag: "UI" }
+  ]}
+  edges={[
+    { id: "e1", from: "post", to: "dec", label: "UINT8ARRAY", kind: "link" },
+    { id: "e2", from: "dec", to: "buf", label: "BUFFERED STR", kind: "primary" },
+    { id: "e3", from: "buf", to: "ui", label: "SSE EVENTS", kind: "primary" }
+  ]}
+  steps={[
+    {
+      title: "១. POST /api/v1/chat/stream ជាមួយ AbortController",
+      description: "ផ្ញើ query + session_id ក្នុង Body ហើយភ្ជាប់ signal ដើម្បីឱ្យប៊ូតុង Stop អាចផ្តាច់ Stream ភ្លាម។",
+      activeNodes: ["post", "dec"],
+      activeEdges: ["e1"],
+      badge: "Step 1 · POST Stream"
+    },
+    {
+      title: "២. TextDecoder({ stream: true })",
+      description: "រក្សា Byte ដែលនៅសល់នៃតួអក្សរខ្មែរ 3-byte UTF-8 មិនឱ្យខូចនៅព្រំដែន Chunk។",
+      activeNodes: ["dec", "buf"],
+      activeEdges: ["e2"],
+      badge: "Step 2 · UTF-8 Safe"
+    },
+    {
+      title: "៣. Split តាម '\\n\\n' & Dispatch Events",
+      description: "ទទួលបាន event: sources (បើកបន្ទះ Citations ភ្លាម), event: delta (បន្តពាក្យ), event: abstain/error/done។",
+      activeNodes: ["buf", "ui"],
+      activeEdges: ["e3"],
+      badge: "Step 3 · Frame Dispatch"
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+1. **`EventSource` Limitations**: Native `EventSource` គាំទ្រតែ HTTP **`GET`** ហើយមិនអាចផ្ញើ JSON Body ធំៗ ឬ Custom Auth Headers ទេ។ ដូច្នេះ RAG UI ត្រូវប្រើ `fetch(..., { method: "POST", signal })` + `response.body.getReader()`។
+2. **Line/Frame Buffer Invariant**: SSE Frame មួយបញ្ចប់ដោយ `\n\n` (blank line)។ បំណែកចុងក្រោយដែលគ្មាន `\n\n` ត្រូវទុកក្នុង `buffer` សម្រាប់ Iteration បន្ទាប់។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **Web Streams API (`ReadableStreamDefaultReader`) + `TextDecoder("utf-8")`**
+- **`AbortController`** + **TanStack Query `invalidateQueries`** ពេល Stream `done` ដើម្បី Sync saved PostgreSQL Chat History។
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+# Built into modern Browsers + React + TypeScript + Zod (គ្មាន library បន្ថែមចាំបាច់ទេ!)
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```ts
+// lib/sse-parser.ts
+export interface ParsedSSEFrame {
+  event: string;
+  data: string;
+}
+
+/**
+ * Stateful SSE frame parser safe against arbitrary TCP packet splits and partial lines.
+ */
+export class SSEFrameParser {
+  private buffer = "";
+
+  feed(chunkText: string): ParsedSSEFrame[] {
+    // Normalize CRLF to LF for cross-proxy compatibility
+    this.buffer += chunkText.replace(/\r\n/g, "\n");
+    const frames: ParsedSSEFrame[] = [];
+
+    let boundary = this.buffer.indexOf("\n\n");
+    while (boundary !== -1) {
+      const rawBlock = this.buffer.slice(0, boundary);
+      this.buffer = this.buffer.slice(boundary + 2);
+
+      let eventName = "message";
+      const dataLines: string[] = [];
+      for (const line of rawBlock.split("\n")) {
+        if (line.startsWith("event:")) {
+          eventName = line.slice(6).trim();
+        } else if (line.startsWith("data:")) {
+          dataLines.push(line.slice(5).trimStart());
+        }
+      }
+      if (dataLines.length > 0) {
+        frames.push({ event: eventName, data: dataLines.join("\n") });
+      }
+      boundary = this.buffer.indexOf("\n\n");
+    }
+    return frames;
+  }
+}
+```
+
+```ts
+// hooks/use-rag-stream.ts
+import { SSEFrameParser } from "@/lib/sse-parser";
+
+export async function streamRagQuestion(
+  params: { sessionId: string; query: string; signal: AbortSignal },
+  handlers: {
+    onSources: (sources: Array<{ chunk_id: string; score: number }>) => void;
+    onDelta: (text: string) => void;
+    onAbstain: (msg: string) => void;
+    onError: (msg: string) => void;
+    onDone: () => void;
+  }
+) {
+  const res = await fetch("/api/v1/chat/stream", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify({ session_id: params.sessionId, query: params.query }),
+    signal: params.signal,
+  });
+
+  if (!res.ok || !res.body) {
+    throw new Error(`Stream failed (${res.status})`);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  const parser = new SSEFrameParser();
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const text = decoder.decode(value, { stream: true });
+    for (const frame of parser.feed(text)) {
+      const payload = JSON.parse(frame.data);
+      if (frame.event === "sources") handlers.onSources(payload.sources);
+      else if (frame.event === "delta") handlers.onDelta(payload.text);
+      else if (frame.event === "abstain") handlers.onAbstain(payload.message);
+      else if (frame.event === "error") handlers.onError(payload.message);
+      else if (frame.event === "done") handlers.onDone();
+    }
+  }
+  const trailing = decoder.decode();
+  if (trailing) {
+    for (const frame of parser.feed(trailing + "\n\n")) {
+      if (frame.event === "done") handlers.onDone();
+    }
+  }
+}
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+ពេល User ចុច Send:
+1. Sources badges (`[hr-policy#c1]`) បង្ហាញឡើងភ្លាម (~40 ms)។
+2. Tokens (`"គោលការណ៍ឈប់សម្រាក..."`) ហូរចូលដោយមិនខូចតួអក្សរខ្មែរ។
+3. ចុច "Stop" នឹងហៅ `abortController.abort()` ហើយ FastAPI បញ្ឈប់ LLM generation ភ្លាម។
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```ts
+// tests/sse-parser.test.ts
+import assert from "node:assert/strict";
+import test from "node:test";
+import { SSEFrameParser } from "../lib/sse-parser";
+
+test("SSEFrameParser reassembles split JSON and Khmer UTF-8 strings across packets", () => {
+  const parser = new SSEFrameParser();
+  // Packet 1 cuts mid-frame and mid-JSON
+  const p1 = parser.feed('event: delta\ndata: {"text": "សួ');
+  assert.equal(p1.length, 0);
+
+  // Packet 2 completes frame 1 and starts frame 2
+  const p2 = parser.feed('ស្តី"}\n\nevent: done\n');
+  assert.equal(p2.length, 1);
+  assert.equal(p2[0].event, "delta");
+  assert.deepEqual(JSON.parse(p2[0].data), { text: "សួស្តី" });
+
+  // Packet 3 completes frame 2
+  const p3 = parser.feed('data: {"abstained": false}\n\n');
+  assert.equal(p3.length, 1);
+  assert.equal(p3[0].event, "done");
+});
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **ភ្លេច `{ stream: true }` ក្នុង `decoder.decode(value, { stream: true })`**: តួអក្សរខ្មែរ 3-byte UTF-8 ដែលបែកកណ្តាល chunk នឹងក្លាយជា ``!
+2. **សន្មត់ 1 `reader.read()` = 1 SSE Event**: Network buffers អាចបំបែក ឬផ្គុំ Events ២–៣ ចូលគ្នាក្នុង chunk តែ ១ ។ ត្រូវប្រើ `SSEFrameParser` (`\n\n`) ជានិច្ច។
+3. **ភ្លេច Handle `AbortError`**: ពេល User ចុច Stop, `fetch` បោះ `DOMException("AbortError")` — កុំបង្ហាញ Error banner ក្រហមលើ UI; ចាត់ទុកជា Graceful user cancellation!
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **History Hydration**: ពេល SSE `done`, Persist assistant message + citations ក្នុង PostgreSQL នៅ Backend ហើយ UI អាច `invalidateQueries` Chat session ដើម្បីឱ្យ Refresh page នៅឃើញប្រវត្តិសន្ទនា និង Citations ពេញលេញ។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. បន្ថែម `Auto-Scroll Guard`: បើ User Scroll ឡើងលើដើម្បីអាន Citations ចាស់ៗ, កុំបង្ខំ Scroll ចុះបាតអេក្រង់រាល់ Token delta (Scroll តែពេល User នៅក្បែរបាតអេក្រង់ `< 80px` ប៉ុណ្ណោះ)។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    ```ts
+    const el = scrollContainerRef.current;
+    if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 80) {
+      el.scrollTop = el.scrollHeight;
+    }
+    ```
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="13-fullstack-rag-engineering/streaming-citations-and-chat-history"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជា Production RAG Frontend ប្រើ fetch() + ReadableStream ជំនួស Native Browser EventSource?",
+      options: [
+        "EventSource គាំទ្រតែ GET និងមិនអាចផ្ញើ JSON Body (query, filters, history) ឬ Custom Auth Headers បានងាយទេ",
+        "EventSource មិនគាំទ្រ JSON ទេ",
+        "ReadableStream មិនត្រូវការ Server ទេ",
+        "EventSource ដំណើរការតែលើ Firefox"
+      ],
+      correctIndex: 0,
+      explanation: "RAG endpoints ត្រូវការ POST JSON payloads និង Auth credentials ដែល Native EventSource មិនគាំទ្រ។"
+    },
+    {
+      id: "q2",
+      prompt: "ហេតុអ្វីត្រូវហៅ decoder.decode(value, { stream: true }) ពេលអាន SSE chunks អក្សរខ្មែរ?",
+      options: [
+        "ដើម្បីបង្កើនល្បឿន Network",
+        "ព្រោះអក្សរខ្មែរប្រើ 3 bytes ក្នុង UTF-8 ហើយ TCP chunk អាចកាត់ចំកណ្តាល Character នោះ; stream: true រក្សា Trailing bytes ទុកផ្គុំជាមួយ chunk បន្ទាប់",
+        "ដើម្បីបម្លែង UTF-8 ទៅជា ASCII",
+        "ដើម្បីបិទ AbortController"
+      ],
+      correctIndex: 1,
+      explanation: "គ្មាន { stream: true } bytes ដែលបែកកណ្តាល UTF-8 character នឹងក្លាយជា Replacement character () ភ្លាម។"
+    },
+    {
+      id: "q3",
+      prompt: "ពេល User ចុច 'Stop Generating' (abortController.abort()) តើ UI គួរដោះស្រាយ DOMException 'AbortError' យ៉ាងដូចម្តេច?",
+      options: [
+        "បង្ហាញ Crash modal ពណ៌ក្រហម",
+        "ចាប់ AbortError ដោយស្ងប់ស្ងាត់ រក្សា Partial answer ដែលទទួលបាន និងមិនបង្ហាញ Error failure banner",
+        "Retry request ៥ ដងដោយស្វ័យប្រវត្តិ",
+        "លុប Chat History ទាំងអស់"
+      ],
+      correctIndex: 1,
+      explanation: "AbortError គឺជាចេតនារបស់ User បញ្ឈប់ Stream មិនមែន Server failure ឡើយ។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើអ្នករក្សា Smooth Rendering យ៉ាងដូចម្តេចពេល OpenRouter Stream 120 tokens/second?">
+    កុំឱ្យ Markdown parser + Syntax highlighter re-parse 2,000 lines ១២០ ដងក្នុង ១ វិនាទី — ប្រើ Memoized message list (មានតែ Last streaming message ប៉ុណ្ណោះដែល Re-render) និង `requestAnimationFrame` batching បើចាំបាច់។
+  </Accordion>
+  <Accordion title="២. តើធ្វើដូចម្តេចទើប Refresh browser នៅឃើញ Citation Cards ដដែល?">
+    Backend រក្សា `citations_json` ភ្ជាប់ជាមួយ Assistant message row ក្នុង PostgreSQL `chat_messages` table ហើយ `GET /sessions/{id}` ត្រឡប់ទិន្នន័យពេញលេញ។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **`fetch POST` + `TextDecoder({ stream: true })` + `SSEFrameParser` + `AbortController`** ផ្តល់ Streaming UI ដែលគ្មាន UTF-8 corruption ឬ Frame split bugs។
+- ឯកសារយោង៖ [MDN Streams API](https://developer.mozilla.org/en-US/docs/Web/API/Streams_API), [MDN AbortController](https://developer.mozilla.org/en-US/docs/Web/API/AbortController)

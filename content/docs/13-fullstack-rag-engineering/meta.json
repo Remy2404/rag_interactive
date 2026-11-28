@@ -1,0 +1,10 @@
+{
+  "title": "13. Full-Stack RAG Engineering",
+  "pages": [
+    "index",
+    "nextjs-shadcn-and-rag-ui",
+    "tanstack-query-forms-and-zod",
+    "streaming-citations-and-chat-history",
+    "admin-kb-workflow-and-rbac"
+  ]
+}

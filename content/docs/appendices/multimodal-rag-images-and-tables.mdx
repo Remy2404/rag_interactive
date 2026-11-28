@@ -1,0 +1,232 @@
+---
+title: "Specialization B1: Multimodal RAG & ColPali"
+description: "ឯកទេសកម្រិតខ្ពស់៖ ការប្រៀបធៀប Image-Captioning Pipeline ទល់នឹង Visual Late-Interaction Retrieval (ColPali) និង VLM Grounding"
+---
+
+<LessonProgress
+  lessonId="appendices/multimodal-rag-images-and-tables"
+  lessonTitle="Specialization B1 · Multimodal RAG: Vision Encoders & ColPali"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀនឯកទេសនេះ អ្នកនឹងអាច៖
+
+- ពន្យល់មូលហេតុដែល Text-only Parsers បរាជ័យលើតារាងស្មុគស្មាញ គំនូសតាង (Charts) និងស្លាយបច្ចេកទេស។
+- ប្រៀបធៀប **Image-Captioning**, **Single-Vector CLIP/SigLIP** និង **ColPali (Late-Interaction MaxSim)**។
+- គណនា **Multi-Vector MaxSim Score** និងទំហំ **Binary Quantization**។
+- រចនា **VLM Grounding Payload** ដែលបញ្ជូនទំព័រ PDF ជារូបភាព High-DPI ទៅ Vision-Language Model។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+របាយការណ៍ហិរញ្ញវត្ថុ សៀវភៅណែនាំម៉ាស៊ីន និងឯកសារ Scan មានត្រាឬគំនូសតាង Bar/Line Charts ដែលតម្លៃពិតស្ថិតនៅលើរូបភាព និង Legend។ ការប្រើ Text OCR តែមួយមុខធ្វើឱ្យតារាងរលាយ ហើយ Charts បាត់បង់ទាំងស្រុង (Zero Recall)។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="app-colpali-vlm"
+  title="ColPali Visual Retrieval & VLM Grounding Pipeline"
+  objective="បង្ហាញលំហូរ ៤ ដំណាក់កាលពីទំព័រ PDF រហូតដល់ Late-Interaction MaxSim និង VLM Citation។"
+  origin="COLPALI VLM"
+  nodes={[
+    { id: "render", label: "PDF -> Image", sublabel: "Patch Grid (32x32)", x: 48, y: 56, treatment: "input", tag: "PAGE" },
+    { id: "vlm_enc", label: "Vision Encoder", sublabel: "Patch Embeddings P", x: 304, y: 56, treatment: "backend", tag: "VLM ENC" },
+    { id: "maxsim", label: "MaxSim Scorer", sublabel: "Token x Patch Match", x: 560, y: 56, treatment: "focal", tag: "MAXSIM" },
+    { id: "vlm_gen", label: "VLM Generator", sublabel: "Read Page + Cite", x: 816, y: 56, treatment: "external", tag: "VLM" },
+  ]}
+  edges={[
+    { id: "e1", from: "render", to: "vlm_enc", label: "PAGE PATCHES" },
+    { id: "e2", from: "vlm_enc", to: "maxsim", label: "MULTI-VECTORS", kind: "primary" },
+    { id: "e3", from: "maxsim", to: "vlm_gen", label: "TOP-K PAGES", kind: "link" },
+  ]}
+  steps={[
+    { id: "s1", title: "Render ទំព័រ PDF ជារូបភាព", explanation: "បំបែកទំព័រ PDF ជាក្រឡា Patch Grid 1,024 patches ដោយមិនបាត់រចនាសម្ព័ន្ធតារាង។", activeNodeIds: ["render"], activeEdgeIds: [], formula: "Page(PDF) → Image → N_p = 1,024 patches" },
+    { id: "s2", title: "បង្កើត Multi-Vector Index", explanation: "Vision Encoder បង្កើតវ៉ិចទ័រ 128-dim សម្រាប់គ្រប់ Patch។", activeNodeIds: ["render", "vlm_enc"], activeEdgeIds: ["e1"], formula: "P_doc ∈ ℝ^(N_p × 128)" },
+    { id: "s3", title: "គណនា MaxSim", explanation: "Query Token នីមួយៗផ្គូផ្គង Patch ដែលដូចបំផុតលើទំព័រ រួចបូកបញ្ចូលគ្នា។", activeNodeIds: ["vlm_enc", "maxsim"], activeEdgeIds: ["e2"], formula: "Score(q, d) = ∑_i max_j (q_i · p_j)" },
+    { id: "s4", title: "VLM Vision Grounding", explanation: "បញ្ជូន Top-K Page Images ផ្ទាល់ទៅ VLM ដើម្បីអានតួលេខ និងភ្ជាប់ [Page N]។", activeNodeIds: ["maxsim", "vlm_gen"], activeEdgeIds: ["e3"], formula: "Answer = VLM(query, [Page_3_img])" },
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+$$
+\text{MaxSim}(Q, D) = \sum_{i=1}^{m} \max_{j \in \{1,\dots,n\}} \left(\mathbf{q}_i^\top \mathbf{p}_j\right)
+$$
+
+<AnimatedExplainer
+  title="ការគណនា ColPali Late-Interaction MaxSim តាមជំហាន"
+  objective="មើលរបៀបដែល Query Token នីមួយៗស្វែងរក Visual Patch ដែលដូចបំផុតលើទំព័រ PDF។"
+  origin="exact-math"
+  steps={[
+    { id: "m1", title: "Step 1: Tokenize Query", explanation: "សំណួរត្រូវបម្លែងជា 3 unit-normalized vectors: 'Q4', 'revenue', 'chart'។", formula: "Q ∈ ℝ^(3 × d)", inputPreview: "Query: 'Q4 revenue chart'", outputPreview: "N_q = 3 query tokens" },
+    { id: "m2", title: "Step 2: Page 3 (Financial Chart)", explanation: "Token នីមួយៗរកបាន Patch ខ្ពស់ (0.91, 0.88, 0.94)។", formula: "MaxSim(Q, Page 3) = 2.73", inputPreview: "Page 3 patches", outputPreview: "MaxSim = 2.73", visualBars: [{ label: "Q4 patch", value: 0.91, highlight: true }, { label: "revenue patch", value: 0.88, highlight: true }, { label: "chart patch", value: 0.94, highlight: true }] },
+    { id: "m3", title: "Step 3: Page 7 (HR Policy)", explanation: "Page 7 គ្មានតួលេខ ឬ Chart ទេ ដូច្នេះ MaxSim ទាប (0.54)។", formula: "MaxSim(Q, Page 7) = 0.54", inputPreview: "Page 7 patches", outputPreview: "MaxSim = 0.54", visualBars: [{ label: "Page 3", value: 0.91, highlight: true }, { label: "Page 7", value: 0.18, highlight: false }] },
+  ]}
+/>
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **`colpali-engine`**: Visual document retrieval backbone (PaliGemma + Late Interaction)។
+- **Qdrant Multi-Vector + Binary Quantization**: កាត់បន្ថយ Storage ពី `512 KB/page` មក `16 KB/page` (`32x`)។
+- **OpenRouter VLM (`gpt-4o`, `gemini-2.5-pro`, `qwen2.5-vl`)**: អាន Top-K page images ដោយផ្ទាល់។
+
+---
+
+## 6. ការដំឡើង និងបរិស្ថានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+uv venv --python 3.12
+uv pip install colpali-engine qdrant-client pdf2image pytest
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+import base64
+import math
+from pathlib import Path
+from typing import Sequence
+
+
+def normalize(v: Sequence[float]) -> list[float]:
+    norm = math.sqrt(sum(x * x for x in v))
+    if norm == 0.0:
+        raise ValueError("Zero vector cannot be normalized")
+    return [x / norm for x in v]
+
+
+def maxsim_score(query_tokens: Sequence[Sequence[float]], page_patches: Sequence[Sequence[float]]) -> float:
+    return sum(max(sum(x * y for x, y in zip(q, p)) for p in page_patches) for q in query_tokens)
+
+
+def build_vlm_grounding_payload(query: str, page_paths: list[Path]) -> list[dict]:
+    content: list[dict] = [
+        {"type": "text", "text": f"Answer ONLY from attached page images and cite [Page N]. Question: {query}"}
+    ]
+    for path in page_paths:
+        b64 = base64.b64encode(path.read_bytes()).decode("ascii")
+        content.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}", "detail": "high"}})
+    return [{"role": "user", "content": content}]
+
+
+if __name__ == "__main__":
+    q = [normalize([0.95, 0.10, 0.05]), normalize([0.15, 0.96, 0.05])]
+    p3 = [normalize([0.05, 0.05, 0.98]), normalize([0.96, 0.08, 0.02]), normalize([0.12, 0.97, 0.02])]
+    p7 = [normalize([0.05, 0.05, 0.99]), normalize([0.08, 0.04, 0.98])]
+    print(f"Page 3 MaxSim={maxsim_score(q, p3):.3f} | Page 7 MaxSim={maxsim_score(q, p7):.3f}")
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run python colpali_demo.py
+```
+
+*Illustrative Output:*
+
+```text
+Page 3 MaxSim=1.998 | Page 7 MaxSim=0.276
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+def test_maxsim_selects_best_patch_per_token():
+    q = [[1.0, 0.0], [0.0, 1.0]]
+    patches = [[1.0, 0.0], [0.0, 1.0], [0.2, 0.2]]
+    assert maxsim_score(q, patches) == 2.0
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **VLM អានលេខតូចក្នុងតារាងខុស**: ពិនិត្យថា PDF ត្រូវ Render នៅយ៉ាងតិច `144–200 DPI` និងប្រើ `detail="high"`។
+2. **RAM ពេញលឿនលើ ColPali**: បើក Binary Quantization ក្នុង Stage-1 Retrieval រួច Rescore Top-20 ដោយ `float16`។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+ប្រើ **Hybrid Routing**: បញ្ជូនឯកសារអត្ថបទសុទ្ធទៅ Text Hybrid RAG (ថោក/លឿន) និងបញ្ជូនតែ Visual/Chart PDFs ទៅ ColPali + VLM។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+គណនា Storage Footprint សម្រាប់ `5,000` ទំព័រ ($1,024$ patches/page, $d = 128$) ក្រោម `float32` ទល់នឹង `Binary Quantization`។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    - `float32`: `5,000 * 1,024 * 128 * 4 bytes ≈ 2,500 MiB (2.62 GB)`។
+    - `Binary`: `5,000 * 1,024 * (128 / 8) bytes ≈ 78.1 MiB` (កាត់ចុះ **32x**)។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="appendices/multimodal-rag-images-and-tables"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជា ColPali ឈ្នះ Single-Vector CLIP/SigLIP លើទំព័រ PDF មានតារាងតូចៗ?",
+      options: [
+        "ព្រោះ CLIP បង្ហាប់ទំព័រទាំងមូលចូលវ៉ិចទ័រ ១ ខណៈ ColPali រក្សា Patch-level vectors ផ្គូផ្គងតាម Token",
+        "ព្រោះ ColPali ប្រើ Tesseract OCR",
+        "ព្រោះ ColPali មិនប្រើ Neural Network",
+        "ព្រោះ CLIP មិនគាំទ្រ PNG"
+      ],
+      correctIndex: 0,
+      explanation: "Late-interaction MaxSim រក្សា Patch-level embeddings រាប់ពាន់ក្នុង ១ ទំព័រ ដូច្នេះ Query Token ចាប់ជ្រុងតារាងបានច្បាស់។"
+    },
+    {
+      id: "q2",
+      prompt: "ក្នុងស្ថាបត្យកម្ម ColPali តើអ្វីជាតួនាទីរបស់ VLM នៅដំណាក់កាល Generation?",
+      options: [
+        "បង្កើតរូបភាពថ្មី",
+        "អានរូបភាពទំព័រ PDF Top-K ដោយផ្ទាល់ដើម្បីស្រង់តួលេខ និងឆ្លើយភ្ជាប់ Citation",
+        "បម្លែង Binary ទៅ Float32",
+        "លុប ACL metadata"
+      ],
+      correctIndex: 1,
+      explanation: "ColPali ទាញ Top-K page images រួច VLM អានទំព័រទាំងនោះដោយផ្ទាល់ដើម្បីឆ្លើយ។"
+    },
+    {
+      id: "q3",
+      prompt: "ប្រសិនបើសំណួរមាន 3 Tokens ហើយបាន Max Patch Dot Products [0.80, 0.70, 0.90] តើ MaxSim ស្មើប៉ុន្មាន?",
+      options: ["0.80", "0.90", "2.40", "0.504"],
+      correctIndex: 2,
+      explanation: "MaxSim បូកសរុប Maximum Similarity នៃ Token នីមួយៗ៖ 0.80 + 0.70 + 0.90 = 2.40។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើ Image-Captioning Pipeline នៅតែមានប្រយោជន៍ជាង ColPali ពេលណា?">
+    នៅពេលត្រូវការ Memory Footprint តូចបំផុត (១ វ៉ិចទ័រ/រូបភាព) ឬ Generator នៅ Downstream គាំទ្រតែ Text-only LLM។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **ColPali** បម្លែងទំព័រ PDF ជា Patch Multi-Vectors និងប្រើ **MaxSim** ដោយគ្មាន OCR។
+- **Official References**: [ColPali Paper (Faysse et al., 2024)](https://arxiv.org/abs/2407.01449) · [Qdrant Multi-Vector](https://qdrant.tech/documentation/concepts/vectors/#multivectors)

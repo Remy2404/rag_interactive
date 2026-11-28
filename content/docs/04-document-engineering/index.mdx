@@ -1,28 +1,17 @@
 ---
-title: "Module 04: Document Engineering"
-description: "រៀនពីការទាញអត្ថបទពី PDF/HTML/តារាង យុទ្ធសាស្ត្រ Chunking ការបន្ថែម Metadata និង Ingestion Pipelines ដែលអាច Update ឡើងវិញដោយសុវត្ថិភាព។"
+title: Module 04 · Document Engineering
+description: ការ Parse PDF/DOCX/Tables ដោយ Docling, Khmer OCR & Unicode Cleanup, Metadata Enrichment និង Idempotent Ingestion Pipelines
 ---
 
 # Module 04: Document Engineering
 
-**វិស្វកម្មឯកសារ និងការរៀបចំទិន្នន័យ**
-
-រៀនពីការទាញអត្ថបទពី PDF/HTML/តារាង យុទ្ធសាស្ត្រ Chunking ការបន្ថែម Metadata និង Ingestion Pipelines ដែលអាច Update ឡើងវិញដោយសុវត្ថិភាព។
-
-- **រយៈពេលប៉ាន់ស្មាន (Estimated Time)**: ~2.5 hours
-- **តម្រូវការមុន (Prerequisites)**: Module 03: Embedding Engineering
-
-## គោលបំណងសិក្សាប្រចាំម៉ូឌុល (Module Objectives)
-
-- បម្លែងឯកសារស្មុគស្មាញ (PDF មានតារាង, Scanned Khmer docs) ទៅជា Clean Markdown
-- ជ្រើសរើស Chunk Size, Overlap និង Strategy សមស្របតាមប្រភេទឯកសារ
-- រចនា Idempotent Ingestion Pipelines ជាមួយ Content Hashing
+គុណភាពនៃប្រព័ន្ធ RAG ចាប់ផ្តើមពី **Document Engineering** ("Garbage In, Garbage Out")។ ម៉ូឌុលទី ៤ បង្រៀនអ្នកប្រើ **Docling** ដើម្បីបម្លែង PDF/DOCX/Tables ស្មុគស្មាញ និងឯកសារភាសាខ្មែរទៅជា Clean Structured Documents ព្រមទាំងភ្ជាប់ Metadata និង Idempotent Sync (`labs/04-document-engineering`)។
 
 ## បញ្ជីមេរៀន (Lessons in This Module)
 
-| # | Lesson | Status | Time |
+| # | មេរៀន | ស្ថានភាព | រយៈពេល |
 |---|---|---|---|
-| 04.1 | [PDF, Tables & Khmer OCR Parsing](/docs/04-document-engineering/document-parsing-and-ocr) | **Implemented** | 40 min |
-| 04.2 | [Chunking Strategies & Context Overlap](/docs/04-document-engineering/chunking-strategies-and-overlap) | **Implemented** | 40 min |
+| 04.1 | [Docling Document Parsing, PDFs & Khmer OCR](/docs/04-document-engineering/docling-parsing-and-ocr) | **Implemented** | 40 min |
+| 04.2 | [Docling Tables, Sections & Bilingual Normalization](/docs/04-document-engineering/docling-tables-and-layout-serialization) | **Implemented** | 40 min |
 | 04.3 | [Metadata Extraction & Contextual Enrichment](/docs/04-document-engineering/metadata-extraction-and-enrichment) | **Implemented** | 35 min |
 | 04.4 | [Incremental & Idempotent Ingestion Pipelines](/docs/04-document-engineering/incremental-ingestion-pipelines) | **Implemented** | 35 min |

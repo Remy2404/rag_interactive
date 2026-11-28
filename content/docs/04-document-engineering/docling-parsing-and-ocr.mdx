@@ -1,0 +1,264 @@
+---
+title: Docling Document Parsing, PDFs & Khmer OCR
+description: ប្រើប្រាស់ Docling DocumentConverter, Per-page Triage (Native vs Scanned PDF), Multi-column Reading Order និងការសម្អាត Khmer OCR
+---
+
+<LessonProgress
+  lessonId="04-document-engineering/docling-parsing-and-ocr"
+  lessonTitle="Module 04 · Lesson 1: Docling Document Parsing, PDFs & Khmer OCR"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- បែងចែក **Born-Digital PDFs**, **Scanned PDFs** និង **Hybrid PDFs** ដោយ Per-Page Text Density Triage។
+- ប្រើ **Docling (`DocumentConverter`)** ដើម្បីទាញ Multi-column Reading Order និងលុប Repeated Headers/Footers។
+- ដោះស្រាយបញ្ហា **Khmer OCR** (300+ DPI, `khm+eng`, Legacy Limon fonts, Unicode Cleanup)។
+- សរសេរ Layout-Aware Page Triage & Cleaning Pipeline ព្រមទាំង Pytest Verification។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+PDF របាយការណ៍ហិរញ្ញវត្ថុ ២ ជួរឈរ ឬឯកសារច្បាប់ស្កេនខ្មែរ ដែលទាញដោយ Naive Text Extractor នឹងអានបន្ទាត់ឆ្លង Column (លាយចំណូលហិរញ្ញវត្ថុជាមួយគោលការណ៍ HR), បោះចោលជួរតារាង និងបំបែកសញ្ញាជើងអក្សរខ្មែរខូច — ធ្វើឱ្យ RAG ឆ្លើយខុសទាំងស្រុង។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m04-docling-ocr"
+  title="Docling Layout-Aware Parsing & OCR Triage Pipeline"
+  objective="បង្ហាញពីការត្រួតពិនិត្យ Native vs Scanned PDF ការវិភាគប្លង់ តារាង និងការសម្អាត Unicode។"
+  origin="DOCLING PIPELINE"
+  nodes={[
+    { id: "inspect", label: "Page Triage", sublabel: "Per-Page Density", x: 48, y: 56, treatment: "input", tag: "TRIAGE" },
+    { id: "layout", label: "Docling / OCR", sublabel: "Layout + 300DPI", x: 304, y: 56, treatment: "focal", tag: "OCR" },
+    { id: "table", label: "Clean Boilerplate", sublabel: "Strip Headers / MD", x: 560, y: 56, treatment: "backend", tag: "CLEAN" },
+    { id: "md", label: "DoclingDocument", sublabel: "Clean + Provenance", x: 816, y: 56, treatment: "store", tag: "DOC" },
+  ]}
+  edges={[
+    { id: "e1", from: "inspect", to: "layout", label: "ROUTE PAGE", kind: "primary" },
+    { id: "e2", from: "layout", to: "table", label: "BLOCKS" },
+    { id: "e3", from: "table", to: "md", label: "NFC NORMALIZE" },
+  ]}
+  steps={[
+    { id: "s1", title: "Per-Page Text Density Triage", explanation: "ពិនិត្យចំនួនតួអក្សរតាមទំព័រនីមួយៗ; ទំព័រណា < 50 chars ឬមាន Mojibake ត្រូវបើក OCR។", activeNodeIds: ["inspect"], activeEdgeIds: [], formula: "if chars_per_page < 50 → enable OCR" },
+    { id: "s2", title: "Docling Layout Detection", explanation: "កំណត់ Reading Zones (Column 1, Column 2, Table, Heading) ដើម្បីអានតាមលំដាប់ត្រឹមត្រូវ។", activeNodeIds: ["inspect", "layout"], activeEdgeIds: ["e1"], formula: "sort(blocks by column_id, y0)" },
+    { id: "s3", title: "លុប Repeated Boilerplate", explanation: "រក Headers/Footers ដដែលៗនៅគែមទំព័រ (>60% នៃទំព័រ) ហើយលុបចោល។", activeNodeIds: ["layout", "table"], activeEdgeIds: ["e2"], formula: "mask_digits(block) freq >= 0.6 -> drop" },
+    { id: "s4", title: "Khmer Unicode Cleanup & Provenance", explanation: "ធ្វើ NFC normalization, លុប U+200B និងរក្សា page_no សម្រាប់ Citations។", activeNodeIds: ["table", "md"], activeEdgeIds: ["e3"], formula: "unicodedata.normalize('NFC', text)" },
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+<AnimatedExplainer
+  title="ការប្រៀបធៀប Naive Extraction vs Layout-Aware Markdown"
+  objective="សង្កេតមើលពីរបៀបដែល Bounding-box sorting និង Table serialization សង្គ្រោះអត្ថន័យឯកសារ។"
+  origin="simulated-toy"
+  steps={[
+    { id: "raw-boxes", title: "1. Raw PDF Text Boxes", explanation: "Naive extractor sort តាម y0 លាយ Column ឆ្វេង-ស្តាំ។", inputPreview: "Box(x=40,y=100): 'ចំណូល 2025'\nBox(x=320,y=100): 'HR Policy'", outputPreview: "Naive: 'ចំណូល 2025 HR Policy' (ខូច!)" },
+    { id: "column-sort", title: "2. Column-First Reading Order", explanation: "អាន Column ឆ្វេងទាំងអស់សិន ទើបអាន Column ស្តាំ។", formula: "key = (0 if x0 < x_mid else 1, y0)", outputPreview: "Col 1 cleanly separated from Col 2" },
+    { id: "quality-score", title: "3. ផលប៉ះពាល់លើ Retrieval Faithfulness", explanation: "Layout-aware parsing បង្កើនភាពត្រឹមត្រូវលើតារាង និង Multi-column យ៉ាងខ្លាំង។", visualBars: [{ label: "Naive Text Dump", value: 0.42, highlight: false }, { label: "Column-Sorted", value: 0.78, highlight: false }, { label: "Docling Layout-Aware", value: 0.94, highlight: true }] },
+  ]}
+/>
+
+**រង្វាស់គុណភាព OCR (CER)**: $\text{CER} = \frac{S + D + I}{N} \lt 0.03$ សម្រាប់ Production Khmer OCR។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **`docling` (IBM Open-Source)**: Multi-format parser (PDF, DOCX, PPTX, HTML, Images) ដែលផលិត Structured `DoclingDocument` + Reading Order + Tables ដោយ Native។
+- **`pymupdf` (`fitz`)**: Fast CPU page density check មុនបញ្ជូនទៅ Heavy OCR។
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+cd labs/04-document-engineering
+uv sync
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+import re
+import unicodedata
+from dataclasses import dataclass
+from typing import Sequence
+
+
+@dataclass(frozen=True)
+class TextBox:
+    page: int
+    x0: float
+    y0: float
+    text: str
+
+
+def clean_khmer_text(text: str) -> str:
+    # Normalize Khmer combining characters to NFC and collapse redundant whitespace
+    normalized = unicodedata.normalize("NFC", text)
+    normalized = re.sub(r"[ \t]+", " ", normalized)
+    return normalized.strip()
+
+
+def parse_two_column_boxes(
+    boxes: Sequence[TextBox],
+    page_width: float = 600.0,
+    min_repeat_ratio: float = 0.6,
+) -> list[dict[str, object]]:
+    pages = sorted({b.page for b in boxes})
+    num_pages = max(1, len(pages))
+    freq: dict[str, set[int]] = {}
+    for b in boxes:
+        key = re.sub(r"\d+", "#", b.text.strip())
+        freq.setdefault(key, set()).add(b.page)
+
+    boilerplate = {k for k, ps in freq.items() if len(ps) / num_pages >= min_repeat_ratio and num_pages > 1}
+    mid_x = page_width / 2.0
+
+    parsed_pages: list[dict[str, object]] = []
+    for p in pages:
+        page_boxes = [b for b in boxes if b.page == p and re.sub(r"\d+", "#", b.text.strip()) not in boilerplate]
+        ordered = sorted(page_boxes, key=lambda b: (0 if b.x0 < mid_x else 1, b.y0))
+        parsed_pages.append({"page": p, "text": "\n".join(clean_khmer_text(b.text) for b in ordered)})
+    return parsed_pages
+
+
+def convert_with_docling(source_path: str, enable_ocr: bool = False) -> str:
+    from docling.datamodel.base_models import InputFormat
+    from docling.datamodel.pipeline_options import PdfPipelineOptions
+    from docling.document_converter import DocumentConverter, PdfFormatOption
+
+    pdf_opts = PdfPipelineOptions(do_ocr=enable_ocr, do_table_structure=True)
+    converter = DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=pdf_opts)})
+    result = converter.convert(source_path)
+    return result.document.export_to_markdown()
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+cd labs/04-document-engineering
+uv run pytest -v
+```
+
+*Illustrative Output:*
+
+```text
+Page 1 -> Left column lines ordered before right column; repeated footer stripped.
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+def test_two_column_strips_boilerplate_and_preserves_reading_order():
+    boxes = [
+        TextBox(1, 40, 20, "Report - Page 1"),
+        TextBox(1, 40, 100, "Left 1"),
+        TextBox(1, 320, 100, "Right 1"),
+        TextBox(1, 40, 130, "Left 2"),
+        TextBox(2, 40, 20, "Report - Page 2"),
+        TextBox(2, 40, 100, "Page 2 content"),
+    ]
+    res = parse_two_column_boxes(boxes)
+    assert "Report - Page" not in res[0]["text"]
+    assert res[0]["text"].splitlines() == ["Left 1", "Left 2", "Right 1"]
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **Tesseract Khmer OCR មិនស្គាល់អក្សរ**: ត្រូវដំឡើង `khm.traineddata` (`tessdata_best`) និង Render យ៉ាងតិច `300 DPI`។
+2. **Legacy Font Limon (`sRmab;`)**: ត្រូវ Detect ASCII garbage ratio រួច Route ទៅ Limon-to-Unicode converter ឬ OCR/VLM។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Tiered Parsing**: ប្រើ Fast CPU check មុន រួចបើក `do_ocr=True` តែលើទំព័រស្កេនប៉ុណ្ណោះដើម្បីសន្សំ CPU/GPU ក្នុង Celery Workers។
+- កុំ Download External Remote URLs ក្នុង `DocumentConverter` ដោយគ្មាន Allowlist (ការពារ SSRF)។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+គណនា CER សម្រាប់ Khmer OCR Output `"ក្រសួងសេដ្ធកិច្ច"` ធៀបនឹង Ground Truth `"ក្រសួងសេដ្ឋកិច្ច"` ($15$ តួអក្សរ)។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    មាន Substitution $S=1$, $N=15 \implies \text{CER} = 1/15 \approx 6.67\%$ (លើស Threshold 3% គួរ Render DPI ខ្ពស់ជាងមុន)។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="04-document-engineering/docling-parsing-and-ocr"
+  questions={[
+    {
+      id: "q1",
+      prompt: "តើបញ្ហាអ្វីកើតឡើងបើប្រើ Naive PDF Extractor លើ Two-column layout ដោយមិនគិត x0?",
+      options: [
+        "ទំហំ File កើន ១០ ដង",
+        "បន្ទាត់ពី Column ឆ្វេង និងស្តាំលាយបញ្ចូលគ្នា ខូចអត្ថន័យប្រយោគ",
+        "អក្សរក្លាយជា Vector",
+        "Page 1 ត្រូវលុប"
+      ],
+      correctIndex: 1,
+      explanation: "Naive extractor sort តាម y0 មុន x0 ធ្វើឱ្យបន្ទាត់ឆ្លង Column លាយឡំគ្នា។"
+    },
+    {
+      id: "q2",
+      prompt: "ហេតុអ្វី Per-page OCR triage ប្រសើរជាង Average characters ទូទាំងឯកសារ?",
+      options: [
+        "ព្រោះឯកសារ Hybrid អាចមាន ៩ ទំព័រជា Text និង ១ ទំព័រជា Scanned Image",
+        "ព្រោះ Python មិនគាំទ្រ average",
+        "ដើម្បីលុបទំព័រចុងក្រោយ",
+        "ដើម្បីបិទ Docling"
+      ],
+      correctIndex: 0,
+      explanation: "Average ទូទាំងឯកសារលាក់បាំងទំព័រស្កេនតិចតួច ដូច្នេះត្រូវ Triage តាមទំព័រនីមួយៗ។"
+    },
+    {
+      id: "q3",
+      prompt: "ហេតុអ្វី Legacy Khmer PDF (Font Limon) ត្រឡប់អក្សរឡាតាំងចម្លែកៗ?",
+      options: [
+        "ព្រោះ Limon ជា Font គណិតវិទ្យា",
+        "ព្រោះ Limon ប្រើ ASCII code points ប្តូររូបរាង មិនមែន Unicode U+1780..17FF",
+        "ព្រោះ Python មិនគាំទ្រ PDF",
+        "ព្រោះ Document ត្រូវ Encrypt"
+      ],
+      correctIndex: 1,
+      explanation: "Font Limon ប្រើ ASCII glyph mapping ដូច្នេះត្រូវ Convert ឬ OCR/VLM។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើអ្នកដោះស្រាយប្រយោគដែលដាច់ឆ្លងទំព័រ ៣ ទៅទំព័រ ៤ យ៉ាងដូចម្តេច?">
+    លុប Repeated Header/Footer ជាមុន រួចភ្ជាប់អត្ថបទឆ្លងទំព័រមុនពេល Chunking ដោយរក្សា `page_range: [3, 4]` ក្នុង Metadata។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- ប្រើ **Docling** + **Per-Page OCR Triage** + **Khmer Unicode Normalization** ដើម្បីទាញអត្ថបទស្អាតមុន Chunking។
+- **Official References**: [Docling Documentation](https://ds4sd.github.io/docling/) · [PyMuPDF Docs](https://pymupdf.readthedocs.io/)

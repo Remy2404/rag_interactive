@@ -14,27 +14,35 @@ export default function HomePage() {
           <div className="inline-flex items-center gap-2 rounded-md border border-fd-border bg-fd-muted/50 px-2.5 py-1 font-mono text-xs text-fd-muted-foreground">
             <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
             <span>
-              {summary.totalModules} Modules · {summary.totalLessons} Lessons · Zero to Advanced
+              {summary.totalModules} Modules · {summary.totalLessons} Core Lessons ·{" "}
+              {summary.appendixLessons} Appendices · 15 Labs · 3 Portfolio Projects
             </span>
           </div>
 
           <h1 className="text-3xl font-bold tracking-tight text-fd-foreground sm:text-4xl">
-            RAG Academy — រៀនវិស្វកម្ម RAG តាមបែបអន្តរកម្ម
+            RAG Academy v2.0 — វិស្វកម្ម Full-Stack RAG កម្រិតផលិតកម្ម
           </h1>
 
           <p className="max-w-2xl text-base leading-relaxed text-fd-muted-foreground">
-            សៀវភៅសិក្សាអន្តរកម្មសម្រាប់វិស្វករ AI ដែលពន្យល់គោលគំនិតជាភាសាខ្មែរច្បាស់លាស់
-            ភ្ជាប់ជាមួយពាក្យបច្ចេកទេសអង់គ្លេស រូបមន្តគណិតវិទ្យា (KaTeX + Mafs)
-            គំនូសតាងចលនា និងកូដ Python អាចដំណើរការបាន។
+            កម្មវិធីសិក្សាវិស្វកម្ម RAG អនុវត្តផ្ទាល់ជាភាសាខ្មែរ-អង់គ្លេស៖ ពី FastAPI, PostgreSQL + pgvector,
+            Docling, Sentence Transformers, LangChain/LangGraph និង Next.js + shadcn/ui រហូតដល់
+            Observability, Docker Deployment និង Portfolio Projects ទាំង ៣។
           </p>
 
           <div className="flex flex-wrap gap-3 pt-2">
             <Link
-              href="/docs/02-mathematics/embeddings-and-cosine-similarity"
+              href="/docs/01-ai-llm-rag-fundamentals/how-llms-work"
               className="inline-flex items-center gap-2 rounded-md bg-fd-primary px-4 py-2.5 text-sm font-medium text-fd-primary-foreground transition-opacity hover:opacity-90"
             >
-              <span>ចាប់ផ្តើមមេរៀន Flagship៖ Embeddings & Cosine Similarity</span>
+              <span>ចាប់ផ្តើមពី Module 01: AI, LLM & RAG</span>
               <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </Link>
+
+            <Link
+              href="/docs/06-embedding-engineering/embeddings-and-cosine-similarity"
+              className="inline-flex items-center gap-2 rounded-md border border-fd-border bg-fd-card px-4 py-2.5 text-sm font-medium text-fd-foreground transition-colors hover:bg-fd-accent"
+            >
+              <span>មេរៀន Flagship៖ Embeddings & Cosine</span>
             </Link>
 
             <Link
@@ -42,7 +50,7 @@ export default function HomePage() {
               className="inline-flex items-center gap-2 rounded-md border border-fd-border bg-fd-card px-4 py-2.5 text-sm font-medium text-fd-foreground transition-colors hover:bg-fd-accent"
             >
               <Compass className="h-4 w-4" aria-hidden="true" />
-              <span>មើលកម្មវិធីសិក្សា ១២ ម៉ូឌុល (Curriculum)</span>
+              <span>មើលកម្មវិធីសិក្សា ១៥ ម៉ូឌុល</span>
             </Link>
           </div>
         </section>
@@ -51,10 +59,10 @@ export default function HomePage() {
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-semibold text-fd-foreground">
               <Layers className="h-4 w-4 text-[var(--rag-accent)]" aria-hidden="true" />
-              <h2>កម្មវិធីសិក្សាទាំង ១២ ម៉ូឌុល (All 12 Modules)</h2>
+              <h2>កម្មវិធីសិក្សាទាំង ១៥ ម៉ូឌុល (All 15 Engineering Modules)</h2>
             </div>
             <span className="font-mono text-xs text-fd-muted-foreground">
-              {summary.implementedLessons} Implemented · {summary.plannedLessons} Planned
+              {summary.implementedLessons}/{summary.totalLessons} Implemented · {summary.appendixLessons} Appendices
             </span>
           </div>
 
@@ -74,6 +82,12 @@ export default function HomePage() {
                       <span>Module {mod.number}</span>
                       <span>·</span>
                       <span>{mod.lessons.length} lessons</span>
+                      {mod.labFolder ? (
+                        <>
+                          <span>·</span>
+                          <span>{mod.labFolder}</span>
+                        </>
+                      ) : null}
                       <span>·</span>
                       <span
                         className={
@@ -82,9 +96,7 @@ export default function HomePage() {
                             : "text-fd-muted-foreground"
                         }
                       >
-                        {implementedCount > 0
-                          ? `${implementedCount} Implemented`
-                          : "Planned"}
+                        {implementedCount}/{mod.lessons.length} Implemented
                       </span>
                     </div>
                     <div className="text-sm font-semibold text-fd-foreground">

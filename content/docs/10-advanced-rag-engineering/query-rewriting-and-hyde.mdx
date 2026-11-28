@@ -1,0 +1,298 @@
+---
+title: 10.1 Query Rewriting, Multi-Query & HyDE
+description: ការសរសេរសំណួរឡើងវិញ (Coreference Resolution), Multi-Query Decomposition + RRF និង Hypothetical Document Embeddings (HyDE) ជាមួយ OpenRouter + LangChain។
+---
+
+<LessonProgress
+  lessonId="10-advanced-rag-engineering/query-rewriting-and-hyde"
+  lessonTitle="Module 10 · Lesson 1: Query Rewriting, Multi-Query & HyDE"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- ដោះស្រាយសំណួរសន្ទនាច្រើនវេន (Coreference: *"ចុះវាគាំទ្រ SSO ទេ?"*) ទៅជា **Standalone Query**។
+- បញ្ចូល **Rewrite + Sub-query Decomposition + HyDE** ក្នុង **Single Structured LLM Call** ដើម្បីសន្សំ Latency។
+- ផ្សំលទ្ធផលពី Multi-Query retrieval ដោយប្រើ **Reciprocal Rank Fusion (RRF)** និងការពារ **HyDE Hallucination** លើ SKU/IDs។
+- សរសេរ Pytest ផ្ទៀងផ្ទាត់ Conditional Rewrite (Skip លើ Turn 1) និង HyDE guard។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+អ្នកប្រើសួរ Turn 1: *"តើ Pro Plan មានតម្លៃប៉ុន្មាន?"* -> Turn 2: *"ចុះ **វា** គាំទ្រ Rate Limit ទេ?"*។ បើ Embed `"ចុះ វា គាំទ្រ Rate Limit ទេ?"` ផ្ទាល់ Vector DB គ្មានដឹងថា `"វា"` សំដៅលើ `Pro Plan` ទេ! ម៉្យាងវិញទៀត សំណួរប្រៀបធៀបដូច `"ប្រៀបធៀប SLA នៃ Starter និង Enterprise"` ត្រូវការ Sub-queries ២ ដាច់ពីគ្នា។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m10-query-hyde"
+  title="Query Rewriting & HyDE Retrieval Flow"
+  objective="បង្ហាញរបៀបដែលសំណួរមិនច្បាស់ត្រូវបានបំប្លែងជា Standalone Query + Sub-queries ឬ HyDE មុនធ្វើ Vector Search + RRF។"
+  origin="QUERY TRANSFORM"
+  nodes={[
+    { id: "raw", label: "Raw Query + Hist", sublabel: "Ambiguous follow-up", x: 48, y: 56, treatment: "input", tag: "RAW" },
+    { id: "rewrite", label: "Query Transform", sublabel: "Rewrite / Multi-Query", x: 304, y: 56, treatment: "focal", tag: "REWRITE" },
+    { id: "hyde", label: "HyDE Generator", sublabel: "Hypothetical Snippet", x: 560, y: 56, treatment: "optional", tag: "HYDE" },
+    { id: "search", label: "Parallel Search", sublabel: "RRF Merge Top-K", x: 816, y: 56, treatment: "store", tag: "RRF" }
+  ]}
+  edges={[
+    { id: "e1", from: "raw", to: "rewrite", label: "RESOLVE REFS", kind: "primary" },
+    { id: "e2", from: "rewrite", to: "hyde", label: "STANDALONE Q'", kind: "dashed" },
+    { id: "e3", from: "hyde", to: "search", label: "PARALLEL RRF", kind: "primary" }
+  ]}
+  steps={[
+    {
+      title: "១. ទទួលសំណួរមិនពេញលេញ (Ambiguous Follow-up)",
+      description: "អ្នកប្រើសួរ «ចុះវាគាំទ្រ rate limiting ទេ?» បន្ទាប់ពីវេនមុននិយាយពី API Gateway។",
+      activeNodes: ["raw"],
+      activeEdges: [],
+      badge: "Step 1 · Raw Input"
+    },
+    {
+      title: "២. Query Rewriting & Sub-query Decomposition",
+      description: "Structured LLM call តែ ១ លើកបង្កើត Standalone Query + Sub-queries 2–3 គ្រាប់។",
+      activeNodes: ["raw", "rewrite"],
+      activeEdges: ["e1"],
+      badge: "Step 2 · Rewrite"
+    },
+    {
+      title: "៣. Conditional HyDE (សម្រាប់ Conceptual queries)",
+      description: "បង្កើត Hypothetical Answer snippet សម្រាប់ Answer-to-Answer vector matching (បិទ HyDE បើសំណួរមាន SKU/IDs ផ្ទៃក្នុង)។",
+      activeNodes: ["rewrite", "hyde"],
+      activeEdges: ["e2"],
+      badge: "Step 3 · HyDE"
+    },
+    {
+      title: "៤. Parallel Search + RRF Fusion",
+      description: "រត់ Async search លើ Queries ទាំងអស់ រួចប្រើ RRF បញ្ចូលចំណាត់ថ្នាក់ដោយរក្សា Standalone Query ជានិច្ច។",
+      activeNodes: ["hyde", "search"],
+      activeEdges: ["e3"],
+      badge: "Step 4 · RRF Merge"
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+- **Coreference Resolution**: បំលែង Follow-up query + History ទៅជា Standalone query។ (អាច Skip LLM Rewrite នៅ Turn 1 បើគ្មាន Pronouns ដើម្បីសន្សំ 300 ms)។
+- **HyDE (Gao et al., 2022)**: បង្កើត Hypothetical Passage $\tilde{d}$ ដើម្បី Embed `embed(d̃)` ដែលស្ថិតក្នុង Answer Space ជិតឯកសារពិតជាង Question Space។ **ហាមបង្ហាញ $\tilde{d}$ ទៅ User** — ប្រើតែសម្រាប់ Retrieval ហើយចៀសវាង HyDE លើកូដ ID ផ្ទៃក្នុង (`EMP-4410`, `ERR-9042`)។
+- **Multi-Query Fusion**: កុំយក Raw Cosine scores ពី Sub-queries មកលាយត្រង់ៗ; ប្រើ **RRF** ដើម្បី Merge លទ្ធផល។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **LangChain `ChatOpenAI` + OpenRouter (`with_structured_output`)**: បង្កើត `TransformedQueries` schema ក្នុង Call តែមួយ។
+- **`asyncio.gather`**: រត់ Search លើ Standalone query + Sub-queries + HyDE ប៉ារ៉ាឡែលគ្នា។
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+uv init query-transform-lab --python 3.12
+cd query-transform-lab
+uv add langchain-openai langchain-core pydantic pytest
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+from __future__ import annotations
+
+import os
+import re
+from typing import Sequence
+from pydantic import BaseModel, Field
+
+
+class TransformedQueries(BaseModel):
+    standalone_query: str
+    sub_queries: list[str] = Field(default_factory=list)
+    hypothetical_passage: str | None = None
+
+
+ID_OR_CODE_PATTERN = re.compile(r"\b[A-Z]{2,}-\d{2,}\b")
+
+
+def needs_rewrite(chat_history: Sequence[str], query: str) -> bool:
+    """Conditional rewrite: skip expensive LLM call on clean Turn-1 queries without pronouns."""
+    if not chat_history:
+        return False
+    pronouns = {"it", "that", "they", "this", "វា", "នោះ", "ពួកគេ"}
+    tokens = set(re.findall(r"[a-zA-Z]+|[\u1780-\u17FF]+", query.lower()))
+    return bool(tokens & pronouns) or len(query.split()) <= 5
+
+
+def allow_hyde(query: str) -> bool:
+    """Disable HyDE for proprietary alphanumeric IDs/error codes that LLM may hallucinate."""
+    return not bool(ID_OR_CODE_PATTERN.search(query))
+
+
+class OpenRouterQueryTransformer:
+    def __init__(self, model: str = "openai/gpt-4o-mini") -> None:
+        from langchain_openai import ChatOpenAI
+
+        self._llm = ChatOpenAI(
+            model=model,
+            api_key=os.environ["OPENROUTER_API_KEY"],
+            base_url="https://openrouter.ai/api/v1",
+            temperature=0.0,
+        ).with_structured_output(TransformedQueries)
+
+    def transform(self, chat_history: Sequence[str], user_query: str) -> TransformedQueries:
+        if not needs_rewrite(chat_history, user_query) and not allow_hyde(user_query):
+            return TransformedQueries(standalone_query=user_query, sub_queries=[user_query])
+
+        hist_text = "\n".join(chat_history[-4:]) or "None"
+        prompt = (
+            "Rewrite Latest Query into a standalone search query using History, "
+            "produce 2-3 search sub-queries, and write 1 short factual hypothetical passage "
+            "(or null if query asks for internal IDs).\n"
+            f"History:\n{hist_text}\nLatest Query: {user_query}"
+        )
+        result = self._llm.invoke(prompt)
+        assert isinstance(result, TransformedQueries)
+        if not allow_hyde(user_query):
+            result.hypothetical_passage = None
+        return result
+
+
+if __name__ == "__main__":
+    print("Turn 1 simple:", needs_rewrite([], "What is PostgreSQL HNSW?"))
+    print("Turn 2 pronoun:", needs_rewrite(["Pro Plan costs $20"], "Does it support SSO?"))
+    print("HyDE allowed for ERR-9042?", allow_hyde("How to fix ERR-9042?"))
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run python query_transform.py
+```
+
+*Illustrative Output:*
+```text
+Turn 1 simple: False
+Turn 2 pronoun: True
+HyDE allowed for ERR-9042? False
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+# test_query_transform.py
+from query_transform import allow_hyde, needs_rewrite
+
+
+def test_conditional_rewrite_skips_turn_1() -> None:
+    assert needs_rewrite([], "Explain pgvector halfvec benefits") is False
+    assert needs_rewrite(["Previous turn about Pro Plan"], "Does it support SSO?") is True
+    assert needs_rewrite(["Previous turn about API"], "ចុះវាគាំទ្រ Khmer ទេ?") is True
+
+
+def test_hyde_disabled_for_internal_error_or_employee_ids() -> None:
+    assert allow_hyde("How to resolve ERR-9042 in production?") is False
+    assert allow_hyde("What is employee EMP-4410 salary?") is False
+    assert allow_hyde("How does exponential backoff reduce 429 rate limits?") is True
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **ហៅ LLM ៣ ដងតៗគ្នា** (Rewrite -> Sub-queries -> HyDE): បង្កើន Latency +900 ms។ ត្រូវប្រមូលក្នុង Structured Call តែ ១។
+2. **ប្រើ HyDE តែមួយមុខដោយបោះបង់ `standalone_query` ចោល**: បើ LLM ទាយ HyDE ខុស, Standalone query នៅតែជាខ្សែការពារ!
+3. **យក HyDE Passage បញ្ចូលក្នុង Prompt Context ឱ្យ LLM ឆ្លើយ**: ហាមដាច់ខាត! វាបង្កជា Hallucination ដោយប្រយោល។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Latency Optimization**: ប្រើ Small/Fast model (`gpt-4o-mini` / `gemini-flash`) លើ OpenRouter សម្រាប់ Query Transformation និងរត់ Vector Searches ក្នុង `asyncio.gather`។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. សរសេរ Standalone Query និង Sub-queries 2 គ្រាប់សម្រាប់ប្រវត្តិ `"PostgreSQL pgvector HNSW"` -> *"តើវាប្រៀបធៀបនឹង Qdrant យ៉ាងម៉េចខាង RAM និង Latency?"*
+2. ពន្យល់មូលហេតុដែលមិនគួរប្រើ HyDE លើ *"តើប្រាក់ខែរបស់ EMP-4410 ប៉ុន្មាន?"*
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    - **Standalone**: `"Compare PostgreSQL pgvector HNSW vs Qdrant in RAM usage and latency."`
+    - **Sub-queries**: `["PostgreSQL pgvector HNSW memory and latency benchmarks", "Qdrant RAM usage and HNSW latency"]`
+    - **EMP-4410**: LLM មិនស្គាល់ទិន្នន័យផ្ទៃក្នុងទេ ទើបប្រឌិតលេខខុស — គួរប្រើ Text-to-SQL ឬ API Tool។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="10-advanced-rag-engineering/query-rewriting-and-hyde"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជា Multi-Turn Chatbot ចាំបាច់ត្រូវធ្វើ Query Rewriting មុនផ្ញើសំណួរទៅ Vector Database?",
+      options: [
+        "ដើម្បីបង្ហាប់ទំហំ Embedding Vector ពី 1536 មក 256 វិមាត្រ",
+        "ដើម្បីដោះស្រាយសព្វនាម (it, that, វា) និងបញ្ចូលបរិបទពីវេនមុនទៅជា Standalone Query",
+        "ព្រោះ Vector Database មិនគាំទ្រសំណួរដែលមានសញ្ញាសួរ (?) ទេ",
+        "ដើម្បីជំនួស Cross-Encoder Reranker ទាំងស្រុង"
+      ],
+      correctIndex: 1,
+      explanation: "Vector Search មើលតែ String សំណួរនៅវេនបច្ចុប្បន្ន។ បើគ្មាន Coreference Resolution សព្វនាមដូចជា 'វា' នឹងបាត់ប្រធានបទដើម។"
+    },
+    {
+      id: "q2",
+      prompt: "តើគោលការណ៍ស្នូលរបស់ HyDE (Hypothetical Document Embeddings) ជួយបង្កើន Dense Retrieval ដោយរបៀបណា?",
+      options: [
+        "បង្កើតចម្លើយសាកល្បងមួយរួច Embed ចម្លើយនោះ ដើម្បីផ្គូផ្គង Answer-to-Answer ក្នុង Embedding Space",
+        "បញ្ជូនចម្លើយសាកល្បងនោះទៅអ្នកប្រើដោយផ្ទាល់",
+        "បង្កើត Index ថ្មីរាល់ពេលមានសំណួរ",
+        "បំប្លែង Dense Vector ទៅជា BM25"
+      ],
+      correctIndex: 0,
+      explanation: "HyDE បង្កើតឯកសារសាកល្បងដើម្បីឱ្យ Vector ស្ថិតនៅតំបន់ Answer Space ដូចឯកសារពិត។"
+    },
+    {
+      id: "q3",
+      prompt: "ក្នុងស្ថានភាពណាដែលអ្នកគួរជៀសវាងការប្រើ HyDE ហើយប្រើ Exact/Hybrid Search ជំនួស?",
+      options: [
+        "នៅពេលសួរសំណួរទូទៅអំពីទ្រឹស្តី",
+        "នៅពេលសំណួរសំដៅលើលេខកូដកំហុសផ្ទៃក្នុង SKU ឬទិន្នន័យសម្ងាត់ក្រុមហ៊ុនដែល LLM មិនធ្លាប់រៀន",
+        "នៅពេលឯកសារសរសេរជាកថាខណ្ឌវែងៗ",
+        "នៅពេលប្រព័ន្ធប្រើ Cosine Similarity"
+      ],
+      correctIndex: 1,
+      explanation: "LLM មិនស្គាល់កូដផ្ទៃក្នុងក្រុមហ៊ុនទេ ដូច្នេះ HyDE អាចប្រឌិតព័ត៌មានខុស និងទាញ Retrieval ចេញពីគោលដៅ។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើអ្នកកាត់បន្ថយ Latency នៃ Query Rewriting និង Multi-Query យ៉ាងដូចម្តេច?">
+    ប្រើ Conditional Rewriting (រំលងលើ Turn 1 គ្មាន Pronoun), ប្រើ Small Fast Model, បញ្ចូលក្នុង 1 Structured Call, និងរត់ Search ប៉ារ៉ាឡែលដោយ `asyncio.gather`។
+  </Accordion>
+  <Accordion title="២. នៅពេលប្រើ Multi-Query បង្កើត 4 queries តើអ្នក Merge លទ្ធផលយ៉ាងដូចម្តេច?">
+    ប្រើ **Reciprocal Rank Fusion (RRF)** តាម `chunk_id` ដើម្បីឱ្យ Chunk ដែលជាប់កំពូលឆ្លងកាត់ Sub-queries ច្រើនឡើងមកលេខ ១។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **Query Rewriting**, **Multi-Query Decomposition + RRF** និង **Conditional HyDE** កាត់បន្ថយ Vocabulary Gap និង Coreference failures។
+- ឯកសារយោង៖ [Precise Zero-Shot Dense Retrieval without Relevance Labels (HyDE)](https://arxiv.org/abs/2212.10496), [LangChain Query Analysis](https://python.langchain.com/docs/concepts/retrieval/)

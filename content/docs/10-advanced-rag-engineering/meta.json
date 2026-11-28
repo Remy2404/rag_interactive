@@ -1,0 +1,10 @@
+{
+  "title": "10. Advanced RAG Engineering",
+  "pages": [
+    "index",
+    "query-rewriting-and-hyde",
+    "contextual-compression-and-parent-retrieval",
+    "graph-rag-and-structured-retrieval",
+    "framework-tradeoffs-llamaindex-haystack-dspy"
+  ]
+}

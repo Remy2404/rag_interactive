@@ -1,0 +1,407 @@
+---
+title: 9.1 End-to-End RAG Pipeline
+description: ស្ថាបត្យកម្ម End-to-End RAG Pipeline ពេញលេញដោយប្រើ Clean Dependency Injection, LangChain, OpenRouter, PipelineTrace Telemetry និង Automated Tests។
+---
+
+<LessonProgress
+  lessonId="09-rag-pipeline-engineering/end-to-end-rag-pipeline"
+  lessonTitle="Module 09 · Lesson 1: End-to-End RAG Pipeline"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- បែងចែក **Offline Indexing Phase** ចេញពី **Online Query Phase** ជាមួយ Strict Embedding Parity។
+- រចនា **Typed Pipeline Contract** (`RetrieverProtocol`, `LLMClientProtocol`, `PipelineTrace`) ដោយប្រើ Dependency Injection ជំនួសឱ្យ Black-box magic។
+- ប្រើប្រាស់ `RAGPipelineExplorer` ដើម្បីតាមដាន Payload និង Failure Mode នៅគ្រប់ដំណាក់កាល។
+- សាងសង់ End-to-End Pipeline ដោយប្រើ **LangChain + OpenRouter (`ChatOpenAI`) + Pytest**។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ពេលក្រុមវិស្វករសរសេរ RAG ដោយប្រើ `chain.invoke(query)` តែ ៣ បន្ទាត់, នៅពេលប្រព័ន្ធឆ្លើយខុសក្នុង Production គ្មាននរណាដឹងថាបញ្ហាមកពី Chunking, pgvector filtering, Cosine score ទាប ឬ Prompt template ឡើយ។ Production RAG ត្រូវការ **PipelineTrace** ដែលកត់ត្រា `retrieved_ids`, `scores`, `latency_ms` និង `prompt_tokens` នៅរាល់ Request។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m09-e2e-rag"
+  title="លំហូរ Online End-to-End RAG Pipeline"
+  objective="បង្ហាញពី Input និង Output contract នៃដំណាក់កាលនីមួយៗក្នុង Online Query Phase។"
+  origin="ONLINE RAG FLOW"
+  nodes={[
+    { id: "q", label: "User Query", sublabel: "Auth + Tenant Context", x: 48, y: 56, treatment: "input", tag: "AUTH" },
+    { id: "enc", label: "Query Encoder", sublabel: "Same Model as Index", x: 304, y: 56, treatment: "backend", tag: "ENCODE" },
+    { id: "ret", label: "Hybrid Retriever", sublabel: "pgvector + FTS + RRF", x: 560, y: 56, treatment: "focal", tag: "RETRIEVE" },
+    { id: "gen", label: "OpenRouter LLM", sublabel: "Grounded + Trace", x: 816, y: 56, treatment: "external", tag: "LLM" }
+  ]}
+  edges={[
+    { id: "e1", from: "q", to: "enc", label: "RAW TEXT" },
+    { id: "e2", from: "enc", to: "ret", label: "VECTOR Q + TXT", kind: "primary" },
+    { id: "e3", from: "ret", to: "gen", label: "TOP-K CHUNKS", kind: "link" }
+  ]}
+  steps={[
+    {
+      title: "១. ទទួលសំណួរ និង Auth Context",
+      description: "API ទទួលសំណួរពីអ្នកប្រើ រួមជាមួយ Tenant/ACL context ដែលផ្ទៀងផ្ទាត់រួច។",
+      activeNodes: ["q"],
+      activeEdges: [],
+      badge: "Step 1 · Input"
+    },
+    {
+      title: "២. បំប្លែងសំណួរទៅជា Query Vector",
+      description: "Encoder model ដូចគ្នានឹងពេល Index បំប្លែងសំណួរទៅជា L2-normalized vector (Embedding Parity)។",
+      activeNodes: ["q", "enc"],
+      activeEdges: ["e1"],
+      badge: "Step 2 · Encode"
+    },
+    {
+      title: "៣. ទាញ Top-K Chunks ពី Hybrid Retriever",
+      description: "pgvector + BM25 + Reranker ទាញយក Chunks ដែលពាក់ព័ន្ធ និងមានសិទ្ធិអាន។",
+      activeNodes: ["enc", "ret"],
+      activeEdges: ["e2"],
+      badge: "Step 3 · Retrieve"
+    },
+    {
+      title: "៤. Augment Prompt និង Generate ចម្លើយ",
+      description: "OpenRouter LLM បង្កើតចម្លើយផ្អែកលើ Chunks ទាំងនោះ ព្រមទាំងរក្សាទុក PipelineTrace។",
+      activeNodes: ["ret", "gen"],
+      activeEdges: ["e3"],
+      badge: "Step 4 · Grounded Output"
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+### សមីការ Latency និង Token Budget
+$$T_{\text{total}} = T_{\text{embed}} + T_{\text{retrieve}} + T_{\text{rerank}} + T_{\text{TTFT}} + N_{\text{out}} \cdot t_{\text{ITL}}$$
+- `Retrieval + Rerank` ជាទូទៅចំណាយពេល `30–90 ms` ប៉ុន្តែ `LLM TTFT + Decoding` ចំណាយ `500–2,500 ms`។
+- **ច្បាប់ដែក Embedding Parity**: Model ដែលប្រើពេល Offline Indexing និង Online Query ត្រូវតែជា Model តែមួយ (`model_id` និង `dimension` ដូចគ្នា) ហើយគួររក្សា `embedding_model_version` ក្នុង Metadata Table ដើម្បីការពារការលាយ Vector spaces។
+
+---
+
+## 5. Interactive Pipeline Explorer
+
+ប្រើ **RAG Pipeline Explorer** ខាងក្រោមដើម្បីសង្កេត Payload ទាំង **Healthy Mode** និង **Failure Mode**:
+
+<RAGPipelineExplorer />
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+uv init rag-pipeline-lab --python 3.12
+cd rag-pipeline-lab
+uv add langchain-openai langchain-core pydantic pytest
+# កំណត់ OPENROUTER_API_KEY ក្នុង .env (កុំ Hardcode ក្នុងកូដ!)
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+from __future__ import annotations
+
+import os
+import time
+from typing import Protocol, Sequence
+from pydantic import BaseModel, Field
+
+
+class RetrievedHit(BaseModel):
+    chunk_id: str
+    doc_id: str
+    score: float
+    text: str
+
+
+class PipelineTrace(BaseModel):
+    query: str
+    tenant_id: str
+    retrieval_ms: float
+    generation_ms: float
+    retrieved_ids: list[str]
+    top_score: float
+    abstained: bool
+
+
+class RAGAnswer(BaseModel):
+    answer: str
+    citations: list[str]
+    trace: PipelineTrace
+
+
+class RetrieverPort(Protocol):
+    def retrieve(self, tenant_id: str, query: str, top_k: int) -> list[RetrievedHit]: ...
+
+
+class GeneratorPort(Protocol):
+    def generate(self, query: str, hits: Sequence[RetrievedHit]) -> str: ...
+
+
+class OpenRouterGenerator:
+    """Production generator using LangChain ChatOpenAI pointed at OpenRouter."""
+
+    def __init__(self, model: str = "openai/gpt-4o-mini", temperature: float = 0.0) -> None:
+        from langchain_openai import ChatOpenAI
+
+        api_key = os.environ["OPENROUTER_API_KEY"]
+        self._llm = ChatOpenAI(
+            model=model,
+            api_key=api_key,
+            base_url="https://openrouter.ai/api/v1",
+            temperature=temperature,
+            timeout=25.0,
+        )
+
+    def generate(self, query: str, hits: Sequence[RetrievedHit]) -> str:
+        from langchain_core.messages import HumanMessage, SystemMessage
+
+        context = "\n\n".join(f"[{h.chunk_id}] {h.text}" for h in hits)
+        messages = [
+            SystemMessage(
+                content=(
+                    "Answer strictly from the <context> blocks below. "
+                    "Cite supporting chunks as [chunk_id]. If insufficient evidence, say so."
+                )
+            ),
+            HumanMessage(content=f"<context>\n{context}\n</context>\n\nQuestion: {query}"),
+        ]
+        res = self._llm.invoke(messages)
+        return str(res.content)
+
+
+class CleanRAGService:
+    """Orchestrates retrieval, threshold abstention, generation, and structured tracing."""
+
+    def __init__(
+        self,
+        retriever: RetrieverPort,
+        generator: GeneratorPort,
+        min_score: float = 0.35,
+        top_k: int = 4,
+    ) -> None:
+        self.retriever = retriever
+        self.generator = generator
+        self.min_score = min_score
+        self.top_k = top_k
+
+    def ask(self, tenant_id: str, query: str) -> RAGAnswer:
+        clean_q = query.strip()
+        if not clean_q:
+            raise ValueError("Query must not be empty")
+
+        t0 = time.perf_counter()
+        hits = self.retriever.retrieve(tenant_id=tenant_id, query=clean_q, top_k=self.top_k)
+        retrieval_ms = round((time.perf_counter() - t0) * 1000, 2)
+        top_score = max((h.score for h in hits), default=0.0)
+
+        if not hits or top_score < self.min_score:
+            trace = PipelineTrace(
+                query=clean_q,
+                tenant_id=tenant_id,
+                retrieval_ms=retrieval_ms,
+                generation_ms=0.0,
+                retrieved_ids=[h.chunk_id for h in hits],
+                top_score=top_score,
+                abstained=True,
+            )
+            return RAGAnswer(
+                answer="មិនមានឯកសារគាំទ្រគ្រប់គ្រាន់ដើម្បីឆ្លើយសំណួរនេះទេ។",
+                citations=[],
+                trace=trace,
+            )
+
+        t1 = time.perf_counter()
+        answer_text = self.generator.generate(clean_q, hits)
+        gen_ms = round((time.perf_counter() - t1) * 1000, 2)
+
+        trace = PipelineTrace(
+            query=clean_q,
+            tenant_id=tenant_id,
+            retrieval_ms=retrieval_ms,
+            generation_ms=gen_ms,
+            retrieved_ids=[h.chunk_id for h in hits],
+            top_score=top_score,
+            abstained=False,
+        )
+        return RAGAnswer(answer=answer_text, citations=[h.chunk_id for h in hits], trace=trace)
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+export OPENROUTER_API_KEY="sk-or-v1-..."
+uv run pytest -v
+```
+
+*Illustrative Trace Output:*
+```json
+{
+  "query": "តើគោលការណ៍បង្វិលប្រាក់មានរយៈពេលប៉ុន្មានថ្ងៃ?",
+  "tenant_id": "acme",
+  "retrieval_ms": 18.4,
+  "generation_ms": 642.1,
+  "retrieved_ids": ["policy-refund#c0", "policy-refund#c1"],
+  "top_score": 0.87,
+  "abstained": false
+}
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+# test_rag_pipeline.py
+import pytest
+from rag_pipeline import CleanRAGService, RetrievedHit
+
+
+class FakeRetriever:
+    def __init__(self, hits: list[RetrievedHit]) -> None:
+        self._hits = hits
+
+    def retrieve(self, tenant_id: str, query: str, top_k: int) -> list[RetrievedHit]:
+        return self._hits[:top_k]
+
+
+class SpyGenerator:
+    called: bool = False
+
+    def generate(self, query: str, hits) -> str:
+        self.called = True
+        return f"Refund is 14 days [{hits[0].chunk_id}]."
+
+
+def test_abstains_without_calling_llm_when_score_below_threshold() -> None:
+    gen = SpyGenerator()
+    svc = CleanRAGService(
+        retriever=FakeRetriever([RetrievedHit(chunk_id="c1", doc_id="d", score=0.12, text="Irrelevant")]),
+        generator=gen,
+        min_score=0.35,
+    )
+    res = svc.ask("acme", "What is Apple stock price?")
+    assert res.trace.abstained is True
+    assert gen.called is False
+    assert res.citations == []
+
+
+def test_generates_answer_and_trace_when_hits_pass_threshold() -> None:
+    gen = SpyGenerator()
+    svc = CleanRAGService(
+        retriever=FakeRetriever([RetrievedHit(chunk_id="pol#0", doc_id="pol", score=0.88, text="14-day refund")]),
+        generator=gen,
+        min_score=0.35,
+    )
+    res = svc.ask("acme", "Refund window?")
+    assert res.trace.abstained is False
+    assert gen.called is True
+    assert "pol#0" in res.answer
+
+
+def test_rejects_empty_query() -> None:
+    svc = CleanRAGService(FakeRetriever([]), SpyGenerator())
+    with pytest.raises(ValueError):
+        svc.ask("acme", "   ")
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **Embedding Parity Violation**: Index ដោយ `bge-m3` ប៉ុន្តែ Query ដោយ `text-embedding-3-small` នាំឱ្យ Dimension error ឬ Random scores។
+2. **ដាក់ `temperature = 0.8` លើ Factual RAG**: ធ្វើឱ្យ LLM ហ៊ានបន្ថែមព័ត៌មានក្រៅ Context។ កំណត់ `temperature = 0.0` ជានិច្ច។
+3. **Hardcoding Business logic ក្នុង FastAPI Route**: ការបំបែក `CleanRAGService` ដោយប្រើ `RetrieverPort` និង `GeneratorPort` ជួយឱ្យ Test រត់ដោយគ្មាន Network call។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Secret Hygiene**: `OPENROUTER_API_KEY` ត្រូវអានពី `os.environ` ឬ Pydantic `BaseSettings` ប៉ុណ្ណោះ ហាម commit ចូល Git។
+- **Audit Logging**: រក្សា `PipelineTrace` ចូល PostgreSQL `query_logs` ឬ OpenTelemetry Span ដើម្បី Debug Production complaints។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. គណនា Total Latency ប្រសិនបើ $T_{\text{embed}}=35\text{ ms}$, $T_{\text{retrieve}}=12\text{ ms}$, $T_{\text{TTFT}}=420\text{ ms}$, $N_{\text{out}}=120\text{ tokens}$, $t_{\text{ITL}}=15\text{ ms/token}$។
+2. បន្ថែម Field `model_id: str` ទៅក្នុង `PipelineTrace` ដើម្បីតាមដាន A/B testing រវាង LLM models នៅលើ OpenRouter។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    - $T_{\text{total}} = 35 + 12 + 420 + (120 \times 15) = 2,267\text{ ms} \approx 2.27\text{ s}$ (ជាមួយ SSE Streaming អ្នកប្រើឃើញអក្សរដំបូងនៅ `467 ms`)។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="09-rag-pipeline-engineering/end-to-end-rag-pipeline"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជាការបង្កើត End-to-End RAG Pipeline ដោយប្រើ Clean Ports & PipelineTrace មានសារៈសំខាន់ជាង Black-box One-liners?",
+      options: [
+        "ព្រោះ Frameworks មិនអាចប្រើជាមួយ OpenRouter បានទេ",
+        "ដើម្បីមើលឃើញ Input/Output Contract គ្រប់ដំណាក់កាល និងងាយបំបែកកំហុស Retrieval ពីកំហុស Generation",
+        "ព្រោះ Plain Python ដំណើរការលឿនជាង HNSW ក្នុង C++",
+        "ដើម្បីជៀសវាងការប្រើ Embeddings"
+      ],
+      correctIndex: 1,
+      explanation: "Visibility (PipelineTrace) គឺជាគន្លឹះក្នុងការ Debug RAG និងអនុញ្ញាតឱ្យសរសេរ Fast Unit Tests ដោយប្រើ Fake/Mock ports។"
+    },
+    {
+      id: "q2",
+      prompt: "តើអ្វីនឹងកើតឡើងប្រសិនបើ Offline Indexing ប្រើ text-embedding-3-small ប៉ុន្តែ Online Query ប្រើ BAAI/bge-m3?",
+      options: [
+        "ប្រព័ន្ធនឹងស្វែងរកបានត្រឹមត្រូវ 100%",
+        "Retrieval បរាជ័យទាំងស្រុង ព្រោះ Vector spaces និង dimensions ខុសគ្នា មិនអាចគណនា Cosine Similarity រួមគ្នាបានទេ",
+        "LLM នឹងបំប្លែង vector ដោយស្វ័យប្រវត្តិ",
+        "BM25 នឹងចូលជំនួសដោយស្វ័យប្រវត្តិ"
+      ],
+      correctIndex: 1,
+      explanation: "Embedding model នីមួយៗមាន Latent coordinate space ផ្ទាល់ខ្លួន។ Index និង Query ត្រូវប្រើ Model ដូចគ្នាជានិច្ច។"
+    },
+    {
+      id: "q3",
+      prompt: "ក្នុង Online RAG Pipeline តើដំណាក់កាលណាដែលជាទូទៅចំណាយពេល Latency ច្រើនជាងគេ?",
+      options: [
+        "Prompt Template Formatting ក្នុង Python",
+        "LLM Generation (TTFT + Token Decoding)",
+        "Cosine Similarity លើ 10,000 chunks",
+        "JSON serialization"
+      ],
+      correctIndex: 1,
+      explanation: "Vector Search ចំណាយ 5–30 ms ប៉ុន្តែ LLM Generation ចំណាយ 500–3,000+ ms។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. នៅពេល User រាយការណ៍ថា Chatbot ឆ្លើយខុស តើជំហានដំបូង ៣ ដែលអ្នកធ្វើដើម្បី Debug គឺជាអ្វី?">
+    (១) ពិនិត្យ `PipelineTrace.retrieved_ids` និង `top_score`; (២) បើ Chunk ត្រឹមត្រូវគ្មានក្នុង Top-K ទេ កំហុសស្ថិតនៅ Retrieval/Chunking/ACL Filter; (៣) បើ Chunk មានក្នុង Context រួចហើយ កំហុសស្ថិតនៅ Prompt Grounding ឬ Lost-in-the-Middle។
+  </Accordion>
+  <Accordion title="២. ហេតុអ្វីមិនដាក់ `top_k = 50` បញ្ជូនចូល LLM គ្រប់ពេល?">
+    បង្កើនថ្លៃដើម Token និង `TTFT` $5\times$–$10\times$ និងបង្ក Noise / Lost-in-the-Middle។ គួរទាញ `top_40` មក Rerank សល់ `top_5`។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **Clean Ports (`RetrieverPort`, `GeneratorPort`)** + **`PipelineTrace`** ផ្តល់ Testability និង Debuggability ខ្ពស់។
+- **Embedding Parity** និង **Score Threshold Gate** គឺជា Guardrails ស្នូលនៃ Production Pipeline។
+- ឯកសារយោង៖ [LangChain OpenAI / OpenRouter ChatOpenAI](https://python.langchain.com/docs/integrations/chat/openai/), [OpenRouter API Docs](https://openrouter.ai/docs)

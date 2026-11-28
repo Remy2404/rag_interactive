@@ -1,0 +1,226 @@
+---
+title: Redis Caching & Celery Async Ingestion Workers
+description: ប្រើ Redis សម្រាប់ Permission-Safe Caching & Rate Limiting និង Celery Workers សម្រាប់ Async Document Ingestion & Retries
+---
+
+<LessonProgress
+  lessonId="03-database-storage-engineering/redis-caching-and-celery-queues"
+  lessonTitle="Module 03 · Lesson 3: Redis Caching & Celery Async Ingestion Workers"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- បំបែក **Synchronous HTTP API** (202 Accepted) ចេញពី **Heavy Async Ingestion** ដោយ Celery + Redis។
+- សរសេរ **Idempotent Celery Tasks** ជាមួយ Exponential Backoff Retries និង Job Status Tracking ក្នុង DB។
+- រចនា **Redis Cache Keys** ដែលរួមបញ្ចូល `version_id` និង `acl_scope` ដើម្បីការពារ Stale/Cross-Tenant Cache Leaks។
+- អនុវត្ត **Redis Sliding/Fixed Window Rate Limiting** ការពារ LLM API Budget។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ឯកសារ PDF 100 ទំព័រជាមួយ Docling OCR និង Embedding ចំណាយពេល 30–60 វិនាទី។ បើដំណើរការក្នុង FastAPI Request ផ្ទាល់ Browser និង Nginx នឹងផ្តាច់ Connection (`504 Gateway Timeout`)។ លើសពីនេះ បើ Cache ចម្លើយក្នុង Redis ដោយ Key តែ `hash(question)` នោះ User ទូទៅអាចទទួលចម្លើយសម្ងាត់ដែល Manager ទើបសួរមុននេះបន្តិច!
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m03-redis-celery"
+  title="Async Ingestion Queue (Celery + Redis) & Scoped Cache"
+  objective="បង្ហាញការទទួល Upload 202 Accepted, ការបញ្ជូន Task ទៅ Celery Worker និង Scoped Redis Caching។"
+  origin="ASYNC QUEUE"
+  nodes={[
+    { id: "api", label: "FastAPI Upload", sublabel: "202 + job_id", x: 48, y: 56, treatment: "input", tag: "API" },
+    { id: "redis", label: "Redis Broker", sublabel: "Queue + TTL Keys", x: 304, y: 56, treatment: "store", tag: "REDIS" },
+    { id: "celery", label: "Celery Worker", sublabel: "Docling + Embed", x: 560, y: 56, treatment: "focal", tag: "WORKER" },
+    { id: "pg", label: "PostgreSQL State", sublabel: "status=ready / failed", x: 816, y: 56, treatment: "store", tag: "DB" },
+  ]}
+  edges={[
+    { id: "e1", from: "api", to: "redis", label: "DELAY(JOB_ID)", kind: "link" },
+    { id: "e2", from: "redis", to: "celery", label: "CONSUME TASK", kind: "dashed" },
+    { id: "e3", from: "celery", to: "pg", label: "SAVE CHUNKS", kind: "primary" },
+  ]}
+  steps={[
+    { id: "s1", title: "202 Accepted Upload", explanation: "FastAPI រក្សា File ក្នុង MinIO បង្កើត ingestion_jobs(status='queued') រួចត្រឡប់ job_id ភ្លាម។", activeNodeIds: ["api"], activeEdgeIds: [], formula: "POST /documents -> 202 {job_id}" },
+    { id: "s2", title: "Push Task ID to Redis", explanation: "ផ្ញើតែ job_id តូចៗទៅ Redis (កុំផ្ញើ File Bytes រាប់ MB ចូល Redis Queue!)។", activeNodeIds: ["api", "redis"], activeEdgeIds: ["e1"], formula: "ingest_doc_task.delay(str(job.id))" },
+    { id: "s3", title: "Celery Worker Executes", explanation: "Worker ទាញ File ពី S3/MinIO, Run Docling + Embeddings និង Retry បើ Transient Failure។", activeNodeIds: ["redis", "celery"], activeEdgeIds: ["e2"], formula: "acks_late=True, max_retries=3" },
+    { id: "s4", title: "Update Job Status & Bust Cache", explanation: "Save Draft Chunks ចូល Postgres; ពេល Admin Publish ទើប Cache Version Key ប្តូរ។", activeNodeIds: ["celery", "pg"], activeEdgeIds: ["e3"], formula: "cache_key = f'rag:v{kb_ver}:{acl_hash}:{q_hash}'" },
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+- **កុំបោះ Binary File Bytes ចូល Redis**: Redis ផ្ទុកក្នុង RAM; រក្សា File ក្នុង MinIO/S3 ហើយបញ្ជូនតែ `job_id` និង `object_key` តាម Celery។
+- **Cache Key Formula**:
+  `rag:{kb_version}:{acl_scope_hash}:{sha256(normalized_query)}` — ពេល Admin Publish/Unpublish KB កំណែ `kb_version` កើនឡើង Cache ចាស់ត្រូវ Bypass ដោយស្វ័យប្រវត្តិ (O(1) Cache Invalidation)។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **Redis (`redis.asyncio` / `redis-py`)**: In-memory store សម្រាប់ Broker, Result Cache និង Rate Limiter។
+- **Celery 5.x**: Distributed task queue ជាមួយ `task_acks_late=True` និង `autoretry_for`។
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+cd labs/03-database-storage-engineering
+uv sync
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+import hashlib
+import json
+from typing import Any
+
+
+def build_scoped_cache_key(kb_version: int, roles: list[str], question: str) -> str:
+    acl_sig = hashlib.sha256(",".join(sorted(roles)).encode("utf-8")).hexdigest()[:12]
+    q_sig = hashlib.sha256(question.strip().lower().encode("utf-8")).hexdigest()[:16]
+    return f"rag:v{kb_version}:{acl_sig}:{q_sig}"
+
+
+class InMemoryRedisLikeCache:
+    """Drop-in educational interface mirroring Redis GET/SETEX for local tests."""
+
+    def __init__(self) -> None:
+        self._store: dict[str, str] = {}
+
+    def get_json(self, key: str) -> dict[str, Any] | None:
+        raw = self._store.get(key)
+        return json.loads(raw) if raw is not None else None
+
+    def set_json(self, key: str, value: dict[str, Any]) -> None:
+        self._store[key] = json.dumps(value, ensure_ascii=False)
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+cd labs/03-database-storage-engineering
+uv run pytest -v
+```
+
+*Illustrative Output:*
+
+```text
+tests/test_storage_lab.py::test_cache_key_isolates_roles_and_kb_version PASSED
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+def test_cache_key_isolates_roles_and_kb_version():
+    k_user = build_scoped_cache_key(kb_version=3, roles=["public"], question="Salary policy?")
+    k_mgr = build_scoped_cache_key(kb_version=3, roles=["manager", "public"], question="Salary policy?")
+    k_v4 = build_scoped_cache_key(kb_version=4, roles=["public"], question="Salary policy?")
+    assert k_user != k_mgr
+    assert k_user != k_v4
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **Celery Task ដើរពីរដង (Duplicate Chunks)**: បើ `acks_late=True` ហើយ Worker Restart កណ្តាលផ្លូវ Task អាចត្រូវ Re-deliver! ដូច្នេះ Task ត្រូវតែ **Idempotent** (Delete draft chunks of `version_id` មុន Insert ថ្មី)។
+2. **Cross-Tenant Cache Leak**: ភ្លេចដាក់ `tenant_id` / `roles` ចូល Redis Cache Key។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- កំណត់ `CELERY_TASK_SOFT_TIME_LIMIT = 300` និង `CELERY_TASK_TIME_LIMIT = 360` ការពារ Worker Hang លើ PDF ខូច។
+- ប្រើ Dedicated Queues (`ingest_cpu` សម្រាប់ Docling vs `default`)។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+សរសេរ Redis Fixed-Window Rate Limiter (`allow_request(user_id, limit=20)`) ដោយប្រើ `INCR` និង `EXPIRE 60`។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    ```python
+    def allow_request(redis_client, user_id: str, limit: int = 20) -> bool:
+        key = f"rl:chat:{user_id}"
+        count = redis_client.incr(key)
+        if count == 1:
+            redis_client.expire(key, 60)
+        return count <= limit
+    ```
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="03-database-storage-engineering/redis-caching-and-celery-queues"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីមិនគួរផ្ញើ Binary PDF Bytes ផ្ទាល់ចូល Celery/Redis Message Payload?",
+      options: [
+        "ព្រោះ Redis ផ្ទុកក្នុង RAM — File ធំៗធ្វើឱ្យ Redis OOM និង Broker យឺត; គួរផ្ញើតែ job_id ហើយទាញ File ពី MinIO/S3",
+        "ព្រោះ Redis មិនគាំទ្រ JSON",
+        "ព្រោះ Celery មិនអាចអាន String",
+        "ព្រោះ PostgreSQL ហាម"
+      ],
+      correctIndex: 0,
+      explanation: "Claim-Check Pattern (S3 + job_id in Redis) រក្សា Broker ឱ្យតូច និងលឿន។"
+    },
+    {
+      id: "q2",
+      prompt: "តើធាតុណាខ្លះត្រូវបញ្ចូលក្នុង Redis Cache Key នៃចម្លើយ RAG?",
+      options: [
+        "តែ Question string ប៉ុណ្ណោះ",
+        "kb_version + ACL scope/roles + normalized query hash",
+        "Random UUID",
+        "User password"
+      ],
+      correctIndex: 1,
+      explanation: "ការបញ្ចូល kb_version និង acl_scope ការពារ Stale answers និង Cross-role data leaks។"
+    },
+    {
+      id: "q3",
+      prompt: "ហេតុអ្វី Celery Ingestion Task ត្រូវតែ Idempotent?",
+      options: [
+        "ព្រោះបើ Worker Crash ឬ Retry Task អាច Run ច្រើនដង — មិនត្រូវបង្កើត Duplicate Chunks ឡើយ",
+        "ដើម្បីឱ្យ Task រត់តែ 1ms",
+        "ដើម្បីបិទ PostgreSQL",
+        "ដើម្បីលុប Redis"
+      ],
+      correctIndex: 0,
+      explanation: "At-least-once delivery ក្នុង Celery តម្រូវឱ្យ Task Cleanup/Upsert ដោយសុវត្ថិភាពពេល Retry។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើ `kb_version` ក្នុង Cache Key ដោះស្រាយបញ្ហា Cache Invalidation យ៉ាងដូចម្តេច?">
+    ជំនួសឱ្យការស្វែងរក និង `DEL` Keys រាប់ម៉ឺននៅពេល Document ត្រូវបាន Publish ថ្មី យើងគ្រាន់តែបង្កើន `kb_version` (ឧ. `v3 -> v4`) នោះ Keys ចាស់ផុតកំណត់ដោយស្វ័យប្រវត្តិ (TTL) និងគ្មាន Stale Hit ភ្លាមៗ។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- ប្រើ **Celery + Redis** សម្រាប់ Heavy Async Tasks និង **Version + ACL Scoped Cache Keys**។
+- **Official References**: [Celery Documentation](https://docs.celeryq.dev/) · [Redis Python Client](https://redis.readthedocs.io/)

@@ -1,0 +1,360 @@
+---
+title: 8.2 Hybrid Search & RRF
+description: ការរួមបញ្ចូល Dense Semantic Search និង BM25/FTS Lexical Search តាមរយៈ Reciprocal Rank Fusion (RRF) ទាំងក្នុង Python និង PostgreSQL Single-CTE Query។
+---
+
+<LessonProgress
+  lessonId="08-retrieval-reranking/hybrid-search-and-rrf"
+  lessonTitle="Module 08 · Lesson 2: Hybrid Search & RRF"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- ពន្យល់ពីមូលហេតុដែល **Reciprocal Rank Fusion (RRF)** ជាវិធីសាស្ត្រ Scale-invariant សម្រាប់ផ្សំ BM25 និង Vector Search។
+- អនុវត្ត **PostgreSQL Hybrid Search Single-CTE Query** (`pgvector` + `tsvector` + RRF `FULL OUTER JOIN`) ដោយគ្មាន Network round-trips លើសលប់។
+- សរសេរ Weighted RRF Python module ដែល Fuse តាម `chunk_id` និងបង្ការ Duplicate double-counting។
+- ធ្វើតេស្ត Pytest ផ្ទៀងផ្ទាត់ថា Hybrid Search ឈ្នះ Single-method retrieval លើទាំង Semantic និង Exact-code queries។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ក្នុង Enterprise Knowledge Base:
+- សំណួរខ្លះជា **Conceptual / Bilingual**: *"How do employees apply for annual vacation?"* (ត្រូវការ **Dense Vector Search** ដើម្បីភ្ជាប់ `"vacation"` ទៅឯកសារ `"គោលការណ៍ឈប់សម្រាកប្រចាំឆ្នាំ"`)។
+- សំណួរខ្លះជា **Exact Identifier**: *"postgresql hnsw iterative_scan strict_order"* ឬ *"ទម្រង់ពាក្យសុំ HR-204"* (ត្រូវការ **BM25 Lexical Search** ព្រោះ Embedding ទូទៅមើលរំលងឈ្មោះ Parameter/Form code)។
+
+វិធីតែមួយគត់ដែលដោះស្រាយបានទាំងពីរក្នុង Pipeline តែមួយគឺ **Hybrid Search + RRF**។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m08-hybrid-rrf"
+  title="ស្ថាបត្យកម្ម Hybrid Retrieval & Reciprocal Rank Fusion (RRF)"
+  objective="ដំណើរការ Parallel Retrieval ពី Dense + BM25 រួចបញ្ចូល Rank Lists ដោយរូបមន្ត 1/(k + rank) ទៅជា Top-K Unified Pool។"
+  origin="HYBRID + RRF"
+  nodes={[
+    { id: "q", label: "User Query", sublabel: "Prefetch = 40 each", x: 48, y: 116, width: 160, treatment: "input", tag: "QUERY" },
+    { id: "dense", label: "Dense (pgvector)", sublabel: "Cosine <=> Rank 1..40", x: 320, y: 48, width: 168, treatment: "store", tag: "VECTOR" },
+    { id: "bm25", label: "Lexical (BM25)", sublabel: "ts_rank_cd Rank 1..40", x: 320, y: 184, width: 168, treatment: "store", tag: "FTS" },
+    { id: "rrf", label: "RRF Fusion (k=60)", sublabel: "Group by chunk_id", x: 600, y: 116, width: 168, treatment: "focal", tag: "RRF" },
+    { id: "rerank", label: "Top-30 Pool", sublabel: "Ready for Reranker", x: 872, y: 116, width: 160, treatment: "backend", tag: "OUT" }
+  ]}
+  edges={[
+    { id: "e1", from: "q", to: "dense", label: "EMBED + HNSW", kind: "primary" },
+    { id: "e2", from: "q", to: "bm25", label: "TOKEN + GIN" },
+    { id: "e3", from: "dense", to: "rrf", label: "RANK LIST A", kind: "primary" },
+    { id: "e4", from: "bm25", to: "rrf", label: "RANK LIST B" },
+    { id: "e5", from: "rrf", to: "rerank", label: "SORT RRF DESC", kind: "primary" }
+  ]}
+  steps={[
+    {
+      title: "១. ទាញ Prefetch Pool ពីផ្លូវទាំងពីរស្របគ្នា",
+      description: "ទាញយ៉ាងតិច Top-30 ទៅ Top-50 ពី Dense និង Lexical (មិនមែន Top-5 ទេ!) ដើម្បីកុំឱ្យឯកសារល្អធ្លាក់ចេញមុន Fusion។",
+      activeNodes: ["q", "dense", "bm25"],
+      activeEdges: ["e1", "e2"],
+      badge: "Step 1 · Parallel Prefetch"
+    },
+    {
+      title: "២. គណនា Reciprocal Rank Score តាម chunk_id",
+      description: "បំប្លែង Rank ទៅជា 1/(60 + rank) ដែលមិនរងផលប៉ះពាល់ពីខ្នាត Cosine vs BM25។",
+      activeNodes: ["dense", "bm25", "rrf"],
+      activeEdges: ["e3", "e4"],
+      badge: "Step 2 · Rank Fusion"
+    },
+    {
+      title: "៣. តម្រៀប និងបញ្ជូនទៅ Stage-2 Reranker",
+      description: "Chunks ដែលជាប់ទាំង Semantic និង Lexical ឡើងមកលំដាប់កំពូល សម្រាប់ Cross-Encoder Reranking ក្នុង Lesson 8.3–8.4។",
+      activeNodes: ["rrf", "rerank"],
+      activeEdges: ["e5"],
+      badge: "Step 3 · Stage-1 Output"
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+### រូបមន្ត Weighted Reciprocal Rank Fusion (RRF)
+
+$$\text{RRF}(d) = \sum_{m \in \{\text{dense}, \text{bm25}\}} \frac{w_m}{k + r_m(d)}$$
+
+- $r_m(d) \in \{1, 2, \dots\}$: ចំណាត់ថ្នាក់របស់ chunk $d$ ក្នុង Retriever $m$ (បើមិនជាប់ក្នុង Pool $m$ ទេ $d$ ទទួល `0` ពី $m$)។
+- $k = 60$: Smoothing constant ស្តង់ដារ (Cormack et al., 2009) ការពារកុំឱ្យ Rank #1 ($1/1$) ឈ្នះដាច់ Rank #2 ($1/2$) ពេក។
+- **ហេតុអ្វី $k=60$ និង Scale-Invariance សំខាន់?** ព្រោះ Cosine អាចមានតម្លៃ `0.78` vs `0.76` ចំណែក BM25 អាចមាន `28.4` vs `4.1`។ RRF មិនខ្វល់ពី Raw score ឡើយ ហើយនៅតែជួយឯកសារដែលជាប់ **Rank #10 ក្នុងទាំងពីរ** ($2/70 = 0.02857$) ឈ្នះឯកសារដែលជាប់ **Rank #1 តែមួយផ្លូវ** ($1/61 = 0.01639$)។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **PostgreSQL `WITH` CTE + `FULL OUTER JOIN` + `COALESCE`**: អនុវត្ត Hybrid Search + RRF ទាំងស្រុងក្នុង **SQL Query តែ ១ គ្រាប់** ដោយមិនចាំបាច់មាន Dedicated Search Engine បន្ថែម។
+- **Python Fusion Engine**: សម្រាប់ Multi-store fusion ឬ Evaluation harness។
+
+---
+
+## 6. ការដំឡើង និងបរិស្ថានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+uv init hybrid-rrf-lab --python 3.12
+cd hybrid-rrf-lab
+uv add numpy rank-bm25 pydantic pytest
+```
+
+*PostgreSQL Production Single-CTE Hybrid RRF SQL:*
+
+```sql
+WITH semantic_search AS (
+    SELECT id,
+           ROW_NUMBER() OVER (ORDER BY embedding <=> CAST(:q_vec AS halfvec) ASC) AS rank
+    FROM document_chunks
+    WHERE tenant_id = :tenant_id
+    ORDER BY embedding <=> CAST(:q_vec AS halfvec) ASC
+    LIMIT 40
+),
+keyword_search AS (
+    SELECT id,
+           ROW_NUMBER() OVER (
+               ORDER BY ts_rank_cd(content_tsv, websearch_to_tsquery('simple', :q_text)) DESC
+           ) AS rank
+    FROM document_chunks
+    WHERE tenant_id = :tenant_id
+      AND content_tsv @@ websearch_to_tsquery('simple', :q_text)
+    ORDER BY ts_rank_cd(content_tsv, websearch_to_tsquery('simple', :q_text)) DESC
+    LIMIT 40
+)
+SELECT
+    c.id,
+    c.doc_id,
+    c.content,
+    COALESCE(1.0 / (60 + s.rank), 0.0) + COALESCE(1.0 / (60 + k.rank), 0.0) AS rrf_score
+FROM semantic_search s
+FULL OUTER JOIN keyword_search k ON s.id = k.id
+JOIN document_chunks c ON c.id = COALESCE(s.id, k.id)
+ORDER BY rrf_score DESC
+LIMIT :top_k;
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Sequence
+from pydantic import BaseModel, Field
+
+
+class RankedCandidate(BaseModel):
+    chunk_id: str
+    doc_id: str
+    score: float
+
+
+class FusedResult(BaseModel):
+    chunk_id: str
+    rrf_score: float
+    dense_rank: int | None = None
+    bm25_rank: int | None = None
+
+
+@dataclass(frozen=True)
+class RRFConfig:
+    k: int = 60
+    w_dense: float = 1.0
+    w_bm25: float = 1.0
+
+
+def reciprocal_rank_fusion(
+    dense_results: Sequence[RankedCandidate],
+    bm25_results: Sequence[RankedCandidate],
+    config: RRFConfig = RRFConfig(),
+    top_k: int = 10,
+) -> list[FusedResult]:
+    """Fuse dense and lexical ranked lists strictly by unique chunk_id."""
+    if config.k < 0:
+        raise ValueError("RRF constant k must be non-negative")
+
+    scores: dict[str, float] = {}
+    dense_ranks: dict[str, int] = {}
+    bm25_ranks: dict[str, int] = {}
+
+    # Track seen chunk_ids per retriever to guard against duplicate chunk inputs
+    for rank, item in enumerate(dense_results, start=1):
+        if item.chunk_id not in dense_ranks:
+            dense_ranks[item.chunk_id] = rank
+            scores[item.chunk_id] = scores.get(item.chunk_id, 0.0) + config.w_dense / (config.k + rank)
+
+    for rank, item in enumerate(bm25_results, start=1):
+        if item.chunk_id not in bm25_ranks:
+            bm25_ranks[item.chunk_id] = rank
+            scores[item.chunk_id] = scores.get(item.chunk_id, 0.0) + config.w_bm25 / (config.k + rank)
+
+    sorted_ids = sorted(scores.keys(), key=lambda cid: (-scores[cid], cid))[:top_k]
+    return [
+        FusedResult(
+            chunk_id=cid,
+            rrf_score=round(scores[cid], 6),
+            dense_rank=dense_ranks.get(cid),
+            bm25_rank=bm25_ranks.get(cid),
+        )
+        for cid in sorted_ids
+    ]
+
+
+if __name__ == "__main__":
+    dense = [
+        RankedCandidate(chunk_id="doc_hnsw_guide#0", doc_id="doc_hnsw_guide", score=0.91),
+        RankedCandidate(chunk_id="doc_faq_general#1", doc_id="doc_faq_general", score=0.84),
+        RankedCandidate(chunk_id="doc_pgv_code#0", doc_id="doc_pgv_code", score=0.79),
+    ]
+    bm25 = [
+        RankedCandidate(chunk_id="doc_pgv_code#0", doc_id="doc_pgv_code", score=18.2),
+        RankedCandidate(chunk_id="doc_hnsw_guide#0", doc_id="doc_hnsw_guide", score=12.0),
+        RankedCandidate(chunk_id="doc_old_patch#2", doc_id="doc_old_patch", score=9.5),
+    ]
+    fused = reciprocal_rank_fusion(dense, bm25, RRFConfig(k=60, w_dense=1.0, w_bm25=1.2), top_k=3)
+    for res in fused:
+        print(res.model_dump())
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run python rrf_fusion.py
+```
+
+*Illustrative Output:*
+
+```text
+{'chunk_id': 'doc_pgv_code#0', 'rrf_score': 0.035545, 'dense_rank': 3, 'bm25_rank': 1}
+{'chunk_id': 'doc_hnsw_guide#0', 'rrf_score': 0.035748, 'dense_rank': 1, 'bm25_rank': 2}
+{'chunk_id': 'doc_faq_general#1', 'rrf_score': 0.016129, 'dense_rank': 2, 'bm25_rank': None}
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+# test_rrf_fusion.py
+from rrf_fusion import RRFConfig, RankedCandidate, reciprocal_rank_fusion
+
+
+def test_rrf_rewards_consensus_over_single_list_rank_1() -> None:
+    dense = [RankedCandidate(chunk_id=f"d{i}", doc_id="x", score=1.0 - i * 0.01) for i in range(1, 11)]
+    # Make 'd10' rank #10 in dense and rank #10 in bm25, while 'd1' is rank #1 only in dense
+    bm25 = [RankedCandidate(chunk_id=f"b{i}", doc_id="y", score=10.0) for i in range(1, 10)]
+    bm25.append(RankedCandidate(chunk_id="d10", doc_id="x", score=5.0))
+
+    fused = reciprocal_rank_fusion(dense, bm25, RRFConfig(k=60), top_k=3)
+    assert fused[0].chunk_id == "d10"
+    assert fused[0].dense_rank == 10 and fused[0].bm25_rank == 10
+
+
+def test_duplicate_chunk_ids_are_not_double_counted() -> None:
+    dense = [
+        RankedCandidate(chunk_id="c1", doc_id="d1", score=0.9),
+        RankedCandidate(chunk_id="c1", doc_id="d1", score=0.8),
+    ]
+    fused = reciprocal_rank_fusion(dense, [], RRFConfig(k=60), top_k=1)
+    assert fused[0].rrf_score == round(1.0 / 61, 6)
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **Fuse តាម `doc_id` ជំនួស `chunk_id`**: បើ Document មួយមាន ៥ chunks ជាប់ Top-20 ពិន្ទុរបស់វានឹងបូកត្រួតគ្នា ៥ ដង (Double-counting bias)។ ត្រូវ Fuse តាម **`chunk_id`** ជានិច្ច។
+2. **Prefetch `LIMIT` តូចពេក (`LIMIT 5`)**: ឯកសារដែលជាប់ #1 ក្នុង BM25 និង #12 ក្នុង Dense នឹងមិនទទួលបាន Dense vote ទេព្រោះវាធ្លាក់បាត់មុន RRF។ គួរប្រើ `Prefetch >= 30..50` ក្នុងផ្លូវនីមួយៗ។
+3. **ភ្លេច `WHERE tenant_id = :tenant_id` ក្នុង CTE មួយក្នុងចំណោម CTE ទាំងពីរ**: ក្នុង SQL Hybrid query ត្រូវដាក់ `WHERE tenant_id = :tenant_id` លើ **ទាំង `semantic_search` និង `keyword_search`** ដើម្បីការពារ Tenant leakage និងបង្កើនល្បឿន Index۔
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Tuning `(w_dense, w_bm25)`**: ប្រើ Offline Evaluation (Lesson 12.1 `Recall@20` / `NDCG@10`) លើ Golden dataset ខ្មែរ+អង់គ្លេសដើម្បីជ្រើសទម្ងន់; ជាទូទៅ `(1.0, 1.0)` ឬ `(1.0, 1.2)` សម្រាប់ Technical/Legal docs។
+- **Single Round-Trip Latency**: PostgreSQL Single-CTE RRF query ជាទូទៅចំណាយពេល `12–28 ms` (ពុំបាច់ Parallel HTTP calls ២ ដងពី Backend ទេ)។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. គណនា $\text{RRF}(X)$ និង $\text{RRF}(Y)$ នៅ $k=60, w=1.0$៖ ឯកសារ `X` ជាប់ Rank #1 តែក្នុង Vector Search ប៉ុណ្ណោះ, ឯកសារ `Y` ជាប់ Rank #10 ក្នុងទាំង Vector និង BM25។ តើមួយណាឈ្នះ?
+2. រកតម្លៃ `w_bm25` អប្បបរមា (រក្សា `w_dense=1.0, k=60`) ដែលធ្វើឱ្យ `doc_pgv_code#0` (Dense Rank #3, BM25 Rank #1) ឈ្នះ `doc_hnsw_guide#0` (Dense Rank #1, BM25 Rank #2)។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    1. $\text{RRF}(X) = \frac{1}{61} \approx 0.01639$, $\text{RRF}(Y) = \frac{2}{70} \approx 0.02857$ → **`Y` ឈ្នះ!**
+    2. $\frac{w}{61} + \frac{1}{63} > \frac{w}{62} + \frac{1}{61} \implies w > 1.968$ (ឧ. `w_bm25 = 2.0`)។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="08-retrieval-reranking/hybrid-search-and-rrf"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជា RRF (Reciprocal Rank Fusion) ត្រូវបានគេនិយមប្រើជាងការបូក Raw Scores របស់ BM25 និង Cosine Similarity ដោយផ្ទាល់?",
+      options: [
+        "ព្រោះ RRF អាចគណនាដោយប្រើតែ Vector Dimensions ប៉ុណ្ណោះ",
+        "ព្រោះ BM25 មានខ្នាត Unbounded [0, ∞) ចំណែក Cosine មានខ្នាត [-1, 1] ដូច្នេះការប្រើ Rank ធ្វើឱ្យ Scale-invariant",
+        "ព្រោះ RRF លឿនជាង Cosine Similarity 100 ដងលើទិន្នន័យ 10M vectors",
+        "ព្រោះ RRF បម្លែង BM25 ទៅជា Cross-Encoder"
+      ],
+      correctIndex: 1,
+      explanation: "RRF ប្រើតែចំណាត់ថ្នាក់ (Rank) ដូច្នេះមិនចាំបាច់ Calibration ឬ Min-Max Scaling ដែលងាយរងគ្រោះពី Score outliers ឡើយ។"
+    },
+    {
+      id: "q2",
+      prompt: "តើ Constant k = 60 ក្នុងរូបមន្ត 1/(k + rank) មានតួនាទីអ្វី?",
+      options: [
+        "កំណត់ចំនួន Top-K ឯកសារអតិបរមាដែលបញ្ជូនទៅ LLM",
+        "បន្ទន់ (Smooth) ឥទ្ធិពលនៃលំដាប់ខុសគ្នាតិចតួចនៅ Rank កំពូល និងផ្តល់តម្លៃដល់ Consensus",
+        "កំណត់ទំហំ Chunk Size ជា 60 tokens",
+        "បង្ខំឱ្យ BM25 មានទម្ងន់ 60% ជានិច្ច"
+      ],
+      correctIndex: 1,
+      explanation: "k=60 ធ្វើឱ្យគម្លាតរវាង Rank #1 និង #2 មានលក្ខណៈសមហេតុផល និងផ្តល់អាទិភាពដល់ឯកសារដែលជាប់ក្នុង Retrievers ច្រើន។"
+    },
+    {
+      id: "q3",
+      prompt: "បើឯកសារ D ជាប់ Rank #1 ក្នុង BM25 ប៉ុន្តែមិនជាប់ក្នុង Dense Candidate Pool ទាល់តែសោះ តើអ្វីជាមូលហេតុទូទៅបំផុតដែលត្រូវពង្រីក Prefetch Limit?",
+      options: [
+        "ឯកសារ D អាចជាប់នៅ Rank #25 ក្នុង Dense ដែលត្រូវបានកាត់ចោលបើ Prefetch ត្រឹម Top-10",
+        "RRF មិនអនុញ្ញាតឱ្យឯកសារជាប់តែមួយ Retriever ទេ",
+        "Prefetch ធំជួយកាត់បន្ថយទំហំ RAM របស់ Vector DB",
+        "Prefetch ធំធ្វើឱ្យ Embedding Dimension កើនឡើង"
+      ],
+      correctIndex: 0,
+      explanation: "បើ Prefetch limit តូចពេក ឯកសារដែលជាប់លេខ 12–30 ក្នុងផ្លូវទីពីរនឹងបាត់បង់ RRF boost ពីផ្លូវនោះ។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើ RRF តែមួយមុខគ្រប់គ្រាន់ទេ ឬហេតុអ្វី Production Systems នៅតែត្រូវការ Reranker?">
+    RRF រួមបញ្ចូលតែ Rank ពី Bi-Encoder និង BM25 ប៉ុណ្ណោះ — វាមិនបានអាន Query និង Chunk រួមគ្នា Token-by-Token ឡើយ។ ដូច្នេះ Hybrid+RRF គឺជា **Stage 1 (High Recall Top-40)** ហើយគេបន្ថែម Cross-Encoder Reranker ជា **Stage 2 (High Precision Top-5)**។
+  </Accordion>
+  <Accordion title="២. តើអ្នក Adjust RRF weights ដោយស្វ័យប្រវត្តិតាម Query type យ៉ាងដូចម្តេច?">
+    បើ Query parser រកឃើញ Quoted phrases, Error codes, SKU ឬលេខមាត្រា អាចដំឡើង `w_bm25 = 1.5`; បើជាសំណួរ Concept/ប្រៀបធៀបឆ្លងភាសា រក្សា `w_dense >= 1.2`។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **Hybrid Search (Dense + BM25)** ចាប់បានទាំង Semantic paraphrases និង Exact technical codes។
+- **RRF** ($k=60$) បញ្ចូល Rank Lists ដោយគ្មាន Score scaling bugs ហើយអាចសរសេរជា **Single PostgreSQL CTE Query**។
+- ឯកសារយោង៖ [Cormack et al. RRF Paper](https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf), [Supabase Hybrid Search Guide](https://supabase.com/docs/guides/ai/hybrid-search)

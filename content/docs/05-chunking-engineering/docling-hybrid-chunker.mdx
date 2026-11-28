@@ -1,0 +1,269 @@
+---
+title: "Docling HybridChunker: Structure + Token Bounds"
+description: ប្រើ Docling HybridChunker ជាមួយ Hugging Face Tokenizer (BGE-M3) ដើម្បី Merge Small Peers, Split Oversized Blocks និង Contextualize Headings
+---
+
+<LessonProgress
+  lessonId="05-chunking-engineering/docling-hybrid-chunker"
+  lessonTitle="Module 05 · Lesson 2: Docling HybridChunker: Structure + Token Bounds"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- ពន្យល់មូលហេតុដែល **Docling `HybridChunker`** ឈ្នះ Plain Text Splitters លើ Structured PDF/DOCX។
+- កំណត់រចនាសម្ព័ន្ធ **`HuggingFaceTokenizer`** (ផ្គូផ្គង `BAAI/bge-m3` max tokens) ជាមួយ `HybridChunker(merge_peers=True)`។
+- ប្រើ **`chunker.contextualize(chunk)`** ដើម្បីភ្ជាប់ Heading Hierarchy ទៅនឹង Chunk Text មុន Embed។
+- ផ្ទៀងផ្ទាត់ Token Limits ក្នុង Pytest ដើម្បីធានា 0% Silent Truncation។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+Plain Markdown/Character Splitters កាត់បំបែក Document ដោយមើលតែអក្សរឆៅ៖
+- Bullet items ខ្លីៗ ៥ បន្ទាត់ អាចត្រូវកាត់ជា ៥ Chunks ដាច់ដោយឡែក (Fragmented chunks) ឬកាត់បំបែក Table ពាក់កណ្តាល។
+- Character count 400 chars លើភាសាខ្មែរ អាចលើស `512 tokens` នៃ Model `bge-m3`!
+
+**Docling `HybridChunker`** ដោះស្រាយទាំងពីរ៖ វាអាន `DoclingDocument` tree (Structure-first) ហើយបន្ទាប់មក **Merge peer chunks តូចៗ** និង **Split blocks ដែលលើស `max_tokens` នៃ Tokenizer របស់ Embedding Model ផ្ទាល់**!
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m05-hybrid-chunker"
+  title="Docling HybridChunker Two-Pass Algorithm"
+  objective="បង្ហាញ Pass 1 (Hierarchical Structural Chunking) និង Pass 2 (Tokenizer-Bounded Split & Peer Merge)។"
+  origin="HYBRIDCHUNKER"
+  nodes={[
+    { id: "doc", label: "DoclingDocument", sublabel: "Headings + Tables", x: 48, y: 56, treatment: "input", tag: "DOC" },
+    { id: "hier", label: "Hierarchical Pass", sublabel: "Respect Elements", x: 304, y: 56, treatment: "backend", tag: "PASS 1" },
+    { id: "tok", label: "Tokenize & Merge", sublabel: "max_tokens=450", x: 560, y: 56, treatment: "focal", tag: "PASS 2" },
+    { id: "ctx", label: "contextualize()", sublabel: "Prepend Headings", x: 816, y: 56, treatment: "store", tag: "OUT" },
+  ]}
+  edges={[
+    { id: "e1", from: "doc", to: "hier", label: "TREE NODES" },
+    { id: "e2", from: "hier", to: "tok", label: "HF TOKENIZER", kind: "primary" },
+    { id: "e3", from: "tok", to: "ctx", label: "CONTEXTUALIZE", kind: "primary" },
+  ]}
+  steps={[
+    { id: "s1", title: "Pass 1: Hierarchical Structural Pass", explanation: "បំបែក DoclingDocument តាម Headings, Paragraphs, Lists និង Tables ដោយមិនលាយ Element ខុស Section ទេ។", activeNodeIds: ["doc", "hier"], activeEdgeIds: ["e1"], formula: "1 doc element -> 1 base chunk" },
+    { id: "s2", title: "Pass 2A: Split Oversized Elements", explanation: "បើ Element ណាធំជាង max_tokens (ឧ. 450 tokens) HybridChunker កាត់វាដោយប្រើ HF Tokenizer ពិត។", activeNodeIds: ["hier", "tok"], activeEdgeIds: ["e2"], formula: "if tok_count(c) > max_tokens: split(c)" },
+    { id: "s3", title: "Pass 2B: Merge Undersized Peers", explanation: "បើ Bullet items ក្រោម Heading ដូចគ្នាតូចពេក merge_peers=True រួមបញ្ចូលគ្នាឱ្យជិត max_tokens។", activeNodeIds: ["tok"], activeEdgeIds: [], formula: "merge(c1, c2) if same_headings and sum <= max_tokens" },
+    { id: "s4", title: "Contextualize សម្រាប់ Embedding", explanation: "ហៅ chunker.contextualize(chunk) ដើម្បីភ្ជាប់ Heading Path (H1 > H2) ពីមុខអត្ថបទ។", activeNodeIds: ["tok", "ctx"], activeEdgeIds: ["e3"], formula: "embed_input = chunker.contextualize(chunk)" },
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+- **ហេតុអ្វីត្រូវផ្គូផ្គង Tokenizer?**៖ បើអ្នក Embed ដោយ `BAAI/bge-m3` ត្រូវផ្តល់ `AutoTokenizer.from_pretrained("BAAI/bge-m3")` ទៅឱ្យ `HybridChunker`។ វារាប់ **Token IDs ពិតប្រាកដ** រួមទាំងអក្សរខ្មែរ និង Heading Prefix (`contextualize`) ដូច្នេះគ្មាន Chunk ណាមួយត្រូវ Truncated ឡើយ។
+- **Keep `max_tokens` ក្រោម Model Limit បន្តិច**: បើ Model Limit គឺ `512` គួរកំណត់ `max_tokens=450` ដើម្បីទុកកន្លែងសម្រាប់ Contextual Heading Prefix។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **`docling.chunking.HybridChunker`** & **`docling_core.transforms.chunker.tokenizer.huggingface.HuggingFaceTokenizer`**។
+- **`transformers.AutoTokenizer`**: Exact token counter សម្រាប់ BGE-M3 / E5 / MiniLM។
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+cd labs/05-chunking-engineering
+uv sync
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+from dataclasses import dataclass
+from typing import Callable
+
+
+@dataclass(frozen=True)
+class StructuredSection:
+    headings: tuple[str, ...]
+    text: str
+
+
+@dataclass(frozen=True)
+class HybridChunkOut:
+    headings: tuple[str, ...]
+    raw_text: str
+    contextualized_text: str
+    token_count: int
+
+
+def hybrid_chunk_sections(
+    sections: list[StructuredSection],
+    count_tokens: Callable[[str], int],
+    max_tokens: int = 400,
+) -> list[HybridChunkOut]:
+    """Deterministic peer-merging + token-bounded chunker mirroring Docling HybridChunker."""
+    chunks: list[HybridChunkOut] = []
+    buf_headings: tuple[str, ...] | None = None
+    buf_texts: list[str] = []
+
+    def flush() -> None:
+        if not buf_texts or buf_headings is None:
+            return
+        raw = "\n".join(buf_texts)
+        header = " > ".join(buf_headings)
+        ctx = f"{header}\n{raw}" if header else raw
+        chunks.append(HybridChunkOut(buf_headings, raw, ctx, count_tokens(ctx)))
+
+    for sec in sections:
+        candidate = "\n".join([*buf_texts, sec.text])
+        header = " > ".join(sec.headings)
+        ctx_candidate = f"{header}\n{candidate}" if header else candidate
+        if buf_headings == sec.headings and count_tokens(ctx_candidate) <= max_tokens:
+            buf_texts.append(sec.text)
+        else:
+            flush()
+            buf_headings = sec.headings
+            buf_texts = [sec.text]
+    flush()
+    return chunks
+
+
+# Real Docling HybridChunker usage in Production:
+def chunk_with_docling_hybrid(docling_doc, model_id: str = "BAAI/bge-m3", max_tokens: int = 450):
+    from docling.chunking import HybridChunker
+    from docling_core.transforms.chunker.tokenizer.huggingface import HuggingFaceTokenizer
+    from transformers import AutoTokenizer
+
+    tokenizer = HuggingFaceTokenizer(
+        tokenizer=AutoTokenizer.from_pretrained(model_id),
+        max_tokens=max_tokens,
+    )
+    chunker = HybridChunker(tokenizer=tokenizer, merge_peers=True)
+    for chunk in chunker.chunk(dl_doc=docling_doc):
+        yield {
+            "raw_text": chunk.text,
+            "embed_text": chunker.contextualize(chunk=chunk),
+            "headings": chunk.meta.headings,
+        }
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+cd labs/05-chunking-engineering
+uv run pytest -v
+```
+
+*Illustrative Output:*
+
+```text
+Chunk 1 (tok=28): HR Policy > Annual Leave\nFull-time staff get 18 days.\nUnused days roll over up to 5 days.
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+def test_hybrid_chunker_merges_same_heading_peers_within_budget():
+    sections = [
+        StructuredSection(("HR", "Leave"), "Annual leave is 18 days."),
+        StructuredSection(("HR", "Leave"), "Carryover limit is 5 days."),
+        StructuredSection(("HR", "Sick"), "Sick leave is 10 days."),
+    ]
+    out = hybrid_chunk_sections(sections, count_tokens=lambda s: len(s.split()), max_tokens=30)
+    assert len(out) == 2
+    assert "Carryover limit" in out[0].raw_text
+    assert all(c.token_count <= 30 for c in out)
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **`chunk.text` vs `chunker.contextualize(chunk)`**: កុំភ្លេចប្រើ `contextualize(chunk)` សម្រាប់ Embedding និង BM25 ប៉ុន្តែរក្សា `chunk.text` ឬ Format ស្អាតសម្រាប់បង្ហាញលើ UI!
+2. **Offline Worker ទាញ Tokenizer ពី Hugging Face មិនបាន**: Pre-download Tokenizer into Docker image ឬ Mount local cache (`HF_HOME`)។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+Cache `AutoTokenizer` និង `HybridChunker` ជា Singleton ក្នុង Celery Worker process ដើម្បីកុំឱ្យ Load tokenizer JSON រាល់ឯកសារ។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+បន្ថែម Sub-splitting ទៅក្នុង `hybrid_chunk_sections` ប្រសិនបើ `StructuredSection` តែមួយមានចំនួន Token លើស `max_tokens`។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    បើ `count_tokens(ctx_single) > max_tokens` ហៅ `recursive_split` លើ `sec.text` រួច Yield Sub-chunks ដោយរក្សា `sec.headings` ដដែល។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="05-chunking-engineering/docling-hybrid-chunker"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជា HybridChunker ត្រូវការ HuggingFaceTokenizer របស់ Embedding Model ផ្ទាល់?",
+      options: [
+        "ដើម្បីរាប់ Token IDs ពិតប្រាកដ (រួមទាំងអក្សរខ្មែរ) និងការពារ Silent Truncation",
+        "ដើម្បីបម្លែង PDF ទៅ PNG",
+        "ដើម្បីភ្ជាប់ PostgreSQL",
+        "ដើម្បីបង្កើន Temperature"
+      ],
+      correctIndex: 0,
+      explanation: "Tokenizer alignment ធានាថាគ្មាន Chunk ណាធំជាង max_seq_length របស់ Embedding Model។"
+    },
+    {
+      id: "q2",
+      prompt: "តើ `merge_peers=True` ក្នុង Docling HybridChunker ធ្វើអ្វី?",
+      options: [
+        "លុប Tables ចោល",
+        "បញ្ចូល Chunks តូចៗជាប់គ្នាដែលមាន Heading Context ដូចគ្នា ប្រសិនបើមិនលើស max_tokens",
+        "បង្កើត Duplicate Chunks",
+        "បិទ OCR"
+      ],
+      correctIndex: 1,
+      explanation: "Peer merging ការពារការបង្កើត Chunk ខ្លីជ្រុល (ដូចជា Bullet 1 បន្ទាត់)។"
+    },
+    {
+      id: "q3",
+      prompt: "តើ `chunker.contextualize(chunk)` ផ្តល់អ្វីបន្ថែមលើ `chunk.text`?",
+      options: [
+        "Heading Hierarchy / Caption context នៅខាងលើ Chunk text សម្រាប់ Embed & Search",
+        "Random UUID",
+        "SQL Query",
+        "Password Hash"
+      ],
+      correctIndex: 0,
+      explanation: "contextualize() ភ្ជាប់ Heading breadcrumbs ធ្វើឱ្យ Retrieval ដឹងប្រធានបទនៃ Chunk។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. បើ Model max_seq_length គឺ 512 tokens ហេតុអ្វីយើងកំណត់ HybridChunker max_tokens=450?">
+    ព្រោះ `contextualize(chunk)` បន្ថែម Heading hierarchy និង Special tokens (`[CLS]`, `[SEP]`)។ ការទុក Buffer ~60 tokens ការពារមិនឱ្យលើស 512។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **Docling `HybridChunker`** រួមបញ្ចូល Structure-aware splitting + Peer merging + Exact Tokenizer bounds។
+- **Official References**: [Docling Hybrid Chunking Docs](https://ds4sd.github.io/docling/examples/hybrid_chunking/)

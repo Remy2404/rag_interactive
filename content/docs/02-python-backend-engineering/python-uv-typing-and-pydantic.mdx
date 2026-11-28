@@ -1,0 +1,259 @@
+---
+title: Python 3.12+, uv, Type Hints & Pydantic v2
+description: រៀបចំ Python 3.12+ Reproducible Projects ជាមួយ uv, Strict Type Hints, Pydantic v2 Request/Response Validation និង BaseSettings
+---
+
+<LessonProgress
+  lessonId="02-python-backend-engineering/python-uv-typing-and-pydantic"
+  lessonTitle="Module 02 · Lesson 1: Python 3.12+, uv, Type Hints & Pydantic v2"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- បង្កើត និងគ្រប់គ្រង Python 3.12+ Project ដោយប្រើ **`uv`** (`pyproject.toml` + `uv.lock`) សម្រាប់ Reproducible Builds។
+- សរសេរ **Modern Python Type Hints** (`list[str]`, `str | None`, `Protocol`, `Annotated`) ដោយគ្មាន Legacy `typing.List`។
+- ប្រើ **Pydantic v2** (`BaseModel`, `Field`, `@field_validator`, `ConfigDict`) ដើម្បីផ្ទៀងផ្ទាត់ Input ពីខាងក្រៅមុនចូល Business Logic។
+- គ្រប់គ្រង Secrets និង Config តាម **`pydantic-settings` (`BaseSettings`)** និង `.env` ដោយមិន Hardcode Credentials។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+នៅពេលក្រុមវិស្វករប្រើ `pip install` ដោយគ្មាន Lockfile ឬបញ្ជូន `dict` ឆៅៗចូល RAG Service៖
+1. **"Works on my machine"**: Version របស់ `pydantic` ឬ `langchain` នៅលើ Laptop ខុសពី Docker Production ធ្វើឱ្យ Crash។
+2. **Hostile / Malformed Input**: អ្នកប្រើបញ្ជូន `question: ""`, `top_k: 5000`, ឬ `embedding: [NaN, ...]` ចូល API ធ្វើឱ្យ Vector DB គាំង ឬចំណាយ API Credits ឥតប្រយោជន៍។
+3. **Leaked Secrets**: ការសរសេរ `OPENROUTER_API_KEY = "sk-..."` ក្នុង Source Code នាំឱ្យបែកធ្លាយ Key លើ Git។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m02-pydantic-boundary"
+  title="Poka-Yoke Input Boundary & Config Flow"
+  objective="បង្ហាញការត្រួតពិនិត្យ External Data តាម Pydantic v2 និងការទាញ Config ពី Environment មុនចូល Service Layer។"
+  origin="POKA-YOKE GATE"
+  nodes={[
+    { id: "env", label: ".env / Secrets", sublabel: "BaseSettings", x: 48, y: 48, treatment: "store", tag: "ENV" },
+    { id: "http", label: "Raw JSON Input", sublabel: "Untrusted Payload", x: 48, y: 184, treatment: "external", tag: "HTTP" },
+    { id: "pydantic", label: "Pydantic v2 Gate", sublabel: "Validate & Coerce", x: 352, y: 116, treatment: "focal", tag: "SCHEMA" },
+    { id: "domain", label: "Clean Service", sublabel: "Typed Domain Objects", x: 660, y: 116, treatment: "backend", tag: "SVC" },
+  ]}
+  edges={[
+    { id: "e1", from: "env", to: "pydantic", label: "TYPED CONFIG", kind: "dashed" },
+    { id: "e2", from: "http", to: "pydantic", label: "PARSE & CHECK", kind: "link" },
+    { id: "e3", from: "pydantic", to: "domain", label: "VALID DTO", kind: "primary" },
+  ]}
+  steps={[
+    { id: "s1", title: "ផ្ទុក Settings ពី Environment", explanation: "BaseSettings អាន OPENROUTER_API_KEY និង DATABASE_URL ពេល App ចាប់ផ្តើម — បើខ្វះ Key App Fail Fast ភ្លាមៗ។", activeNodeIds: ["env"], activeEdgeIds: [], formula: "Settings() -> SecretStr + validated URLs" },
+    { id: "s2", title: "ទទួល Raw Payload ពីខាងក្រៅ", explanation: "គ្រប់ Input ពី HTTP/Files ត្រូវចាត់ទុកថាអាចមានកំហុស (Untrusted)។", activeNodeIds: ["http"], activeEdgeIds: ["e1"], formula: '{"question": "  ", "top_k": 999}' },
+    { id: "s3", title: "Pydantic v2 Validation Gate", explanation: "Field constraints (min_length, le=20) និង custom validators បដិសេធ Input ខុសជាមួយ HTTP 422។", activeNodeIds: ["http", "pydantic"], activeEdgeIds: ["e2"], formula: "ValidationError -> 422 Unprocessable Entity" },
+    { id: "s4", title: "បញ្ជូន Typed Objects ទៅ Service", explanation: "Service Layer ទទួលបាន Clean, Stripped និង Strongly-Typed Models។", activeNodeIds: ["pydantic", "domain"], activeEdgeIds: ["e3"], formula: "SearchQuery(question='...', top_k=5)" },
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+### ១. ហេតុអ្វី `uv` ជាស្តង់ដារ Python ទំនើប?
+
+`uv` (សរសេរដោយ Rust) ជំនួស `pip`, `venv`, `pip-tools` និង `pyenv` ក្នុង CLI តែមួយ៖
+- បង្កើត Virtualenv និងដំឡើង Packages លឿនជាង `pip` $10\text{–}100\times$។
+- បង្កើត **`uv.lock`** ដើម្បីធានាថា Local, CI (GitHub Actions) និង Docker Container ដំឡើង Version ដូចគ្នា ១០០%។
+
+### ២. Pydantic v2 Features សំខាន់ៗសម្រាប់ RAG
+
+- **`Field(min_length=2, max_length=2000)`** និង **`ge=1, le=20`**: ការពារ Query ទទេ ឬ `top_k` ធំហួសហេតុ។
+- **`SecretStr`**: ការពារកុំឱ្យ API Key លេចចេញពេល `print(settings)` ឬ Log Traceback។
+- **`@field_validator`**: សម្អាត Khmer Unicode (NFC + strip whitespace) នៅច្រកចូល API តែម្តង។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **Python 3.12+**: PEP 604 (`X | Y`), PEP 585 (`list[str]`), `typing.Protocol`។
+- **`uv`**: Package & project manager (`pyproject.toml` + `uv.lock`)។
+- **`pydantic >= 2.10` & `pydantic-settings >= 2.6`**: Data validation និង typed environment configuration។
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+cd labs/02-python-backend-engineering
+uv sync
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+import unicodedata
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class AppSettings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    app_name: str = "RAG Academy API"
+    openrouter_api_key: SecretStr = Field(default=SecretStr("dev-placeholder-key"))
+    openrouter_model: str = "openai/gpt-4o-mini"
+    default_top_k: int = Field(default=5, ge=1, le=20)
+
+
+class RagQueryRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, frozen=True)
+
+    question: str = Field(min_length=2, max_length=2000)
+    top_k: int = Field(default=5, ge=1, le=20)
+    category: str | None = Field(default=None, max_length=64)
+
+    @field_validator("question")
+    @classmethod
+    def normalize_unicode(cls, value: str) -> str:
+        normalized = unicodedata.normalize("NFC", value).replace("\u200b", "")
+        if len(normalized.strip()) < 2:
+            raise ValueError("Question must contain at least 2 visible characters.")
+        return normalized.strip()
+
+
+if __name__ == "__main__":
+    settings = AppSettings()
+    req = RagQueryRequest(question="  តើគោលការណ៍បង្វិលប្រាក់យ៉ាងដូចម្តេច?  ", top_k=5)
+    print("Settings:", settings.app_name, "Key masked:", settings.openrouter_api_key)
+    print("Validated Request:", req.model_dump())
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run pytest
+```
+
+*Illustrative Output:*
+
+```text
+Settings: RAG Academy API Key masked: **********
+Validated Request: {'question': 'តើគោលការណ៍បង្វិលប្រាក់យ៉ាងដូចម្តេច?', 'top_k': 5, 'category': None}
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+import pytest
+from pydantic import ValidationError
+
+
+def test_query_rejects_excessive_top_k():
+    with pytest.raises(ValidationError):
+        RagQueryRequest(question="What is RAG?", top_k=100)
+
+
+def test_query_strips_zero_width_space_khmer():
+    req = RagQueryRequest(question="សួស្តី\u200bកម្ពុជា")
+    assert "\u200b" not in req.question
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **`ValidationError` ពេល Load `BaseSettings` ក្នុង CI**: ភ្លេចកំណត់ Mock env vars ក្នុង Pytest (`monkeypatch.setenv`) ឬ `.env.example`។
+2. **ប្រើ Mutable Default `tags: list[str] = []` ក្នុង Model/Dataclass**: ត្រូវប្រើ `Field(default_factory=list)` ជានិច្ច។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **SecretStr** ការពារការ Log API Keys ដោយអចេតនា; ទាញតម្លៃពិតតែពេលហៅ HTTP Client ដោយ `.get_secret_value()`។
+- **Fail Fast**: Load `AppSettings()` នៅ Startup ដើម្បីដឹងភ្លាមបើ Production Container ខ្វះ Env Variable។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+បន្ថែម Field `min_score: float = Field(default=0.35, ge=0.0, le=1.0)` និង Validator ការពារ `math.isnan(v)` ក្នុង `RagQueryRequest`។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    ```python
+    import math
+    from pydantic import Field, field_validator
+
+    @field_validator("min_score")
+    @classmethod
+    def reject_nan(cls, v: float) -> float:
+        if not math.isfinite(v):
+            raise ValueError("min_score must be finite")
+        return v
+    ```
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="02-python-backend-engineering/python-uv-typing-and-pydantic"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជាគួរប្រើ SecretStr ក្នុង Pydantic BaseSettings សម្រាប់ API Keys?",
+      options: [
+        "ដើម្បី Encrypt Database",
+        "ដើម្បីការពារកុំឱ្យ API Key បង្ហាញជា Plaintext ក្នុង Logs ឬ repr()",
+        "ដើម្បីបង្កើនល្បឿន Embedding",
+        "ដើម្បីជំនួស HTTPS"
+      ],
+      correctIndex: 1,
+      explanation: "SecretStr លាក់តម្លៃជា ********** ពេល Serialize ឬ Log, និងទាមទារ .get_secret_value() ពេលប្រើ។"
+    },
+    {
+      id: "q2",
+      prompt: "តើ uv.lock ផ្តល់ប្រយោជន៍អ្វីដល់ក្រុមវិស្វករ?",
+      options: [
+        "ធានាថា Local, CI និង Docker ដំឡើង Version Packages ដូចគ្នា ១០០%",
+        "លុប Pytest ចោល",
+        "បង្កើត Database Schema",
+        "បម្លែង Python ទៅ JavaScript"
+      ],
+      correctIndex: 0,
+      explanation: "Lockfile ធានា Reproducible Builds និងការពារ Dependency Drift។"
+    },
+    {
+      id: "q3",
+      prompt: "ហេតុអ្វីយើង Validate `top_k <= 20` នៅ Pydantic Schema Layer?",
+      options: [
+        "ដើម្បីការពារ Input មិនសមហេតុផល (Poka-Yoke) មុនពេលដំណើរការ Vector Search និង LLM",
+        "ព្រោះ PostgreSQL គាំទ្រតែ 20 rows",
+        "ព្រោះ JSON ទទួលបានតែ 20 fields",
+        "ដើម្បីបង្កើន Temperature"
+      ],
+      correctIndex: 0,
+      explanation: "Input validation នៅ API boundary ការពារ Resource exhaustion និង Prompt overflow។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើ Pydantic v2 ខុសពី Dataclasses ធម្មតានៅត្រង់ណា?">
+    `dataclass` គ្រាន់តែរក្សា Attributes ដោយមិន Validate ប្រភេទទិន្នន័យនៅ Runtime ទេ ខណៈ Pydantic v2 ប្រើ Rust core (`pydantic-core`) ដើម្បី Parse, Coerce និង Validate Untrusted JSON ក្នុងល្បឿនលឿន។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- ប្រើ **`uv`** សម្រាប់ Python 3.12+ Dependency Management និង **`Pydantic v2`** សម្រាប់ Boundary Validation & Settings។
+- **Official References**: [uv Documentation](https://docs.astral.sh/uv/) · [Pydantic v2 Docs](https://docs.pydantic.dev/latest/)

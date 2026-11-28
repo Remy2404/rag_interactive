@@ -1,0 +1,45 @@
+---
+title: Module 09 · RAG Pipeline Engineering
+description: សាងសង់ End-to-End RAG Pipeline ជាមួយ LangChain, OpenRouter, pgvector, XML Citation Guardrails, FastAPI SSE Streaming និង RCA Failure Triage។
+---
+
+# Module 09 · RAG Pipeline Engineering
+
+<LessonOutlineBanner
+  moduleLabel="Module 09 · Core Engineering"
+  status="Implemented"
+  estimatedMinutes={180}
+  prerequisites={["Module 02 (FastAPI & OpenRouter)", "Module 08 (Retrieval & Reranking)"]}
+/>
+
+នៅក្នុង Module នេះ អ្នកនឹងតភ្ជាប់ Retriever និង Generator ទៅជា **End-to-End Production RAG Pipeline**៖ ចាប់ពី Clean Dependency Injection + `PipelineTrace` visibility, XML Prompt Injection Defense + Post-Generation Citation Verifier, FastAPI `StreamingResponse` SSE, រហូតដល់ Systematic RCA សម្រាប់ Naive RAG Failure Points។
+
+## មេរៀនក្នុង Module 09
+
+<Cards>
+  <Card
+    title="9.1 End-to-End RAG Pipeline"
+    description="ការបំបែក Offline Ingestion ពី Online Query, LangChain + OpenRouter integration និង PipelineTrace contracts។"
+    href="/docs/09-rag-pipeline-engineering/end-to-end-rag-pipeline"
+  />
+  <Card
+    title="9.2 Prompt Augmentation & Citations"
+    description="XML Prompt Hygiene ការពារ Indirect Injection, Sandwich Ordering, tiktoken Khmer budget និង Citation Verifier។"
+    href="/docs/09-rag-pipeline-engineering/prompt-augmentation-and-citations"
+  />
+  <Card
+    title="9.3 Streaming & Error Handling"
+    description="FastAPI SSE Streaming (sources -> delta -> done), TTFT optimization, Score Threshold Gate និង Retry/Fallback។"
+    href="/docs/09-rag-pipeline-engineering/streaming-and-error-handling"
+  />
+  <Card
+    title="9.4 Diagnosing Naive RAG Failure Modes"
+    description="ការបំបែក Retrieval Failures (FP1–FP3) ចេញពី Generation Failures (FP4–FP7) តាម Trace Logs។"
+    href="/docs/09-rag-pipeline-engineering/naive-rag-failure-modes"
+  />
+</Cards>
+
+## លំហាត់ប្រតិបត្តិ (Lab 09)
+
+- Lab folder: `labs/09-rag-pipeline-engineering/`
+- សាងសង់ Clean End-to-End RAG Pipeline ជាមួយ Citations Verifier, Safe Abstention Gate និង Pytest failure-triage suite។

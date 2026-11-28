@@ -2,7 +2,7 @@
 
 import { FlaskConical, Sigma } from "lucide-react";
 
-export type DataOrigin = "exact-math" | "simulated-toy" | "simulated-projection";
+export type DataOrigin = "exact-math" | "simulated-toy" | "simulated-projection" | (string & {});
 
 interface SimulationBadgeProps {
   origin: DataOrigin;
@@ -34,7 +34,11 @@ const ORIGIN_COPY: Record<
 };
 
 export function SimulationBadge({ origin, label }: SimulationBadgeProps) {
-  const cfg = ORIGIN_COPY[origin];
+  const cfg = ORIGIN_COPY[origin as keyof typeof ORIGIN_COPY] ?? {
+    defaultLabel: String(origin),
+    styleClass: ORIGIN_COPY["simulated-toy"].styleClass,
+    kind: "sim" as const,
+  };
   const Icon = cfg.kind === "math" ? Sigma : FlaskConical;
 
   return (

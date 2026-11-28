@@ -1,0 +1,9 @@
+{
+  "parents": {
+    "sec-leave": {"heading": "HR > Annual Leave", "text": "១៨ ថ្ងៃឈប់សម្រាកប្រចាំឆ្នាំ។ Contractors are excluded."}
+  },
+  "child_hits": [
+    {"child_id": "c1", "parent_id": "sec-leave", "score": 0.91},
+    {"child_id": "c2", "parent_id": "sec-leave", "score": 0.84}
+  ]
+}

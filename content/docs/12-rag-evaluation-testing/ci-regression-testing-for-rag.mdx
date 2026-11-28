@@ -1,0 +1,318 @@
+---
+title: 12.4 CI/CD Regression Testing for RAG
+description: ការកសាង RAG Testing Pyramid (Pytest Deterministic -> Retrieval Eval Gate -> Paired Bootstrap Judge) និង GitHub Actions Workflow ដើម្បីការពារ Regressions។
+---
+
+<LessonProgress
+  lessonId="12-rag-evaluation-testing/ci-regression-testing-for-rag"
+  lessonTitle="Module 12 · Lesson 4: CI/CD Regression Testing for RAG"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- រៀបចំ **RAG Testing Pyramid** ៣ ស្រទាប់ (Unit/ACL Contracts -> Fast Retrieval Gate -> E2E Paired Bootstrap Gate)។
+- សរសេរ **Paired Bootstrap Regression Gate** ដើម្បីញែក Statistical Regression ពិតប្រាកដពី Random LLM Noise។
+- អនុវត្ត **Zero-Tolerance Security Invariants** (ACL Isolation, Valid Citations) ជា Hard CI Blockers។
+- កំណត់ **GitHub Actions CI Workflow** ជាមួយ `uv run pytest` មុន Merge PR។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+វិស្វករកែ System Prompt ដើម្បីឱ្យ Chatbot រួសរាយជាងមុន — ១ សប្តាហ៍ក្រោយ Support រកឃើញថា Citation `[ref:...]` បាត់ ហើយសំណួរហិរញ្ញវត្ថុធ្លាក់ Accuracy 15% (**Silent Regression**)! ផ្ទុយទៅវិញ បើ CI រត់ Live LLM 1,000 calls រាល់ Git push, Tests នឹងយឺត, អស់លុយ API និង Flaky។ ត្រូវការ **Layered CI Regression Gate**។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m12-ci-gate"
+  title="ស្ថាបត្យកម្ម CI Regression Gate សម្រាប់ RAG (GitHub Actions)"
+  objective="បង្ហាញលំហូរពីការបើក Pull Request ឆ្លងកាត់ Pytest Unit/ACL, Retrieval Eval និង Bootstrap Gate។"
+  origin="CI REGRESSION GATE"
+  nodes={[
+    { id: "pr", label: "Pull Request", sublabel: "Prompt / Chunker diff", x: 48, y: 56, treatment: "input", tag: "PR" },
+    { id: "unit", label: "Layer 1: Pytest", sublabel: "ACL / Citations (<10s)", x: 304, y: 56, treatment: "security", tag: "PYTEST" },
+    { id: "eval", label: "Layer 2: Eval", sublabel: "Recall@K & MRR (<30s)", x: 560, y: 56, treatment: "backend", tag: "EVAL" },
+    { id: "gate", label: "Regression Gate", sublabel: "Floor + Bootstrap", x: 816, y: 56, treatment: "focal", tag: "GATE" }
+  ]}
+  edges={[
+    { id: "e1", from: "pr", to: "unit", label: "EVERY COMMIT" },
+    { id: "e2", from: "unit", to: "eval", label: "PASS CONTRACTS", kind: "primary" },
+    { id: "e3", from: "eval", to: "gate", label: "DELTA CI CHECK", kind: "primary" }
+  ]}
+  steps={[
+    {
+      title: "១. Pull Request ចូល GitHub",
+      description: "Trigger GitHub Actions Workflow ភ្លាមពេលមានការកែប្រែក្នុង src/ ឬ prompts/។",
+      activeNodes: ["pr"],
+      activeEdges: [],
+      badge: "Step 1 · PR Trigger"
+    },
+    {
+      title: "២. Layer 1: Deterministic Pytest (Every Commit)",
+      description: "តេស្ត Chunking invariants (Unicode ខ្មែរ), ACL Isolation (0 leaks), Citation regex និង SSE format — លឿន ឥតគិតថ្លៃ 100% Deterministic។",
+      activeNodes: ["pr", "unit"],
+      activeEdges: ["e1"],
+      badge: "Step 2 · Zero-Cost Unit"
+    },
+    {
+      title: "៣. Layer 2: Fast Retrieval Evaluation",
+      description: "រត់ Recall@10, MRR លើ Golden Set ជាមួយ Cached embeddings (30s)។",
+      activeNodes: ["unit", "eval"],
+      activeEdges: ["e2"],
+      badge: "Step 3 · Retrieval Bench"
+    },
+    {
+      title: "៤. Layer 3 & Paired Bootstrap Regression Gate",
+      description: "ប្រៀបធៀប Candidate vs Baseline: Block PR បើ Security ធ្លាក់ 1 ករណី ឬ Metric ធ្លាក់ក្រោម Floor ដោយ Statistically significant។",
+      activeNodes: ["eval", "gate"],
+      activeEdges: ["e3"],
+      badge: "Step 4 · Gate Decision"
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+### ច្បាប់ ៣ នៃ RAG Regression Gate
+1. **Zero-Tolerance Invariants (`0 leaks`, `0 fake citations`)**: Security ACL isolation និង Citation validity មិនអាចទទួលយក Average score បានទេ — ធ្លាក់ ១ ករណីគឺ **HARD BLOCK**។
+2. **Absolute Quality Floor**: Candidate mean ត្រូវតែ $\ge \text{Floor}$ (ឧ. `Recall@5 >= 0.80`)។
+3. **Paired Bootstrap 95% Confidence Interval**: គណនា $\Delta_i = \text{candidate}_i - \text{baseline}_i$ លើសំណួរដូចគ្នា ហើយ Resample $B=1000$ ដង។ Block លុះត្រាតែ Upper bound នៃ 95% CI នៅក្រោម `-tolerance` (Statistical proof ថាគុណភាពពិតជាធ្លាក់ចុះ!)។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **Pytest + GitHub Actions (`astral-sh/setup-uv`)**: Fast reproducible CI checks។
+- **Versioned Baseline JSON (`evals/baseline_v1.json`)**: រក្សា Score per query ក្នុង Git ដើម្បីប្រៀបធៀប Delta។
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+*`.github/workflows/rag-ci.yml`:*
+
+```yaml
+name: RAG Quality & Regression Gate
+on: [pull_request]
+jobs:
+  rag-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --frozen
+      - run: uv run pytest tests/unit tests/eval_gate -v
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+from __future__ import annotations
+
+import random
+from typing import Sequence
+from pydantic import BaseModel
+
+
+class GateDecision(BaseModel):
+    passed: bool
+    reason: str
+    candidate_mean: float
+    baseline_mean: float
+    ci_95: tuple[float, float]
+
+
+def evaluate_regression_gate(
+    baseline_scores: Sequence[float],
+    candidate_scores: Sequence[float],
+    acl_leaks: int = 0,
+    min_floor: float = 0.80,
+    tolerance: float = 0.02,
+    n_bootstrap: int = 500,
+    seed: int = 42,
+) -> GateDecision:
+    if acl_leaks > 0:
+        return GateDecision(
+            passed=False,
+            reason=f"HARD BLOCK: {acl_leaks} ACL security leak(s) detected.",
+            candidate_mean=0.0,
+            baseline_mean=0.0,
+            ci_95=(0.0, 0.0),
+        )
+    if len(baseline_scores) != len(candidate_scores) or not baseline_scores:
+        raise ValueError("Score lists must be non-empty and aligned by query.")
+
+    n = len(baseline_scores)
+    b_mean = round(sum(baseline_scores) / n, 4)
+    c_mean = round(sum(candidate_scores) / n, 4)
+    deltas = [c - b for b, c in zip(baseline_scores, candidate_scores)]
+
+    rng = random.Random(seed)
+    boot_means = sorted(
+        sum(deltas[rng.randrange(n)] for _ in range(n)) / n
+        for _ in range(n_bootstrap)
+    )
+    ci_low = round(boot_means[int(0.025 * n_bootstrap)], 4)
+    ci_high = round(boot_means[int(0.975 * n_bootstrap)], 4)
+
+    if c_mean < min_floor:
+        return GateDecision(
+            passed=False,
+            reason=f"BLOCK: Candidate mean {c_mean} below floor {min_floor}.",
+            candidate_mean=c_mean,
+            baseline_mean=b_mean,
+            ci_95=(ci_low, ci_high),
+        )
+    if ci_high < -tolerance:
+        return GateDecision(
+            passed=False,
+            reason=f"BLOCK: Statistically significant regression CI [{ci_low}, {ci_high}].",
+            candidate_mean=c_mean,
+            baseline_mean=b_mean,
+            ci_95=(ci_low, ci_high),
+        )
+    return GateDecision(
+        passed=True,
+        reason="PASS: Meets security, floor, and statistical parity.",
+        candidate_mean=c_mean,
+        baseline_mean=b_mean,
+        ci_95=(ci_low, ci_high),
+    )
+
+
+if __name__ == "__main__":
+    base = [1.0, 0.8, 0.9, 1.0, 0.8, 0.9, 0.85, 0.9]
+    good_cand = [1.0, 0.85, 0.9, 0.95, 0.8, 0.95, 0.85, 0.9]
+    bad_cand = [0.6, 0.5, 0.6, 0.7, 0.5, 0.6, 0.55, 0.6]
+    print("Good PR:", evaluate_regression_gate(base, good_cand).model_dump())
+    print("Regressed PR:", evaluate_regression_gate(base, bad_cand).model_dump())
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run python ci_regression_gate.py
+```
+
+*Illustrative Output:*
+```text
+Good PR: {'passed': True, 'reason': 'PASS: Meets security, floor, and statistical parity.', 'candidate_mean': 0.9, 'baseline_mean': 0.8938, 'ci_95': (-0.0063, 0.0188)}
+Regressed PR: {'passed': False, 'reason': 'BLOCK: Candidate mean 0.5813 below floor 0.8.', 'candidate_mean': 0.5813, 'baseline_mean': 0.8938, 'ci_95': (-0.3625, -0.2688)}
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+# test_ci_regression_gate.py
+from ci_regression_gate import evaluate_regression_gate
+
+
+def test_acl_leak_triggers_hard_block_even_with_perfect_scores() -> None:
+    res = evaluate_regression_gate([1.0, 1.0], [1.0, 1.0], acl_leaks=1)
+    assert res.passed is False
+    assert "HARD BLOCK" in res.reason
+
+
+def test_minor_noise_within_tolerance_passes() -> None:
+    res = evaluate_regression_gate([0.90] * 10, [0.89] * 10, min_floor=0.80, tolerance=0.02)
+    assert res.passed is True
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **Pin Model Alias `-latest` ក្នុង Eval**: OpenRouter/Provider អាច Update snapshot ស្ងាត់ៗ ធ្វើឱ្យ CI ប្រែប្រួលដោយគ្មាន PR change (CI Drift)។ ត្រូវ Pin Exact Model ID + Version។
+2. **បោះបង់ Flaky E2E Judge Gate ដាក់គ្រប់ Commit**: រត់ Unit & Retrieval Gate រាល់ PR, រួចរត់ E2E Ragas Gate នៅលើ Merge/Release ឬ Nightly Schedule។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **PR Diff Comments**: បោះពុម្ព Delta Table (`Baseline vs Candidate` + Failed case IDs) ក្នុង GitHub PR Comment ដើម្បីឱ្យ Reviewer មើលឃើញភ្លាមៗ។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. បើ PR បង្ហាញ $\Delta\text{Recall@5} = -0.015$, `95% CI [-0.045, +0.015]`, Floor `0.80`, Candidate `0.85` តើ Gate គួរ Pass ឬ Block?
+2. សរសេរ Pytest citation contract check `validate_citations(answer, valid_ids)`។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    - Gate **PASS** (ជាមួយ Warning): Candidate `0.85 >= 0.80` ហើយ 95% CI កាត់តាម `0` (មិនមែន Statistical regression ពិតប្រាកដទេ)។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="12-rag-evaluation-testing/ci-regression-testing-for-rag"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជា CI Pipeline សម្រាប់ RAG មិនគួរហៅ Live LLM Judge លើ 1,000 សំណួរនៅរាល់ Git Commit?",
+      options: [
+        "ព្រោះ Git មិនអនុញ្ញាតឱ្យរត់ Python script ទេ",
+        "ព្រោះវាយឺត ចំណាយថ្លៃ API ខ្ពស់ និងអាច Flaky ដោយសារ Non-determinism; គួររត់ Unit & Retrieval Tests មុនសិន",
+        "ព្រោះ LLM មិនចេះអាន Golden Dataset",
+        "ព្រោះ Unit Tests អាចវាស់ Faithfulness បាន 100%"
+      ],
+      correctIndex: 1,
+      explanation: "Test Pyramid បំបែក Fast Deterministic Tests (រាល់ Commit) ចេញពី Expensive E2E Judge Eval (Release / Nightly)។"
+    },
+    {
+      id: "q2",
+      prompt: "តើ Paired Bootstrap Resampling ជួយអ្វីក្នុង Regression Gate?",
+      options: [
+        "បង្កើនទំហំ Embedding Vector",
+        "ពិនិត្យថាតើការធ្លាក់ចុះពិន្ទុលើ Candidate ជា Statistical Regression ពិតប្រាកដ ឬគ្រាន់តែជា Noise ចៃដន្យ",
+        "ជំនួស Unit Tests ទាំងស្រុង",
+        "លុបបំបាត់ Prompt Injection"
+      ],
+      correctIndex: 1,
+      explanation: "Paired Bootstrap គណនា 95% CI នៃ Per-query deltas ដើម្បីជៀសវាង False Alarms។"
+    },
+    {
+      id: "q3",
+      prompt: "ប្រសិនបើ PR មួយបង្កើន Recall@5 បាន +5% ប៉ុន្តែធ្វើឱ្យ ACL Security Test ធ្លាក់ 1 ករណី តើ CI Gate គួរធ្វើដូចម្តេច?",
+      options: [
+        "Merge ព្រោះ Recall សំខាន់ជាងគេ",
+        "Hard Block PR ភ្លាម ព្រោះ Security / Access Control គឺជា Zero-tolerance Invariant",
+        "កាត់បន្ថយ Tolerance របស់ ACL មក 5%",
+        "រង់ចាំដល់ខែក្រោយសិន"
+      ],
+      correctIndex: 1,
+      explanation: "Security និង Data Isolation មិនអាចដោះដូរជាមួយមធ្យមភាគ Recall បានទេ ត្រូវកំណត់ជា Hard Blocker។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើអ្នករចនា Regression Test យ៉ាងដូចម្តេចពេលប្តូរ Embedding Model?">
+    សាងសង់ Staging Index ពី Golden Corpus ជាមួយ Model ថ្មី, រត់ Layer 2 Retrieval Suite ប្រៀបធៀប Model ចាស់ vs ថ្មី និងវាស់ Latency មុនធ្វើ Blue-Green Re-indexing។
+  </Accordion>
+  <Accordion title="២. តើអ្នកការពារ Model Snapshot Drift យ៉ាងដូចម្តេច?">
+    Pin Exact Model ID, Log `prompt_hash + model_id` ក្នុង Baseline និងរត់ Weekly Canary Eval។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **RAG Testing Pyramid + Zero-Tolerance ACL Gate + Paired Bootstrap CI** ទប់ស្កាត់ Silent Regressions ដោយរក្សាល្បឿនអភិវឌ្ឍន៍លឿន។
+- ឯកសារយោង៖ [GitHub Actions + uv Docs](https://docs.astral.sh/uv/guides/integration/github/)

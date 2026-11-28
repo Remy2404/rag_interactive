@@ -1,0 +1,242 @@
+---
+title: MinIO / S3-Compatible Object Storage & Content Hashing
+description: រក្សាទុក Raw Documents ដោយសុវត្ថិភាពក្នុង MinIO / S3, SHA-256 Deduplication, Presigned URLs និង File Upload Validation
+---
+
+<LessonProgress
+  lessonId="03-database-storage-engineering/minio-s3-object-storage"
+  lessonTitle="Module 03 · Lesson 4: MinIO / S3-Compatible Object Storage & Content Hashing"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- រក្សាទុកឯកសារដើម (PDF, DOCX, Images) ក្នុង **MinIO / S3-Compatible Storage** ជំនួស Local Disk។
+- គណនា **SHA-256 Content Hash** ដើម្បី Deduplicate Uploads និងផ្ទៀងផ្ទាត់ Integrity។
+- ការពារ **Path Traversal**, **Oversized Uploads** និង **MIME Spoofing** នៅ Upload Endpoint។
+- បង្កើត **Presigned Download URLs** ដែលមាន Expiration កំណត់សម្រាប់ Authorized Users។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+បើអ្នករក្សាទុក Uploaded PDFs នៅលើ Container Local Disk (`/tmp/uploads/policy.pdf`)៖
+1. នៅពេល Docker Container Restart ឬ Scale ទៅ 3 API Replicas, Celery Worker នៅម៉ាស៊ីនផ្សេង **រក File មិនឃើញ** ឬ File បាត់អស់!
+2. ការយក `file.filename` ពី User មកបង្កើត Path ផ្ទាល់អាចរង **Path Traversal Attack** (`../../etc/passwd`)។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m03-minio-s3"
+  title="Content-Addressed S3/MinIO Ingestion Storage"
+  objective="បង្ហាញការត្រួតពិនិត្យ Upload, SHA-256 Key Generation, S3 Storage និង Presigned Citation Viewing។"
+  origin="OBJECT STORAGE"
+  nodes={[
+    { id: "upload", label: "Validate Upload", sublabel: "Size + Magic Bytes", x: 48, y: 56, treatment: "security", tag: "GATE" },
+    { id: "hash", label: "SHA-256 Digest", sublabel: "Content Address Key", x: 304, y: 56, treatment: "focal", tag: "HASH" },
+    { id: "minio", label: "MinIO / S3 Bucket", sublabel: "Immutable Raw Blob", x: 560, y: 56, treatment: "store", tag: "S3" },
+    { id: "presign", label: "Presigned URL", sublabel: "TTL 5-min Read Only", x: 816, y: 56, treatment: "external", tag: "URL" },
+  ]}
+  edges={[
+    { id: "e1", from: "upload", to: "hash", label: "CLEAN BYTES" },
+    { id: "e2", from: "hash", to: "minio", label: "PUT_OBJECT", kind: "primary" },
+    { id: "e3", from: "minio", to: "presign", label: "ACL VERIFIED", kind: "link" },
+  ]}
+  steps={[
+    { id: "s1", title: "Validate Extension, Size & Magic Bytes", explanation: "ផ្ទៀងផ្ទាត់ទំហំ (ឧ. ≤ 25MB) និង Magic Header (%PDF-) មុនរក្សាទុក។", activeNodeIds: ["upload"], activeEdgeIds: [], formula: "assert data.startswith(b'%PDF-') and len(data) <= 25MB" },
+    { id: "s2", title: "គណនា SHA-256 Object Key", explanation: "បង្កើត Key តាម Hash (tenants/{tid}/raw/{sha256}.pdf) ដោយមិនប្រើ User filename ជា Path ឡើយ!", activeNodeIds: ["upload", "hash"], activeEdgeIds: ["e1"], formula: "key = f'tenants/{tid}/raw/{sha256}.pdf'" },
+    { id: "s3", title: "Upload ទៅ MinIO / S3", explanation: "រក្សា Raw Blob ដូចដើម Immutable ដើម្បីឱ្យ Celery Worker អានបានពីគ្រប់ Node។", activeNodeIds: ["hash", "minio"], activeEdgeIds: ["e2"], formula: "s3.put_object(Bucket='rag-raw', Key=key, Body=data)" },
+    { id: "s4", title: "Presigned URL សម្រាប់ Citation Preview", explanation: "ក្រោយផ្ទៀងផ្ទាត់ RBAC/ACL បង្កើត Presigned URL ផុតកំណត់ក្នុង 300s ឱ្យ Frontend បើកមើលឯកសារដើម។", activeNodeIds: ["minio", "presign"], activeEdgeIds: ["e3"], formula: "generate_presigned_url('get_object', ExpiresIn=300)" },
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+- **MinIO = Local S3**: MinIO ប្រើ S3 API ដូច AWS S3 / Cloudflare R2 បេះបិទ — កូដ `boto3` ដូចគ្នា 100% ទាំងនៅ Local Docker Compose និង Production Cloud!
+- **Immutable Storage**: កុំ Overwrite ឯកសារកំណែចាស់។ Content-addressed key (`sha256`) រក្សា Audit Trail និងអនុញ្ញាតឱ្យ Re-process ដោយ Docling ជំនាន់ថ្មីបានគ្រប់ពេល។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **MinIO (`minio/minio`)**: Self-hosted S3-compatible object storage។
+- **`boto3` (`botocore`)**: Standard AWS/S3 SDK សម្រាប់ Python។
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+cd labs/03-database-storage-engineering
+uv sync
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+import hashlib
+import re
+from pathlib import Path
+
+ALLOWED_EXTENSIONS = {".pdf", ".docx", ".md", ".txt"}
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MiB
+
+
+def sanitize_filename(raw_name: str) -> str:
+    base = Path(raw_name).name  # Strips directory traversal like ../../
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", base).strip("._")
+    return cleaned or "document"
+
+
+def build_content_addressed_key(tenant_id: str, filename: str, payload: bytes) -> tuple[str, str]:
+    if not payload or len(payload) > MAX_UPLOAD_BYTES:
+        raise ValueError("Empty or oversized upload payload.")
+    safe_name = sanitize_filename(filename)
+    ext = Path(safe_name).suffix.lower()
+    if ext not in ALLOWED_EXTENSIONS:
+        raise ValueError(f"Unsupported file extension: {ext}")
+    if ext == ".pdf" and not payload.startswith(b"%PDF-"):
+        raise ValueError("Invalid PDF magic header.")
+
+    digest = hashlib.sha256(payload).hexdigest()
+    object_key = f"tenants/{sanitize_filename(tenant_id)}/raw/{digest}{ext}"
+    return object_key, digest
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+cd labs/03-database-storage-engineering
+uv run pytest -v
+```
+
+*Illustrative Output:*
+
+```text
+tests/test_storage_lab.py::test_build_key_blocks_traversal_and_invalid_pdf PASSED
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+import pytest
+
+def test_build_key_blocks_traversal_and_invalid_pdf():
+    key, digest = build_content_addressed_key("acme", "../../Policy 2026.pdf", b"%PDF-1.7 sample")
+    assert key.startswith("tenants/acme/raw/")
+    assert ".." not in key
+    assert len(digest) == 64
+
+    with pytest.raises(ValueError, match="magic header"):
+        build_content_addressed_key("acme", "fake.pdf", b"NOT_A_PDF")
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **`SignatureDoesNotMatch` លើ MinIO**: ពិនិត្យ `endpoint_url` (`http://minio:9000` ក្នុង Docker vs `http://localhost:9000` សម្រាប់ Browser Presigned URL!) និង `Config(signature_version="s3v4")`។
+2. **Upload បរាជ័យលើ Non-ASCII Filename**: HTTP `Content-Disposition` ត្រូវការ Safe ASCII fallback ឬ URL encoding។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **កុំបើក Public Bucket**: MinIO/S3 Bucket ត្រូវតែ **Private**; ផ្តល់ Presigned URLs មាន TTL ខ្លី (60–300s) ក្រោយ Backend ពិនិត្យ ACL រួចរាល់ប៉ុណ្ណោះ។
+- កំណត់ Multipart/Streaming Upload សម្រាប់ File ធំដើម្បីកុំឱ្យ FastAPI RAM ឡើងខ្ពស់។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+សរសេរ Wrapper `ObjectStorageProtocol` ដែលមាន `put_bytes()` និង `get_bytes()` ហើយសរសេរ `InMemoryObjectStorage` សម្រាប់ Unit Tests។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    ```python
+    from typing import Protocol
+
+    class ObjectStorageProtocol(Protocol):
+        def put_bytes(self, key: str, data: bytes, content_type: str) -> None: ...
+        def get_bytes(self, key: str) -> bytes: ...
+
+    class InMemoryObjectStorage:
+        def __init__(self) -> None:
+            self.objects: dict[str, bytes] = {}
+        def put_bytes(self, key: str, data: bytes, content_type: str) -> None:
+            self.objects[key] = data
+        def get_bytes(self, key: str) -> bytes:
+            return self.objects[key]
+    ```
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="03-database-storage-engineering/minio-s3-object-storage"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីប្រព័ន្ធ RAG ប្រើ MinIO/S3 ជំនួស Local Disk សម្រាប់ផ្ទុក Uploaded PDFs?",
+      options: [
+        "ដើម្បីឱ្យ API Containers និង Celery Workers នៅ Node ផ្សេងគ្នាអាចអានឯកសារដូចគ្នាបាន ដោយមិនបាត់ពេល Restart",
+        "ព្រោះ S3 បម្លែង PDF ទៅជា Vectors ស្វ័យប្រវត្តិ",
+        "ព្រោះ Local Disk មិនគាំទ្រ PDF",
+        "ដើម្បីជំនួស PostgreSQL"
+      ],
+      correctIndex: 0,
+      explanation: "Stateless API + Celery workers ត្រូវការ Shared Durable Object Storage។"
+    },
+    {
+      id: "q2",
+      prompt: "តើ Content-Addressed Key (SHA-256) ជួយអ្វីខ្លះក្នុង Document Ingestion?",
+      options: [
+        "ការពារ Path Traversal, រកឃើញ Duplicate Uploads ភ្លាមៗ និងផ្ទៀងផ្ទាត់ File Integrity",
+        "បង្កើនទំហំ File ២ ដង",
+        "លុប OCR ទាំងអស់",
+        "ប្តូរ Language ទៅអង់គ្លេស"
+      ],
+      correctIndex: 0,
+      explanation: "SHA-256 key មិនពឹងលើ User filename និងជួយ Deduplicate files ដូចគ្នា។"
+    },
+    {
+      id: "q3",
+      prompt: "តើ Presigned URL របស់ S3/MinIO គួរប្រើនៅពេលណា?",
+      options: [
+        "នៅពេលចង់ឱ្យ Authorized User ទាញយក ឬមើល Raw PDF ក្នុងរយៈពេលខ្លី (e.g. 5 min) ដោយមិនបើក Public Bucket",
+        "សម្រាប់ផ្ទុក Database Password",
+        "សម្រាប់បណ្តុះបណ្តាល Embedding Model",
+        "សម្រាប់ជំនួស JWT Login"
+      ],
+      correctIndex: 0,
+      explanation: "Presigned URLs ផ្តល់ Temporary signed read access ក្រោយ Backend ផ្ទៀងផ្ទាត់សិទ្ធិរួច។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. ហេតុអ្វីត្រូវពិនិត្យ Magic Bytes (`%PDF-`) បន្ថែមលើ `.pdf` Extension?">
+    អ្នកវាយប្រហារអាច Rename executable ឬ HTML script ទៅជា `malicious.pdf`។ Magic Header validation ជួយផ្ទៀងផ្ទាត់ Format ពិតប្រាកដនៃ File។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- ប្រើ **MinIO/S3** + **SHA-256 Content Keys** + **Magic Byte Validation** + **Short-Lived Presigned URLs**។
+- **Official References**: [MinIO Python / S3 Docs](https://min.io/docs/minio/linux/developers/python/minio-py.html) · [Boto3 S3 Presigned URLs](https://boto3.amazonaws.com/v1/documentation/api/latest/guide/s3-presigned-urls.html)

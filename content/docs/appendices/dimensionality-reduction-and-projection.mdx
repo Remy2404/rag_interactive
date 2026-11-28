@@ -1,0 +1,238 @@
+---
+title: "Appendix A2: High-Dimensional Geometry, PCA & UMAP"
+description: "ឧបសម្ព័ន្ធគណិតវិទ្យា៖ Curse of Dimensionality, Distance Concentration, PCA និង UMAP សម្រាប់ Debugging Clusters នៃ Embeddings"
+---
+
+<LessonProgress
+  lessonId="appendices/dimensionality-reduction-and-projection"
+  lessonTitle="Appendix A2 · High-Dimensional Geometry, PCA & UMAP"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់ឧបសម្ព័ន្ធនេះ អ្នកនឹងអាច៖
+
+- ពន្យល់ពី **Curse of Dimensionality** និង **Distance Concentration** ក្នុងលំហ $768\text{--}1536$ វិមាត្រ។
+- ប្រៀបធៀប **PCA** (Linear, Global variance) និង **UMAP** (Non-linear, Local neighborhood)។
+- បកស្រាយ **2D Embedding Projection** ដោយប្រយ័ត្ន និងជៀសវាងការប្រើ 2D coordinates ធ្វើ Search។
+- ប្រើ `scikit-learn` (`PCA`) ដើម្បីពិនិត្យ Explained Variance និង Cluster Outliers។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ពេលវិស្វករ Debug ថាហេតុអ្វី Retrieval ទាញយក Chunk ខុស គេតែងបង្ហាប់ Embeddings ពី 1024D មក 2D ដោយ PCA ឬ UMAP។ ប៉ុន្តែបើមិនយល់ពី **Projection Distortion** អ្នកអាចឃើញចំណុចពីរនៅជិតគ្នាលើក្រាប 2D ទោះបី Cosine Similarity ពិតក្នុង 1024D ទាបក៏ដោយ។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="app-pca-umap"
+  title="ពី High-D Embeddings ទៅជា 2D Semantic Map"
+  objective="បង្ហាញ ៤ ជំហាននៃការធ្វើ Centering, Projection និងការផ្ទៀងផ្ទាត់ Cluster ដោយប្រយ័ត្ន។"
+  origin="2D PROJECTION"
+  nodes={[
+    { id: "highd", label: "High-D Vectors", sublabel: "X in R^(N x 1024)", x: 48, y: 56, treatment: "store", tag: "HIGH-D" },
+    { id: "center", label: "Center & Cov", sublabel: "X - mean (Zero Mean)", x: 304, y: 56, treatment: "backend", tag: "CENTER" },
+    { id: "proj", label: "PCA / UMAP", sublabel: "Top-2 Components", x: 560, y: 56, treatment: "focal", tag: "PROJECT" },
+    { id: "plot", label: "2D Inspection", sublabel: "Verify vs High-D", x: 816, y: 56, treatment: "input", tag: "VERIFY" },
+  ]}
+  edges={[
+    { id: "e1", from: "highd", to: "center", label: "SUBTRACT MEAN" },
+    { id: "e2", from: "center", to: "proj", label: "PROJECT 2D", kind: "primary" },
+    { id: "e3", from: "proj", to: "plot", label: "CHECK OUTLIER", kind: "primary" },
+  ]}
+  steps={[
+    { id: "s1", title: "ប្រមូល High-D Embeddings", explanation: "ចាប់ផ្តើមពី Normalized Embeddings ក្នុងលំហដើម (ឧ. 1024D)។", activeNodeIds: ["highd"], activeEdgeIds: [], formula: "X shape = (N, 1024)" },
+    { id: "s2", title: "Mean Centering", explanation: "ដកមធ្យមភាគ μ នៃជួរឈរនីមួយៗចេញជាមុន។", activeNodeIds: ["highd", "center"], activeEdgeIds: ["e1"], formula: "X_centered = X - mean(X, axis=0)" },
+    { id: "s3", title: "PCA / UMAP Projection", explanation: "PCA ជ្រើសទិសដៅ 2 អ័ក្សដែលមាន Variance ខ្ពស់បំផុត។ UMAP រៀប k-NN graph ក្នុង 2D។", activeNodeIds: ["center", "proj"], activeEdgeIds: ["e2"], formula: "Z = X_centered @ W_2 ∈ ℝ^(N × 2)" },
+    { id: "s4", title: "ផ្ទៀងផ្ទាត់ Distortion", explanation: "ពិនិត្យ Explained Variance និងផ្ទៀងផ្ទាត់ Cosine ពិតក្នុង 1024D។", activeNodeIds: ["proj", "plot"], activeEdgeIds: ["e3"], formula: "Explained Variance + High-D Verification" },
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+| លក្ខណៈ | PCA | UMAP |
+|---|---|---|
+| **ប្រភេទ** | Linear Projection | Non-linear Manifold Learning |
+| **អ្វីដែលរក្សាទុក** | Global Variance | Local Neighborhoods |
+| **ភាពទៀងទាត់** | Deterministic | Stochastic (`random_state`) |
+| **ការប្រើក្នុង RAG** | Fast preview & Explained Variance check | Visual cluster debugging |
+
+<EmbeddingPlot />
+
+$$
+\mathbf{Z} = (\mathbf{X} - \boldsymbol{\mu}) \mathbf{W}_k, \qquad
+\lim_{d \to \infty} \frac{\text{dist}_{\max} - \text{dist}_{\min}}{\text{dist}_{\min}} = 0
+$$
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **`scikit-learn` (`PCA`)**: Linear dimensionality reduction ដែលផ្តល់ `explained_variance_ratio_`។
+- **`umap-learn` (`UMAP`)**: Non-linear visualization សម្រាប់ Cluster inspection។
+
+---
+
+## 6. ការដំឡើង និងបរិស្ថានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+uv venv --python 3.12
+uv pip install numpy scikit-learn pytest
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+import numpy as np
+from sklearn.decomposition import PCA
+
+
+def distance_contrast_ratio(dim: int, n_points: int = 80, seed: int = 42) -> float:
+    rng = np.random.default_rng(seed)
+    pts = rng.uniform(-1.0, 1.0, size=(n_points, dim))
+    dists = np.linalg.norm(pts, axis=1)
+    return float((dists.max() - dists.min()) / dists.min())
+
+
+def project_to_2d(embeddings: np.ndarray) -> tuple[np.ndarray, list[float]]:
+    pca = PCA(n_components=2, random_state=42)
+    projected = pca.fit_transform(embeddings)
+    return projected, pca.explained_variance_ratio_.tolist()
+
+
+if __name__ == "__main__":
+    for dim in (2, 10, 100, 500):
+        print(f"dim={dim:>3} -> contrast_ratio={distance_contrast_ratio(dim):.4f}")
+
+    rng = np.random.default_rng(7)
+    X = np.vstack([
+        rng.normal(loc=1.0, scale=0.3, size=(100, 384)),
+        rng.normal(loc=-1.0, scale=0.3, size=(100, 384)),
+    ])
+    X_2d, ratios = project_to_2d(X)
+    print("Projected shape:", X_2d.shape, "Explained variance:", [round(r, 4) for r in ratios])
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run python projection_demo.py
+```
+
+*Illustrative Output:*
+
+```text
+dim=  2 -> contrast_ratio=10.5868
+dim= 10 -> contrast_ratio=1.2113
+dim=100 -> contrast_ratio=0.2636
+dim=500 -> contrast_ratio=0.1142
+Projected shape: (200, 2) Explained variance: [0.7214, 0.0041]
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+def test_pca_output_shape():
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(20, 64))
+    proj, ratios = project_to_2d(X)
+    assert proj.shape == (20, 2)
+    assert len(ratios) == 2
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **ប្រើ 2D UMAP Coordinates សម្រាប់ Search**: បាត់បង់ព័ត៌មាន Semantic ច្រើនខ្លាំង; ត្រូវប្រើ High-D vectors ដើមជានិច្ច។
+2. **UMAP ផ្លាស់ប្តូររាល់ពេល Run**: ត្រូវកំណត់ `random_state=42` ជាប់។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+សម្រាប់ការកាត់បន្ថយ Dimension ក្នុង Production Vector Store (ឧ. 1024 → 256) គួរប្រើ **Matryoshka Embeddings (MRL)** ជាជាង Post-hoc PCA ដើម្បីជៀសវាង Domain Shift លើ Projection Matrix។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. ប្រសិនបើ PCA ពី 1536D មក 2D ផ្តល់ `explained_variance_ratio_ = [0.06, 0.04]` តើ 2D Plot បង្ហាញព័ត៌មានប៉ុន្មានភាគរយ?
+2. ប្រសិនបើកាត់ទំហំពី 1024D មក 256D តើ RAM Matrix ថយចុះប៉ុន្មានដង?
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    1. `0.06 + 0.04 = 10%` — 90% នៃ Variance ត្រូវបាត់បង់ ដូច្នេះប្រើសម្រាប់ Visual inspection ប៉ុណ្ណោះ។
+    2. `1024 / 256 = 4x` (ថយចុះ 75%)។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="appendices/dimensionality-reduction-and-projection"
+  questions={[
+    {
+      id: "q1",
+      prompt: "តើ Distance Concentration ក្នុង Curse of Dimensionality មានន័យយ៉ាងដូចម្តេច?",
+      options: [
+        "កាលណាវិមាត្រ d កាន់តែខ្ពស់ ចម្ងាយរវាងចំណុចចៃដន្យជិតបំផុត និងឆ្ងាយបំផុតខិតជិតស្មើគ្នា",
+        "ចម្ងាយរវាងវ៉ិចទ័រទាំងអស់ក្លាយជា 0 នៅពេល d > 100",
+        "Embeddings ត្រូវការ GPU តែមួយប៉ុណ្ណោះ",
+        "Cosine Similarity ក្លាយជាធំជាង 1.0"
+      ],
+      correctIndex: 0,
+      explanation: "ក្នុងលំហវិមាត្រខ្ពស់ ភាពខុសគ្នារវាងចម្ងាយតូចបំផុត និងធំបំផុតសម្រាប់ទិន្នន័យចៃដន្យថយចុះជិតសូន្យ។"
+    },
+    {
+      id: "q2",
+      prompt: "ហេតុអ្វីបានជាអ្នកមិនគួររក្សាទុក 2D UMAP Coordinates ក្នុង Vector Database សម្រាប់ Semantic Search?",
+      options: [
+        "ព្រោះ UMAP គាំទ្រតែ Python 2.7",
+        "ព្រោះការបង្ហាប់ពី 1024D មក 2D បង្កើត Projection Distortion និងបាត់បង់ព័ត៌មាន Semantic",
+        "ព្រោះ UMAP ផ្តល់តម្លៃជា Integer ប៉ុណ្ណោះ",
+        "ព្រោះ Cosine Similarity មិនដំណើរការក្នុង 2D"
+      ],
+      correctIndex: 1,
+      explanation: "2D UMAP បំភ្លៃចម្ងាយ Global ហើយបោះបង់ព័ត៌មានរាប់រយវិមាត្រចោល។"
+    },
+    {
+      id: "q3",
+      prompt: "តើភាពខុសគ្នាសំខាន់រវាង PCA និង UMAP គឺជាអ្វី?",
+      options: [
+        "PCA ជា Linear Projection ដែលរក្សា Global Variance ចំណែក UMAP ជា Non-linear Method ដែលផ្តោតលើ Local Neighborhoods",
+        "PCA ប្រើសម្រាប់តែអត្ថបទខ្មែរ",
+        "UMAP Deterministic ជានិច្ច",
+        "PCA មិនអាចកាត់វិមាត្រមក 2D បានទេ"
+      ],
+      correctIndex: 0,
+      explanation: "PCA រក Orthogonal axes ដែលមាន Variance ខ្ពស់ (Deterministic) ចំណែក UMAP រក្សា Local k-NN manifold។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើ PCA ពី 1024D មក 256D ធៀបនឹង Matryoshka Embeddings ខុសគ្នាដូចម្តេច?">
+    PCA ត្រូវ Fit លើទិន្នន័យជាក់លាក់ហើយងាយរង Domain Shift ខណៈ Matryoshka Embeddings ត្រូវ Train ឱ្យ Prefix 256 dims ដំបូងផ្ទុកអត្ថន័យស្នូលស្រាប់។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **PCA** និង **UMAP** ប្រើសម្រាប់ **Visual Debugging** ប៉ុណ្ណោះ — ត្រូវរក្សា Retrieval លើ High-D vectors ដើម។
+- **Official References**: [Scikit-Learn PCA](https://scikit-learn.org/stable/modules/generated/sklearn.decomposition.PCA.html) · [UMAP Docs](https://umap-learn.readthedocs.io/)

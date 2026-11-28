@@ -1,9 +1,10 @@
 "use client";
 
-import { motion, useReducedMotion } from "motion/react";
+import { motion } from "motion/react";
 import { useCallback, useEffect, useState } from "react";
 import { SimulationBadge } from "./SimulationBadge";
 import { StepControls, type PlaybackSpeed } from "./StepControls";
+import { useSafeReducedMotion } from "./useSafeReducedMotion";
 
 interface PipelineStage {
   id: string;
@@ -78,7 +79,7 @@ const FAILURE_STAGES: readonly PipelineStage[] = [
 ];
 
 export function RAGPipelineExplorer() {
-  const prefersReducedMotion = Boolean(useReducedMotion());
+  const prefersReducedMotion = useSafeReducedMotion();
   const [mode, setMode] = useState<"healthy" | "failure">("healthy");
   const [stepIndex, setStepIndex] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);

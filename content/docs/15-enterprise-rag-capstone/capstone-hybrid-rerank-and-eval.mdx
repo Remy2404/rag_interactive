@@ -1,0 +1,271 @@
+---
+title: 15.3 Capstone Hybrid Rerank, LangGraph & Eval
+description: ការរួមបញ្ចូល BM25 + pgvector RRF, Cross-Encoder Reranking, LangGraph HITL Workflow (Project 3) និង Golden A/B Regression Gate។
+---
+
+<LessonProgress
+  lessonId="15-enterprise-rag-capstone/capstone-hybrid-rerank-and-eval"
+  lessonTitle="Module 15 · Lesson 3: Capstone Hybrid Rerank, LangGraph & Eval"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- បញ្ចូល **Hybrid Search (`pgvector` Dense + `tsvector`/BM25 RRF)** និង **Cross-Encoder Reranker (`Top-40 -> Top-5`)** ក្នុង Capstone Services (`projects/02` និង `projects/03`)។
+- រចនា **LangGraph Stateful Agent (`projects/03-agentic-rag-platform`)** ជាមួយ Conditional Retrieval + Checkpointed Human-in-the-Loop approval។
+- ដំណើរការ **Golden A/B Regression Gate** (`Recall@5`, `MRR`, `Faithfulness >= 0.90`, `0` ACL leaks) ជាមួយ Pytest។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+Dense Vector Search តែមួយមុខធ្លាក់ពិន្ទុលើសំណួរ Enterprise ២ ប្រភេទ៖ (១) Exact Code Lookup (`HR-FIN-204`, `ERR-409`) និង (២) Conditional/Multi-step Tool Actions ដែលត្រូវការ Human Approval។ ដោយផ្សំ Hybrid RRF + Cross-Encoder (Project 2) និង LangGraph HITL (Project 3) រួចវាស់លើ Golden Eval Suite, យើងទទួលបានទាំង Precision និង Accountability។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m15-capstone-eval"
+  title="Hybrid RRF + Cross-Encoder Reranking & Eval Gate Flow"
+  objective="បញ្ចូល BM25 + Dense RRF, Rerank មក Top-5 និងត្រួតពិនិត្យ Eval Regression Gate មុន Deploy។"
+  origin="CAPSTONE EVAL"
+  nodes={[
+    { id: "bm25", label: "BM25 + pgvector", sublabel: "Prefetch Top-40", x: 48, y: 56, treatment: "store", tag: "HYBRID" },
+    { id: "rrf", label: "RRF Fusion (k=60)", sublabel: "Merge by chunk_id", x: 304, y: 56, treatment: "backend", tag: "RRF" },
+    { id: "rerank", label: "Cross-Encoder", sublabel: "Top-40 -> Top-5", x: 560, y: 56, treatment: "focal", tag: "RERANK" },
+    { id: "eval", label: "Golden Eval Gate", sublabel: "Recall@5, MRR, Ragas", x: 816, y: 56, treatment: "security", tag: "CI GATE" }
+  ]}
+  edges={[
+    { id: "e1", from: "bm25", to: "rrf", label: "RANK LISTS" },
+    { id: "e2", from: "rrf", to: "rerank", label: "STAGE-1 POOL", kind: "primary" },
+    { id: "e3", from: "rerank", to: "eval", label: "TOP-5 + EVAL", kind: "primary" }
+  ]}
+  steps={[
+    {
+      title: "១. Hybrid Prefetch (Dense + Lexical)",
+      description: "ចាប់យកទាំងកូដផលិតផល/HR-POL-042 និងអត្ថន័យឆ្លងភាសាខ្មែរ–អង់គ្លេស ក្រោម Tenant ACL filter។",
+      activeNodes: ["bm25", "rrf"],
+      activeEdges: ["e1"],
+      badge: "Stage 1 · Hybrid"
+    },
+    {
+      title: "២. RRF Fusion + Cross-Encoder Reranking",
+      description: "កាត់ចោល False positives ដោយ Cross-Attention និងដាក់ Top-5 ដោយ LongContextReorder។",
+      activeNodes: ["rrf", "rerank"],
+      activeEdges: ["e2"],
+      badge: "Stage 2 · Rerank"
+    },
+    {
+      title: "៣. Eval Suite Regression Gate",
+      description: "ប្រៀបធៀប Candidate vs Baseline លើ Golden Set ដោយប្រើ Recall@5, MRR និង Ragas Faithfulness។",
+      activeNodes: ["rerank", "eval"],
+      activeEdges: ["e3"],
+      badge: "Stage 3 · CI Gate"
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+- **Held-Out Test Split**: បែងចែក Golden Set ជា **Dev Set** (សម្រាប់ tune `w_bm25`, `top_k`) និង **Held-Out Test Set** ដើម្បីការពារ Overfitting លើ Golden Set។
+- **Agentic Routing Integration (`projects/03-agentic-rag-platform`)**: FAQ សាមញ្ញរត់ Straight-through Deterministic RAG; Tool/Refund/Approval workflow បើក LangGraph `StateGraph` + `interrupt()` HITL។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **Project 2**: FastAPI + `pgvector` + `tsvector` RRF + Cross-Encoder + Ragas
+- **Project 3**: LangChain `@tool` + LangGraph `StateGraph` + `PostgresSaver` Checkpointer
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+cd projects/02-enterprise-customer-faq-rag
+uv sync --python 3.12 && uv run pytest -v
+cd ../03-agentic-rag-platform
+uv sync --python 3.12 && uv run pytest -v
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+from __future__ import annotations
+
+from typing import Sequence
+from pydantic import BaseModel
+
+
+class EvalQueryResult(BaseModel):
+    query_id: str
+    retrieved_ids: list[str]
+    gold_ids: set[str]
+    faithfulness: float
+
+
+def compute_suite_metrics(results: Sequence[EvalQueryResult], k: int = 5) -> dict[str, float]:
+    n = max(1, len(results))
+    recall_sum = 0.0
+    mrr_sum = 0.0
+    faith_sum = 0.0
+    for r in results:
+        top_k = r.retrieved_ids[:k]
+        if r.gold_ids:
+            recall_sum += len(set(top_k) & r.gold_ids) / len(r.gold_ids)
+        for rank, cid in enumerate(top_k, start=1):
+            if cid in r.gold_ids:
+                mrr_sum += 1.0 / rank
+                break
+        faith_sum += r.faithfulness
+    return {
+        "recall_at_5": round(recall_sum / n, 4),
+        "mrr_at_5": round(mrr_sum / n, 4),
+        "faithfulness": round(faith_sum / n, 4),
+    }
+
+
+def check_capstone_release_gate(metrics: dict[str, float], acl_leaks: int) -> bool:
+    if acl_leaks > 0:
+        return False
+    return (
+        metrics["recall_at_5"] >= 0.85
+        and metrics["mrr_at_5"] >= 0.75
+        and metrics["faithfulness"] >= 0.90
+    )
+
+
+if __name__ == "__main__":
+    sample = [
+        EvalQueryResult(query_id="q1", retrieved_ids=["c_hr", "c_2"], gold_ids={"c_hr"}, faithfulness=1.0),
+        EvalQueryResult(query_id="q2", retrieved_ids=["c_x", "c_y", "c_z", "c_sl"], gold_ids={"c_sl"}, faithfulness=0.95),
+    ]
+    m = compute_suite_metrics(sample, k=5)
+    print("Capstone Eval:", m, "Gate Pass:", check_capstone_release_gate(m, acl_leaks=0))
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run python capstone_eval_gate.py
+```
+
+*Illustrative Output:*
+```text
+Capstone Eval: {'recall_at_5': 1.0, 'mrr_at_5': 0.625, 'faithfulness': 0.975} Gate Pass: False
+```
+*(MRR = 0.625 ទាបជាង 0.75 ដោយសារ q2 នៅ Rank 4 -> ត្រូវការ Reranker រុញ c_sl មក Rank 1-2!)*
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+# test_capstone_eval_gate.py
+from capstone_eval_gate import EvalQueryResult, check_capstone_release_gate, compute_suite_metrics
+
+
+def test_eval_gate_blocks_low_mrr_or_any_acl_leak() -> None:
+    sample = [
+        EvalQueryResult(query_id="q1", retrieved_ids=["c1"], gold_ids={"c1"}, faithfulness=1.0),
+        EvalQueryResult(query_id="q2", retrieved_ids=["c1", "c2", "c3", "c4"], gold_ids={"c4"}, faithfulness=1.0),
+    ]
+    metrics = compute_suite_metrics(sample, k=5)
+    assert metrics["mrr_at_5"] == 0.625
+    assert check_capstone_release_gate(metrics, acl_leaks=0) is False
+    assert check_capstone_release_gate({"recall_at_5": 1.0, "mrr_at_5": 1.0, "faithfulness": 1.0}, acl_leaks=1) is False
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **Exact Code (`HR-FIN-204`) ធ្លាក់ Rank ពេល Rerank**: ពិនិត្យមើលថាតើ `CrossEncoder(max_length=512)` កាត់ចុង Chunk ចោល ឬតើ BM25 weight ក្នុង RRF ទាបពេក។
+2. **Overfitting លើ Golden Set**: កែ weights ទល់នឹង Dev set, រួចវាស់ Final Gate លើ Held-out Test set។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- ដំណើរការ Capstone Evaluation Gate ក្នុង GitHub Actions មុនរាល់ Release Tag។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. គណនា MRR នៃ Query ២៖ Query ១ រកឃើញនៅ Rank #1, Query ២ រកឃើញនៅ Rank #4។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    - $\text{MRR} = \frac{1/1 + 1/4}{2} = \frac{1.25}{2} = 0.625$។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="15-enterprise-rag-capstone/capstone-hybrid-rerank-and-eval"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជា Capstone Pipeline ផ្សំ Hybrid RRF (Top-40) ជាមួយ Cross-Encoder Reranking (Top-5)?",
+      options: [
+        "ដើម្បីបានទាំង High Recall (ពី BM25 + Dense RRF) និង High Top-5 Precision (ពី Cross-Encoder) ក្នុង Latency សមរម្យ",
+        "ដើម្បីលុប Metadata filtering ចោល",
+        "ដើម្បីឱ្យ Prompt ធំជាង 100,000 tokens",
+        "ដើម្បីជំនួស PostgreSQL ដោយ CSV"
+      ],
+      correctIndex: 0,
+      explanation: "Stage-1 Hybrid RRF ធានា Recall@40 (រួមទាំង exact codes) ហើយ Stage-2 Cross-Encoder រុញភស្តុតាងល្អបំផុតមក Top-5។"
+    },
+    {
+      id: "q2",
+      prompt: "ក្នុង Golden Eval Suite បើ Query 1 ត្រូវនៅ Rank #1 និង Query 2 ត្រូវនៅ Rank #4 តើ MRR ស្មើប៉ុន្មាន?",
+      options: [
+        "0.500",
+        "0.625",
+        "0.750",
+        "2.500"
+      ],
+      correctIndex: 1,
+      explanation: "MRR = (1/1 + 1/4) / 2 = 1.25 / 2 = 0.625។"
+    },
+    {
+      id: "q3",
+      prompt: "តើវិធីណាដែលការពារកុំឱ្យប្រព័ន្ធ Overfit លើ Golden Evaluation Set?",
+      options: [
+        "ប្រើ Golden Set ដូចគ្នាទាំង Tuning និង Final Release Gate",
+        "បែងចែក Dev Eval Set (សម្រាប់លៃតម្រូវ parameters) និង Held-Out Test Set បិទជិត + បន្ថែម Production Feedback logs ជាប្រចាំ",
+        "លុប Negative Unanswerable cases ចេញ",
+        "ដាក់ top_k = 100"
+      ],
+      correctIndex: 1,
+      explanation: "Held-out Split និង Production Data Flywheel ការពារការ Tune លំអៀងតាម Test set តែ ១ ឈុត។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. ប្រសិនបើ Reranker ទម្លាក់ Exact ID ចុះក្រោម តើដោះស្រាយដូចម្តេច?">
+    ផ្ទៀងផ្ទាត់ `max_length` truncation របស់ Cross-Encoder ឬធ្វើ Weighted Blending រវាង `RRF_score` និង `Rerank_score`។
+  </Accordion>
+  <Accordion title="២. តើ Project 3 (Agentic RAG Platform) បន្ថែមអ្វីលើ Project 2?">
+    បន្ថែម LangChain Tool Calling, LangGraph Conditional Routing, Persistent Checkpointing និង Human-in-the-Loop Approval workflows។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **Hybrid RRF + Cross-Encoder + LangGraph HITL + Held-Out Eval Gate** បង្កើតគុណភាពដែលផ្ទៀងផ្ទាត់បានមុន Production Release។
+- ឯកសារយោង៖ [Ragas Evaluation Guide](https://docs.ragas.io/), [LangGraph HITL](https://langchain-ai.github.io/langgraph/concepts/human_in_the_loop/)

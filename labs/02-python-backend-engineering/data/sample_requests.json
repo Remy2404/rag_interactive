@@ -1,0 +1,4 @@
+[
+  {"tenant_id": "acme", "query": "តើគោលការណ៍ឈប់សម្រាកមានប៉ុន្មានថ្ងៃ?", "top_k": 3},
+  {"tenant_id": "acme", "query": "How do I rotate production API keys?", "top_k": 5}
+]

@@ -1,0 +1,309 @@
+---
+title: 12.2 Ragas Faithfulness & Answer Relevance
+description: ការវាយតម្លៃ Generation តាម RAG Triad (Faithfulness, Answer Relevance, Context Precision) ដោយប្រើ Ragas + OpenRouter + Atomic Claim Verification។
+---
+
+<LessonProgress
+  lessonId="12-rag-evaluation-testing/generation-faithfulness-and-relevance"
+  lessonTitle="Module 12 · Lesson 2: Ragas Faithfulness & Answer Relevance"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- ពន្យល់ពីអ័ក្សទាំង ៣ នៃ **RAG Triad** (`Context Precision`, `Faithfulness / Groundedness`, `Answer Relevance`)។
+- បំបែកចម្លើយ LLM ជា **Atomic Claims** ដើម្បីចាប់ **Half-True Hallucinations**។
+- កំណត់រចនាសម្ព័ន្ធ **Ragas** ជាមួយ **OpenRouter Judge LLM** និង **Sentence Transformers Embeddings**។
+- បំបែក **Refusal Rate** ពី Faithfulness ដើម្បីកុំឱ្យ Chatbot ដែលឆ្លើយ `"មិនដឹងទេ"` គ្រប់ពេលទទួលពិន្ទុ 1.00 ក្លែងក្លាយ។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+Chatbot សួរថា *"គោលការណ៍សងប្រាក់វិញរបស់ក្រុមហ៊ុនយើងមានប៉ុន្មានថ្ងៃ?"*។ Retriever ទាញខុស Chunk (យក Shipping 3–5 ថ្ងៃមកជំនួស) ប៉ុន្តែ LLM ឆ្លើយយ៉ាងជឿជាក់ថា `"៣០ ថ្ងៃ"` តាម Parametric knowledge ខណៈគោលការណ៍ពិតគឺ **`១៤ ថ្ងៃ`**! Retrieval metrics (`Recall@K`) តែមួយមុខមិនគ្រប់គ្រាន់ទេ; អ្នកត្រូវវាស់ **Faithfulness** និង **Answer Relevance** តាម **Ragas**។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m12-ragas-faithfulness"
+  title="ដំណើរការវាស់ Faithfulness ដោយ Atomic Claims (Ragas)"
+  objective="បំប្លែងចម្លើយ LLM ទៅជា Atomic Claims រួចផ្ទៀងផ្ទាត់ប្រឆាំងនឹង Retrieved Context ដើម្បីគណនា Faithfulness Score។"
+  origin="RAGAS TRIAD"
+  nodes={[
+    { id: "answer", label: "LLM Answer", sublabel: "Generated response", x: 48, y: 56, treatment: "input", tag: "ANSWER" },
+    { id: "extract", label: "Claim Extractor", sublabel: "Decompose atomic facts", x: 304, y: 56, treatment: "backend", tag: "SPLIT" },
+    { id: "verify", label: "NLI / Judge LLM", sublabel: "Check vs Context", x: 560, y: 56, treatment: "focal", tag: "JUDGE" },
+    { id: "score", label: "RAG Triad Score", sublabel: "Supported / Total", x: 816, y: 56, treatment: "store", tag: "SCORE" }
+  ]}
+  edges={[
+    { id: "e1", from: "answer", to: "extract", label: "SPLIT CLAIMS" },
+    { id: "e2", from: "extract", to: "verify", label: "[C1, C2, C3]", kind: "primary" },
+    { id: "e3", from: "verify", to: "score", label: "ENTAIL CHECK", kind: "primary" }
+  ]}
+  steps={[
+    {
+      title: "១. ទទួលចម្លើយ និង Retrieved Context",
+      description: "ប្រមូលគូ (question, answer, retrieved_contexts, reference) ពី PipelineTrace។",
+      activeNodes: ["answer"],
+      activeEdges: [],
+      badge: "Step 1 · Inputs"
+    },
+    {
+      title: "២. បំបែកជា Atomic Claims ឯករាជ្យ",
+      description: "ប្រយោគ ១ អាចមាន Fact ៣៖ ចំនួន ២ ត្រឹមត្រូវ ១ ប្រឌិត! Atomic decomposition ការពារកុំឱ្យកំហុសតូចត្រូវលាក់បាំង។",
+      activeNodes: ["answer", "extract"],
+      activeEdges: ["e1"],
+      badge: "Step 2 · Decompose"
+    },
+    {
+      title: "៣. Entailment Check (Supported vs Unsupported)",
+      description: "Judge LLM ពិនិត្យថា Claim នីមួយៗមានភស្តុតាងគាំទ្រក្នុង retrieved_contexts ឬអត់ (មិនផ្អែកលើចំណេះដឹងខាងក្រៅទេ!)។",
+      activeNodes: ["extract", "verify"],
+      activeEdges: ["e2"],
+      badge: "Step 3 · Verify"
+    },
+    {
+      title: "៤. គណនា Faithfulness + Answer Relevance",
+      description: "Faithfulness = Supported / Total Claims។ រួមគ្នាជាមួយ Answer Relevance ដើម្បីចាប់ False Refusals។",
+      activeNodes: ["verify", "score"],
+      activeEdges: ["e3"],
+      badge: "Step 4 · Triad"
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+### អ័ក្សទាំង ៣ នៃ RAG Triad
+1. **Context Precision ($Q \leftrightarrow C$)**: តើ Chunks ពាក់ព័ន្ធស្ថិតនៅលើគេនៃ Retrieved list ឬលិចក្រោម Noise?
+2. **Faithfulness ($C \leftrightarrow A$)**: $\frac{\text{Claims supported by } C}{\text{Total Claims in } A}$។ *ទោះ Fact ពិតក្នុងពិភពលោក បើគ្មានក្នុង $C$ វាជា `0`!*
+3. **Answer Relevance ($Q \leftrightarrow A$)**: វាស់ថាតើចម្លើយឆ្លើយត្រង់សំណួរ ឬបដិសេធទាំងដែល Context មានចម្លើយ (`Faithfulness = 1.0, Answer Relevance = 0.0`)។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **`ragas`**: Production framework សម្រាប់ `Faithfulness`, `AnswerRelevancy`, `LLMContextPrecisionWithReference`។
+- **`langchain-openai` (`ChatOpenAI` -> OpenRouter)** + **`LangchainLLMWrapper`**: រត់ Ragas ដោយគ្មាន Vendor lock-in លើ OpenAI ផ្ទាល់។
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+uv init ragas-eval-lab --python 3.12
+cd ragas-eval-lab
+uv add ragas langchain-openai pydantic pytest
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+from __future__ import annotations
+
+import os
+from typing import Sequence
+from pydantic import BaseModel
+
+
+class ClaimVerdict(BaseModel):
+    claim: str
+    supported: bool
+
+
+def compute_faithfulness(verdicts: Sequence[ClaimVerdict]) -> float:
+    if not verdicts:
+        return 0.0
+    supported = sum(1 for v in verdicts if v.supported)
+    return round(supported / len(verdicts), 4)
+
+
+def compute_context_precision_at_k(relevance_flags: Sequence[int]) -> float:
+    """Compute Average Precision across relevant positions in Top-K retrieved chunks."""
+    total_rel = sum(1 for flag in relevance_flags if flag > 0)
+    if total_rel == 0:
+        return 0.0
+    hits = 0
+    precision_sum = 0.0
+    for rank, flag in enumerate(relevance_flags, start=1):
+        if flag > 0:
+            hits += 1
+            precision_sum += hits / rank
+    return round(precision_sum / total_rel, 4)
+
+
+def run_ragas_with_openrouter(samples: list[dict]) -> dict[str, float]:
+    """Production Ragas evaluation runner configured with OpenRouter Judge LLM."""
+    from langchain_openai import ChatOpenAI, OpenAIEmbeddings
+    from ragas import EvaluationDataset, evaluate
+    from ragas.llms import LangchainLLMWrapper
+    from ragas.metrics import AnswerRelevancy, ContextPrecision, Faithfulness
+
+    api_key = os.environ["OPENROUTER_API_KEY"]
+    judge_llm = LangchainLLMWrapper(
+        ChatOpenAI(
+            model="openai/gpt-4o-mini",
+            api_key=api_key,
+            base_url="https://openrouter.ai/api/v1",
+            temperature=0.0,
+        )
+    )
+    eval_embeddings = OpenAIEmbeddings(
+        model="openai/text-embedding-3-small",
+        api_key=api_key,
+        base_url="https://openrouter.ai/api/v1",
+    )
+
+    dataset = EvaluationDataset.from_list(samples)
+    result = evaluate(
+        dataset=dataset,
+        metrics=[Faithfulness(), AnswerRelevancy(), ContextPrecision()],
+        llm=judge_llm,
+        embeddings=eval_embeddings,
+    )
+    return result.to_pandas().mean(numeric_only=True).to_dict()
+
+
+if __name__ == "__main__":
+    verdicts = [
+        ClaimVerdict(claim="Pro plan costs $29/month", supported=True),
+        ClaimVerdict(claim="Includes 100GB storage", supported=True),
+        ClaimVerdict(claim="Includes 24/7 phone support", supported=False),
+    ]
+    print("Deterministic Faithfulness:", compute_faithfulness(verdicts))
+    print("Context Precision@4 [0,1,0,1]:", compute_context_precision_at_k([0, 1, 0, 1]))
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run python ragas_triad.py
+```
+
+*Illustrative Output:*
+```text
+Deterministic Faithfulness: 0.6667
+Context Precision@4 [0,1,0,1]: 0.5
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+# test_ragas_triad.py
+from ragas_triad import ClaimVerdict, compute_context_precision_at_k, compute_faithfulness
+
+
+def test_atomic_claim_faithfulness_catches_partial_hallucination() -> None:
+    score = compute_faithfulness([
+        ClaimVerdict(claim="Leave is 18 days", supported=True),
+        ClaimVerdict(claim="Carry-over is unlimited", supported=False),
+    ])
+    assert score == 0.5
+
+
+def test_context_precision_penalizes_relevant_chunks_at_bottom() -> None:
+    top_loaded = compute_context_precision_at_k([1, 1, 0, 0])
+    bottom_loaded = compute_context_precision_at_k([0, 0, 1, 1])
+    assert top_loaded == 1.0
+    assert bottom_loaded < top_loaded
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **វាស់ Faithfulness ដោយមិនវាស់ Refusal Rate / Answer Relevance**: Chatbot ឆ្លើយ `"ខ្ញុំមិនដឹងទេ"` គ្រប់សំណួរនឹងទទួលបាន `Faithfulness = 1.00` ប៉ុន្តែឥតប្រយោជន៍!
+2. **ប្រើ Judge Model ខ្សោយសម្រាប់ភាសាខ្មែរ**: ត្រូវប្រើ Multilingual model ខ្លាំង (ដូចជា GPT-4o / Claude 3.5 Sonnet / Gemini 2.5 Pro លើ OpenRouter) ដើម្បីទាញ Claims ជាភាសាខ្មែរបានត្រឹមត្រូវ។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Cost Control**: Ragas ហៅ Judge LLM ច្រើន calls ក្នុង ១ row។ កំណត់ Sample size 50–100 rows សម្រាប់ PR Eval ហើយរត់ Full set តែក្នុង Nightly CI ឬ Release gate។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. ប្រសិនបើប្រព័ន្ធមួយមាន `Context Precision@5 = 0.20`, `Faithfulness = 0.95` និង `Answer Relevance = 0.30` តើត្រូវជួសជុលផ្នែកណាជាមុន?
+2. គណនា `Context Precision@4` សម្រាប់ `[0, 1, 0, 1]` ដោយដៃ។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    - **ជួសជុល Retrieval / Reranking ជាមុន**: ព្រោះ `Context Precision = 0.20` ធ្វើឱ្យ Context គ្មានចម្លើយគ្រប់គ្រាន់ (`Answer Relevance = 0.30`) ទោះ LLM ស្មោះត្រង់ (`Faithfulness = 0.95`) ក៏ដោយ។
+    - **`Context Precision@4([0, 1, 0, 1])`**: $(1/2 + 2/4)/2 = 0.500$។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="12-rag-evaluation-testing/generation-faithfulness-and-relevance"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ចម្លើយ LLM និយាយថា 'រាជធានីជប៉ុនគឺតូក្យូ' ដែលជាការពិត ប៉ុន្តែ Retrieved Context និយាយអំពីម្ហូបខ្មែរប៉ុណ្ណោះ។ តើ Faithfulness ស្មើប៉ុន្មាន?",
+      options: [
+        "1.0 ព្រោះតូក្យូពិតជារាជធានីជប៉ុនមែន",
+        "0.0 ព្រោះព័ត៌មាននេះមិនមានប្រភពគាំទ្រពី Retrieved Context ឡើយ",
+        "0.5 ព្រោះជាចំណេះដឹងទូទៅ",
+        "មិនអាចវាស់បានទេ"
+      ],
+      correctIndex: 1,
+      explanation: "Faithfulness វាស់ Groundedness ធៀបនឹង Retrieved Context មិនមែន World Knowledge ទេ។"
+    },
+    {
+      id: "q2",
+      prompt: "ហេតុអ្វីបានជា Ragas បំបែកចម្លើយទៅជា Atomic Claims ជាមុនសិន?",
+      options: [
+        "ដើម្បីកាត់បន្ថយ Tokens របស់ Context",
+        "ព្រោះចម្លើយ ១ កថាខណ្ឌអាចមាន Fact ពិត ៣ និងប្រឌិត ១ លាយឡំគ្នា ដែលទាមទារការដាក់ពិន្ទុលម្អិត",
+        "ដើម្បីបង្កើនល្បឿន Embedding",
+        "ព្រោះ LLM មិនចេះអានប្រយោគវែង"
+      ],
+      correctIndex: 1,
+      explanation: "Atomic Claim Decomposition រកឃើញ Half-truth hallucinations ដែល Binary pass/fail មើលរំលង។"
+    },
+    {
+      id: "q3",
+      prompt: "ប្រសិនបើ Chatbot តែងតែឆ្លើយថា 'សូមទោស ខ្ញុំមិនមានព័ត៌មាននេះទេ' សម្រាប់គ្រប់សំណួរ តើ Metric ណាដែលលាតត្រដាងបញ្ហា?",
+      options: [
+        "Faithfulness ទាបខ្លាំង (0.0)",
+        "Faithfulness ខ្ពស់ (1.0) ប៉ុន្តែ Answer Relevance ទាបខ្លាំង",
+        "Context Precision ខ្ពស់ (1.0)",
+        "MRR កើនឡើង"
+      ],
+      correctIndex: 1,
+      explanation: "False Refusal មិនបង្កើតព័ត៌មានប្រឌិតទេ (Faithfulness=1.0) ប៉ុន្តែមិនឆ្លើយសំណួរអ្នកប្រើ (Answer Relevance≈0)។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. ហេតុអ្វីត្រូវពិនិត្យទាំង Faithfulness និង Answer Relevance ព្រមគ្នា?">
+    ដើម្បីការពារ Chatbot ពីការឆ្លើយ Refusal ឥតឈប់ (Faithfulness 1.0, Utility 0) ឬឆ្លើយក្រៅ Context (Answer Relevance 1.0, Faithfulness 0)។
+  </Accordion>
+  <Accordion title="២. តើ Ragas Context Precision ខុសពី Recall@K យ៉ាងដូចម្តេច?">
+    `Recall@K` វាស់តែថាតើ Gold Chunks ចូល Top-K ឬអត់ (មិនគិតលំដាប់) ខណៈ `Context Precision` ដាក់ទម្ងន់ខ្ពស់លើការរុញ Chunks ពាក់ព័ន្ធមក **លំដាប់ខាងលើ**។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **RAG Triad (Context Precision + Faithfulness + Answer Relevance)** បំបែកការវាយតម្លៃ Retrieval និង Generation ច្បាស់លាស់។
+- **Ragas + OpenRouter Judge LLM** ផ្តល់ Pipeline ស្វ័យប្រវត្តិសម្រាប់ចាប់ Hallucinations។
+- ឯកសារយោង៖ [Ragas Official Documentation](https://docs.ragas.io/)

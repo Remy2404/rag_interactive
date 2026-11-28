@@ -1,6 +1,6 @@
 "use client";
 
-import { motion, useReducedMotion } from "motion/react";
+import { motion } from "motion/react";
 import { useMemo, useState } from "react";
 import {
   EMBEDDING_TOY_POINTS,
@@ -8,6 +8,7 @@ import {
 } from "@/lib/learning/rag-simulations";
 import { cosineSimilarity, formatNumber } from "@/lib/learning/vector-math";
 import { SimulationBadge } from "./SimulationBadge";
+import { useSafeReducedMotion } from "./useSafeReducedMotion";
 
 interface EmbeddingPlotProps {
   title?: string;
@@ -37,7 +38,7 @@ export function EmbeddingPlot({
   objective = "សង្កេតឃើញថាអត្ថបទដែលមានអត្ថន័យស្រដៀងគ្នាប្រមូលផ្តុំនៅជិតគ្នាក្នុងទិសដៅតែមួយ។",
   points = EMBEDDING_TOY_POINTS,
 }: EmbeddingPlotProps) {
-  const prefersReducedMotion = Boolean(useReducedMotion());
+  const prefersReducedMotion = useSafeReducedMotion();
   const [selectedId, setSelectedId] = useState<string>(points[0]?.id ?? "");
   const [queryCoords, setQueryCoords] = useState<readonly [number, number]>([2.9, 2.5]);
 

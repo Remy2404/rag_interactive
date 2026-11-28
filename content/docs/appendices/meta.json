@@ -1,0 +1,12 @@
+{
+  "title": "Appendices & Specializations",
+  "pages": [
+    "index",
+    "vectors-and-linear-algebra",
+    "dimensionality-reduction-and-projection",
+    "multimodal-rag-images-and-tables",
+    "fine-tuning-generators-for-rag",
+    "long-context-models-vs-rag-frontiers",
+    "research-frontiers-and-reading-list"
+  ]
+}

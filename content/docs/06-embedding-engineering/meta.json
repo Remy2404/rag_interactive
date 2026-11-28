@@ -1,0 +1,11 @@
+{
+  "title": "06 · Embedding Engineering",
+  "pages": [
+    "index",
+    "embeddings-and-cosine-similarity",
+    "similarity-metrics-and-normalization",
+    "multilingual-and-khmer-embeddings",
+    "sparse-and-late-interaction-embeddings",
+    "fine-tuning-and-matryoshka-embeddings"
+  ]
+}

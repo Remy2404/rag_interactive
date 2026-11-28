@@ -1,0 +1,235 @@
+---
+title: "Specialization B4: Research Frontiers & Reading List"
+description: "ឯកទេសកម្រិតខ្ពស់៖ ការវិវត្តនៃ RAG ពី Lewis et al. (2020) ដល់ Active/Agentic Retrieval, Benchmarks (BEIR/MTEB) និង Reading List"
+---
+
+<LessonProgress
+  lessonId="appendices/research-frontiers-and-reading-list"
+  lessonTitle="Specialization B4 · Research Frontiers & Engineering Reading List"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀនឯកទេសនេះ អ្នកនឹងអាច៖
+
+- សង្ខេបការវិវត្ត RAG ពី **Lewis et al. (2020)**, **ColBERT**, ដល់ **Self-RAG / CRAG / GraphRAG / ColPali**។
+- ស្គាល់ Benchmarks (**MTEB**, **BEIR**, **ViDoRe**) និងការពារ Benchmark Contamination។
+- អនុវត្ត **Active Confidence-Triggered Retrieval (FLARE Pattern)** ក្នុង Python។
+- រៀបចំផែនទីសិក្សាបន្ត និងការចូលរួម Open Source។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+Frameworks AI ផ្លាស់ប្តូររៀងរាល់ខែ។ វិស្វករដែលយល់ **Primary Literature** និង **Benchmark Rigor** អាចវាយតម្លៃបានភ្លាមថា Paper ថ្មីមួយជាការរីកចម្រើនពិត ឬគ្រាន់តែជា Leaderboard Overfitting ដោយមិនបាច់ Rewrite ប្រព័ន្ធឥតប្រយោជន៍។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="app-rag-evolution"
+  title="ការវិវត្តនៃស្ថាបត្យកម្ម RAG (2020 → Present)"
+  objective="តាមដានការផ្លាស់ប្តូរ Paradigm ចំនួន ៤ ជំនាន់ពី Naive One-Shot RAG រហូតដល់ Active, Multimodal & Agentic Memory។"
+  origin="RAG PARADIGMS"
+  nodes={[
+    { id: "gen1", label: "Naive RAG (2020)", sublabel: "DPR + One-Shot LLM", x: 48, y: 56, treatment: "store", tag: "GEN 1" },
+    { id: "gen2", label: "Modular Hybrid", sublabel: "BM25 + RRF + Rerank", x: 304, y: 56, treatment: "backend", tag: "GEN 2" },
+    { id: "gen3", label: "Agentic & CRAG", sublabel: "Self-Eval + Active", x: 560, y: 56, treatment: "focal", tag: "GEN 3" },
+    { id: "gen4", label: "Multimodal+Graph", sublabel: "ColPali + RAFT + KV", x: 816, y: 56, treatment: "external", tag: "GEN 4" },
+  ]}
+  edges={[
+    { id: "e1", from: "gen1", to: "gen2", label: "FIX RECALL" },
+    { id: "e2", from: "gen2", to: "gen3", label: "ADD REASONING", kind: "primary" },
+    { id: "e3", from: "gen3", to: "gen4", label: "ALL MODALITIES", kind: "primary" },
+  ]}
+  steps={[
+    { id: "s1", title: "ជំនាន់ទី ១: Naive One-Shot RAG", explanation: "ទាញ Top-K តែម្តងដោយ Dense Encoder រួច Generate។", activeNodeIds: ["gen1"], activeEdgeIds: [], formula: "p(y|x) ≈ ∑ p(z|x) p(y|x, z)" },
+    { id: "s2", title: "ជំនាន់ទី ២: Modular Hybrid & Rerank", explanation: "Rewrite + BM25/Dense RRF + Cross-Encoder Reranking + ACL Pre-Filter។", activeNodeIds: ["gen1", "gen2"], activeEdgeIds: ["e1"], formula: "Rewrite → RRF → Rerank → Cite" },
+    { id: "s3", title: "ជំនាន់ទី ៣: Agentic & Active RAG", explanation: "LangGraph CRAG, Tool Calling និង FLARE uncertainty triggers។", activeNodeIds: ["gen2", "gen3"], activeEdgeIds: ["e2"], formula: "while uncertain and iter < budget: retrieve()" },
+    { id: "s4", title: "ជំនាន់ទី ៤: Multimodal & Context Eng.", explanation: "ColPali Visual Retrieval, RAFT Fine-Tuning និង Hybrid KV Caching។", activeNodeIds: ["gen3", "gen4"], activeEdgeIds: ["e3"], formula: "KV_Cache + ColPali + ACL_Hybrid + Graph" },
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+<AnimatedExplainer
+  title="យន្តការ Active Retrieval (FLARE Uncertainty Trigger)"
+  objective="មើលរបៀបដែល Generator ត្រួតពិនិត្យ Token Probability ដើម្បីហៅ Retriever ម្តងទៀតពេលមិនប្រាកដចិត្ត។"
+  origin="simulated-toy"
+  steps={[
+    { id: "a1", title: "Step 1: High-Confidence Generation", explanation: "Token probabilities ខ្ពស់ (0.94–0.96 >= θ=0.60) បន្ត Generate ធម្មតា។", formula: "Confidence >= 0.60 → Continue", inputPreview: "Token probs >= 0.94", outputPreview: "No retrieval needed", visualBars: [{ label: "Token '12th'", value: 0.96, highlight: true }, { label: "Threshold θ", value: 0.60, highlight: false }] },
+    { id: "a2", title: "Step 2: Low-Confidence Token Detected", explanation: "Token probability ធ្លាក់មក 0.31 (< 0.60) → ផ្អាក Generation ដើម្បី Trigger Retrieval!", formula: "min_prob = 0.31 < 0.60 ⇒ RETRIEVE", inputPreview: "Uncertain span", outputPreview: "Trigger targeted query", visualBars: [{ label: "Uncertain Token", value: 0.31, highlight: true }, { label: "Threshold θ", value: 0.60, highlight: false }] },
+    { id: "a3", title: "Step 3: Re-Retrieval & Regeneration", explanation: "បញ្ចូល Evidence ថ្មី រួច Generate ឡើងវិញដោយទំនុកចិត្ត 0.95។", formula: "Verified Span (p=0.95)", inputPreview: "Retrieved Doc #4", outputPreview: "Grounded Output", visualBars: [{ label: "Regenerated Prob", value: 0.95, highlight: true }, { label: "Threshold θ", value: 0.60, highlight: false }] },
+  ]}
+/>
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **Foundations**: Lewis et al. (2020) *RAG*, Karpukhin et al. (2020) *DPR*
+- **Late Interaction & Visual**: *ColBERT*, *ColPali*
+- **Agentic & Active**: *Self-RAG*, *CRAG*, *FLARE*, `langgraph`
+- **Benchmarks**: *BEIR*, *MTEB*, *ViDoRe*, `ragas`
+
+---
+
+## 6. ការដំឡើង និងបរិស្ថានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+uv venv --python 3.12
+uv pip install pytest
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class DraftClause:
+    text: str
+    min_token_prob: float
+    followup_query: str
+
+
+def active_rag_generate(
+    clauses: list[DraftClause],
+    corpus: dict[str, str],
+    threshold: float = 0.65,
+    max_retrievals: int = 2,
+) -> tuple[list[str], int]:
+    outputs: list[str] = []
+    calls = 0
+    for clause in clauses:
+        if clause.min_token_prob < threshold and calls < max_retrievals:
+            calls += 1
+            q_words = set(clause.followup_query.lower().split())
+            best = max(corpus.items(), key=lambda kv: len(q_words & set(kv[1].lower().split())))
+            outputs.append(f"{clause.text} (verified via [{best[0]}])")
+        else:
+            outputs.append(clause.text)
+    return outputs, calls
+
+
+if __name__ == "__main__":
+    kb = {"doc-mteb": "MTEB evaluates embeddings across 56 datasets."}
+    draft = [DraftClause("MTEB covers 56 datasets.", 0.42, "MTEB datasets")]
+    out, calls = active_rag_generate(draft, kb)
+    print(f"Calls={calls} -> {out[0]}")
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run python active_rag_simulator.py
+```
+
+*Illustrative Output:*
+
+```text
+Calls=1 -> MTEB covers 56 datasets. (verified via [doc-mteb])
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+def test_active_rag_respects_max_retrievals():
+    kb = {"d1": "alpha beta"}
+    clauses = [DraftClause("c1", 0.1, "alpha"), DraftClause("c2", 0.1, "beta")]
+    _, calls = active_rag_generate(clauses, kb, threshold=0.65, max_retrievals=1)
+    assert calls == 1
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+**Leaderboard Overfitting**: Model #1 លើ Public MTEB អាចខ្សោយលើឯកសារខ្មែរ/Domain ក្រុមហ៊ុនអ្នក។ ត្រូវវាស់លើ **In-House Golden Set** ជានិច្ច។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+រាល់ Paper ថ្មីត្រូវឆ្លងកាត់ A/B Test ធៀបនឹង Strong Hybrid+Rerank Baseline ដោយវាស់ Recall, Faithfulness និង Latency/Cost Overhead។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+ប្រសិនបើ Sentence មាន Token Logprobs `[-0.05, -0.12, -0.85, -0.08]` និង Threshold $\tau = 0.50$ តើ `exp(-0.85)` ស្មើប៉ុន្មាន? គួរ Trigger Retrieval ឬទេ?
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    $e^{-0.85} \approx 0.4274 \lt 0.50 \implies$ **ShouldRetrieve = True**។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="appendices/research-frontiers-and-reading-list"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ក្នុង Active Retrieval (FLARE) តើអ្វីជា Signal ដែលប្រាប់ឱ្យផ្អាក Generation ដើម្បីស្វែងរកបន្ថែម?",
+      options: [
+        "Token Probability ធ្លាក់ចុះក្រោម Threshold (Low Confidence)",
+        "អ្នកប្រើចុច Refresh",
+        "Vector DB អស់ RAM",
+        "Embedding មានវិមាត្រលើស 512"
+      ],
+      correctIndex: 0,
+      explanation: "Active Retrieval ត្រួតពិនិត្យ Token Logprobs អំឡុង Decoding ដើម្បីរកភស្តុតាងបន្ថែមពេលមិនប្រាកដចិត្ត។"
+    },
+    {
+      id: "q2",
+      prompt: "ហេតុអ្វីវិស្វករ RAG មិនគួរពឹង 100% លើ MTEB Leaderboard តែមួយមុខ?",
+      options: [
+        "ព្រោះ MTEB មិនគណនា Cosine",
+        "ព្រោះ MTEB អាចមិនឆ្លុះបញ្ចាំងពីភាសាខ្មែរ/Domain ក្រុមហ៊ុន និងអាចមាន Contamination",
+        "ព្រោះប្រើបានតែ PostgreSQL",
+        "ព្រោះ Model #1 ឥតគិតថ្លៃ"
+      ],
+      correctIndex: 1,
+      explanation: "ការសម្រេចចិត្តចុងក្រោយត្រូវផ្អែកលើ Golden Evaluation Set នៃ Domain និងភាសាពិតរបស់អ្នក។"
+    },
+    {
+      id: "q3",
+      prompt: "តើគោលការណ៍ស្នូលនៃ Paper Lewis et al. (2020) គឺជាអ្វី?",
+      options: [
+        "បង្រួម Weights មក 4-bit",
+        "ភ្ជាប់ Non-parametric Memory (Retrieved Docs) ជាមួយ Parametric Memory (Generator)",
+        "លុប Tokenizers",
+        "ប្រើរូបភាពទាំងស្រុង"
+      ],
+      correctIndex: 1,
+      explanation: "Lewis et al. (2020) រួមបញ្ចូល Parametric Memory និង Non-parametric Retrieval Index ដើម្បីធ្វើបច្ចុប្បន្នភាពចំណេះដឹងដោយមិនបាច់ Retrain។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើអ្វីជាភាពខុសគ្នារវាង RAG Hobbyist និង Production RAG Engineer?">
+    Production RAG Engineer ផ្តោតលើ **Data Quality & Idempotency**, **ACL Security**, **Two-Stage Retrieval + Evals**, **Cost/Latency Budgets** និង **Observability Flywheels**។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- ប្រើ Benchmarks (**BEIR, MTEB, ViDoRe**) ជាត្រីវិស័យបឋម និងផ្ទៀងផ្ទាត់លើ **In-House Golden Set** ជានិច្ច។
+- **Official References**: [MTEB Leaderboard](https://huggingface.co/spaces/mteb/leaderboard) · [BEIR Benchmark](https://github.com/beir-cellar/beir)

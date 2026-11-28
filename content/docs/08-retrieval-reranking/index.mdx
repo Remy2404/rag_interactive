@@ -1,0 +1,45 @@
+---
+title: Module 08 · Retrieval & Reranking Engineering
+description: រួមបញ្ចូល BM25 / PostgreSQL Full-Text Search ជាមួយ Dense Vector Retrieval តាមរយៈ Reciprocal Rank Fusion (RRF), Cross-Encoder Reranking និង Context Compression។
+---
+
+# Module 08 · Retrieval & Reranking Engineering
+
+<LessonOutlineBanner
+  moduleLabel="Module 08 · Core Engineering"
+  status="Implemented"
+  estimatedMinutes={180}
+  prerequisites={["Module 06 (Embedding Engineering)", "Module 07 (Vector Database & Search)"]}
+/>
+
+Vector Search តែមួយមុខតែងតែបរាជ័យលើលេខកូដផលិតផល លេខមាត្រាច្បាប់ និងឈ្មោះមនុស្ស ឬពាក្យបច្ចេកទេសថ្មីៗ។ នៅក្នុង Module នេះ អ្នកនឹងសាងសង់ **Production Hybrid Retrieval + Cross-Encoder Reranking Engine** ដែលផ្តល់ Precision@5 និង Recall@20 ខ្ពស់សម្រាប់ទាំងភាសាខ្មែរ និងអង់គ្លេស។
+
+## មេរៀនក្នុង Module 08
+
+<Cards>
+  <Card
+    title="8.1 BM25 & Lexical Retrieval"
+    description="BM25 TF-IDF saturation, PostgreSQL tsvector + ICU Khmer tokenization និង Exact match retrieval។"
+    href="/docs/08-retrieval-reranking/bm25-and-lexical-retrieval"
+  />
+  <Card
+    title="8.2 Hybrid Search & RRF"
+    description="ការផ្សំ Dense + BM25 Lexical ដោយ Reciprocal Rank Fusion (RRF) ក្នុង SQL CTE តែមួយ។"
+    href="/docs/08-retrieval-reranking/hybrid-search-and-rrf"
+  />
+  <Card
+    title="8.3 Bi-Encoders vs Cross-Encoders"
+    description="Retrieve-and-Rerank Two-Stage Pipeline និង Latency vs Accuracy budget។"
+    href="/docs/08-retrieval-reranking/bi-encoders-vs-cross-encoders"
+  />
+  <Card
+    title="8.4 Reranking & Context Compression"
+    description="Cross-Encoder reranking, Lost-in-the-Middle Mitigation (LongContextReorder) និង Extractive Context Compression។"
+    href="/docs/08-retrieval-reranking/reranking-and-context-compression"
+  />
+</Cards>
+
+## លំហាត់ប្រតិបត្តិ (Lab 08)
+
+- Lab folder: `labs/08-retrieval-reranking/`
+- អនុវត្ត Hybrid Search (BM25 + Dense + RRF) + Cross-Encoder Reranker + Budget-Aware Context Packer ជាមួយឯកសារ HR/API ខ្មែរ-អង់គ្លេស។

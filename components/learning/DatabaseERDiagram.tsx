@@ -219,12 +219,18 @@ function buildConnectorPath(fromT: TableDef, toT: TableDef): string {
     return `M ${sx} ${y1} L ${ex} ${y2}`;
   }
 
-  // Different rows: route smoothly through the vertical channel between rows
+  // Different rows: orthogonal 2-bend elbow (r=8) through horizontal channel between rows
   const goingDown = fromT.y < toT.y;
   const sy = goingDown ? fromT.y + CARD_H : fromT.y;
   const ey = goingDown ? toT.y : toT.y + CARD_H;
-  const cy = (sy + ey) / 2;
-  return `M ${x1} ${sy} C ${x1} ${cy}, ${x2} ${cy}, ${x2} ${ey}`;
+  const cy = Math.round((sy + ey) / 2 / 4) * 4;
+  if (Math.abs(x1 - x2) < 2) {
+    return `M ${x1},${sy} V ${ey}`;
+  }
+  const r = Math.min(8, Math.abs(x2 - x1) / 2, Math.abs(cy - sy) / 2);
+  const dirX = x2 > x1 ? 1 : -1;
+  const dirY = goingDown ? 1 : -1;
+  return `M ${x1},${sy} V ${cy - dirY * r} Q ${x1},${cy} ${x1 + dirX * r},${cy} H ${x2 - dirX * r} Q ${x2},${cy} ${x2},${cy + dirY * r} V ${ey}`;
 }
 
 export function DatabaseERDiagram() {
@@ -252,11 +258,15 @@ export function DatabaseERDiagram() {
       <div className="space-y-4 p-4">
         <div className="overflow-x-auto rounded-md border border-fd-border bg-fd-muted/20 p-3">
           <svg
-            viewBox="0 0 920 366"
-            className="h-auto w-full min-w-[700px]"
+            viewBox="0 0 920 368"
+            className="h-auto w-full min-w-[780px]"
             role="img"
-            aria-label="Entity Relationship diagram of 12 PostgreSQL tables"
+            aria-labelledby="db-er-title db-er-desc"
           >
+            <title id="db-er-title">PostgreSQL and pgvector ER Diagram</title>
+            <desc id="db-er-desc">
+              Twelve-table relational schema connecting knowledge items, versioned chunks with pgvector embeddings, chat sessions, feedback, and knowledge gaps.
+            </desc>
             {ER_EDGES.map((edge) => {
               const fromT = tableMap.get(edge.from);
               const toT = tableMap.get(edge.to);

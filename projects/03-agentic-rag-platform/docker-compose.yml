@@ -1,0 +1,17 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: rag
+      POSTGRES_PASSWORD: ragpass
+      POSTGRES_DB: agentic_rag
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rag -d agentic_rag"]
+      interval: 5s
+      retries: 10
+  agent-api:
+    build: .
+    env_file: .env
+    ports: ["8001:8001"]
+    depends_on:
+      postgres: { condition: service_healthy }

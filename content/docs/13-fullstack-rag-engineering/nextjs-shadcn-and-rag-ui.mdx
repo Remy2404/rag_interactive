@@ -1,0 +1,343 @@
+---
+title: 13.1 Next.js, Tailwind & shadcn/ui RAG Architecture
+description: ស្ថាបត្យកម្ម Frontend RAG ដោយប្រើ Next.js App Router, TypeScript, Tailwind CSS, shadcn/ui និង 4-State UI Completeness (Loading/Error/Empty/Success)។
+---
+
+<LessonProgress
+  lessonId="13-fullstack-rag-engineering/nextjs-shadcn-and-rag-ui"
+  lessonTitle="Module 13 · Lesson 1: Next.js, Tailwind & shadcn/ui RAG Architecture"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- បែងចែក **UI Layer** (Render + Display States), **Client Hook Layer** (TanStack Query/SSE) និង **Typed API Service Layer** ក្នុង Next.js App Router។
+- អនុវត្ត **4-State UI Completeness** (`Loading` skeleton, `Error` + Retry, `Empty` onboarding, `Success` citations) សម្រាប់រាល់ RAG component។
+- រចនា Accessible Chat + Citation Panel ជាមួយ Tailwind CSS និង `shadcn/ui` primitives (Design Tokens មិន Hardcode hex colors)។
+- សរសេរ TypeScript unit tests ផ្ទៀងផ្ទាត់ State resolution និង Khmer Unicode layout constraints។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+RAG Chatbots ជាច្រើនមាន Frontend ដែលសរសេរ `fetch("/api/chat")` ផ្ទាល់នៅក្នុង React Component តែមួយ ជាមួយ Spinner វិលគ្មាន Cancel, គ្មាន Error Retry UI, និងគ្មានការបែងចែក Server Components ពី Client Components។ ពេល Backend ជួប `503 Service Unavailable` ឬ `abstained=true`, អេក្រង់ជាប់គាំងទទេ! ស្ថាបត្យកម្ម Frontend ស្អាតធានាថាគ្រប់ Request មាន UI State ពេញលេញ និង Accessible។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m13-nextjs-rag-ui"
+  title="ស្រទាប់ស្ថាបត្យកម្ម Next.js App Router សម្រាប់ Enterprise RAG"
+  objective="រក្សា Separation of Concerns រវាង Server Components, Client State Hooks, Zod Contracts និង FastAPI។"
+  origin="NEXT.JS FRONTEND"
+  nodes={[
+    { id: "rsc", label: "App Router RSC", sublabel: "Layout + Auth shell", x: 48, y: 56, treatment: "input", tag: "RSC" },
+    { id: "ui", label: "shadcn/ui Views", sublabel: "4-State + Citations", x: 304, y: 56, treatment: "focal", tag: "UI" },
+    { id: "hooks", label: "Hooks & SSE Stream", sublabel: "TanStack Query + Abort", x: 560, y: 56, treatment: "backend", tag: "STATE" },
+    { id: "api", label: "Typed API Client", sublabel: "Zod + FastAPI", x: 816, y: 56, treatment: "external", tag: "API" }
+  ]}
+  edges={[
+    { id: "e1", from: "rsc", to: "ui", label: "INITIAL PROPS" },
+    { id: "e2", from: "ui", to: "hooks", label: "USER EVENTS", kind: "primary" },
+    { id: "e3", from: "hooks", to: "api", label: "VALIDATED DTOS", kind: "link" }
+  ]}
+  steps={[
+    {
+      title: "១. Server Components (RSC) Shell",
+      description: "Render Navigation, Theme, និង Role metadata នៅ Server ដោយមិនបញ្ជូន Secrets ចូល Client bundle។",
+      activeNodes: ["rsc", "ui"],
+      activeEdges: ["e1"],
+      badge: "Layer 1 · Server Shell"
+    },
+    {
+      title: "២. Accessible shadcn/ui Presentation Layer",
+      description: "Render 4 States ពេញលេញ (Skeleton, Error+Retry, Empty, Success) និងបន្ទះ Citation Drawer ជាមួយ aria-live='polite' សម្រាប់អក្សរខ្មែរ។",
+      activeNodes: ["ui", "hooks"],
+      activeEdges: ["e2"],
+      badge: "Layer 2 · UI States"
+    },
+    {
+      title: "៣. Client Hooks & Zod-Validated API Service",
+      description: "គ្រប់ API Response ឆ្លងកាត់ Zod Schema ដើម្បីការពារ Runtime undefined errors ពេល FastAPI Schema ផ្លាស់ប្តូរ។",
+      activeNodes: ["hooks", "api"],
+      activeEdges: ["e3"],
+      badge: "Layer 3 · Data Contract"
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+### ១. 4-State UI Completeness Rule
+រាល់ Data-fetching view ក្នុង RAG UI ត្រូវគ្រប់គ្រង ៤ ស្ថានភាពជាដាច់ខាត៖
+1. **Loading**: Skeleton rows ឬ Streaming typing indicator + Stop button។
+2. **Error**: បង្ហាញសារងាយយល់ + ប៊ូតុង **Retry** (កុំបង្ហាញ Raw Stack Trace)។
+3. **Empty**: ណែនាំ Sample Queries ជាខ្មែរ/អង់គ្លេស (ឧ. *"សួរអំពីគោលការណ៍ឈប់សម្រាក ឬ SLA"*)។
+4. **Success**: ចម្លើយ Markdown + Citation badges ចុចបើក Source snippet។
+
+### ២. Khmer Typography & CSS Tokens
+- ប្រើ CSS Semantic Tokens (`bg-background`, `text-foreground`, `border-border` ពី `shadcn/ui`) ដើម្បីឱ្យ Light/Dark Mode ដំណើរការស្វ័យប្រវត្តិ (ហាម Hardcode Hex colors)។
+- កំណត់ `leading-[1.75]` (`line-height >= 1.75`) លើ Khmer prose ដើម្បីកុំឱ្យសញ្ញាស្រៈលើ/ក្រោម (`ែ`, `ឹ`, `ុ`, `៊`) ដាច់ឬជាន់គ្នា។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **Next.js 16 App Router + TypeScript strict**
+- **Tailwind CSS v4 + `shadcn/ui` (`Button`, `Badge`, `Card`, `Sheet`/`Drawer`, `Skeleton`)**
+- **`lucide-react`**: Lightweight vector icons (`Send`, `Square`, `RotateCcw`, `FileText`).
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+pnpm create next-app@latest rag-web --typescript --tailwind --app
+cd rag-web
+pnpm dlx shadcn@latest init
+pnpm dlx shadcn@latest add button card badge skeleton sheet input
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+កូដខាងក្រោមបង្ហាញពី Type-safe `ViewState<T>` discriminator + Reusable `RagChatPanel` component ដែលគោរព Layer separation និង 4-State completeness ១០០%៖
+
+```tsx
+// lib/rag-ui-state.ts
+export interface CitationSource {
+  chunkId: string;
+  docTitle: string;
+  snippet: string;
+  score: number;
+}
+
+export type ChatPanelState =
+  | { status: "empty" }
+  | { status: "loading"; partialText: string; sources: CitationSource[] }
+  | { status: "error"; message: string }
+  | { status: "success"; answer: string; abstained: boolean; sources: CitationSource[] };
+
+export function resolveChatStatusLabel(state: ChatPanelState): string {
+  switch (state.status) {
+    case "empty":
+      return "Ready for question";
+    case "loading":
+      return "Retrieving & streaming response";
+    case "error":
+      return "Request failed";
+    case "success":
+      return state.abstained ? "Abstained safely" : `Verified (${state.sources.length} sources)`;
+  }
+}
+```
+
+```tsx
+// components/rag/RagAnswerCard.tsx
+"use client";
+
+import type { ChatPanelState, CitationSource } from "@/lib/rag-ui-state";
+import { resolveChatStatusLabel } from "@/lib/rag-ui-state";
+
+interface RagAnswerCardProps {
+  state: ChatPanelState;
+  onRetry: () => void;
+  onSelectCitation: (source: CitationSource) => void;
+}
+
+export function RagAnswerCard({ state, onRetry, onSelectCitation }: RagAnswerCardProps) {
+  return (
+    <section
+      aria-live="polite"
+      aria-label={resolveChatStatusLabel(state)}
+      className="rounded-xl border border-border bg-card p-5 text-card-foreground shadow-sm"
+    >
+      {state.status === "empty" && (
+        <div className="space-y-2 py-4 text-sm leading-[1.75] text-muted-foreground">
+          <p className="font-medium text-foreground">សួរសំណួរអំពីឯកសារស្ថាប័ន (Khmer / English)</p>
+          <p>ឧទាហរណ៍៖ &ldquo;តើបុគ្គលិកពេញម៉ោងទទួលបានថ្ងៃឈប់សម្រាកប្រចាំឆ្នាំប៉ុន្មានថ្ងៃ?&rdquo;</p>
+        </div>
+      )}
+
+      {state.status === "loading" && (
+        <div className="space-y-3">
+          {state.partialText ? (
+            <p className="whitespace-pre-wrap text-sm leading-[1.75]">{state.partialText}</p>
+          ) : (
+            <div className="space-y-2" role="status" aria-label="Loading answer">
+              <div className="h-4 w-3/4 animate-pulse rounded bg-muted" />
+              <div className="h-4 w-1/2 animate-pulse rounded bg-muted" />
+            </div>
+          )}
+        </div>
+      )}
+
+      {state.status === "error" && (
+        <div className="flex items-center justify-between gap-4 rounded-lg border border-destructive/40 bg-destructive/10 p-4">
+          <p className="text-sm text-destructive">{state.message}</p>
+          <button
+            type="button"
+            onClick={onRetry}
+            className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground"
+          >
+            ព្យាយាមម្តងទៀត (Retry)
+          </button>
+        </div>
+      )}
+
+      {state.status === "success" && (
+        <div className="space-y-4">
+          <p className="whitespace-pre-wrap text-sm leading-[1.75]">{state.answer}</p>
+          {state.sources.length > 0 && (
+            <div className="flex flex-wrap gap-2 border-t border-border pt-3">
+              {state.sources.map((src) => (
+                <button
+                  key={src.chunkId}
+                  type="button"
+                  onClick={() => onSelectCitation(src)}
+                  className="rounded-full border border-border bg-secondary px-3 py-1 text-xs font-medium text-secondary-foreground hover:bg-accent"
+                >
+                  [{src.docTitle}] ({src.score.toFixed(2)})
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+pnpm dev
+# បើក http://localhost:3000 ហើយពិនិត្យ Skeleton -> Sources Badges -> Answer + Retry UI
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```ts
+// tests/rag-ui-state.test.ts
+import assert from "node:assert/strict";
+import test from "node:test";
+import { resolveChatStatusLabel } from "../lib/rag-ui-state";
+
+test("resolves all four UI states cleanly", () => {
+  assert.equal(resolveChatStatusLabel({ status: "empty" }), "Ready for question");
+  assert.equal(
+    resolveChatStatusLabel({ status: "loading", partialText: "", sources: [] }),
+    "Retrieving & streaming response"
+  );
+  assert.equal(resolveChatStatusLabel({ status: "error", message: "Timeout" }), "Request failed");
+  assert.equal(
+    resolveChatStatusLabel({
+      status: "success",
+      answer: "18 days",
+      abstained: false,
+      sources: [{ chunkId: "c1", docTitle: "HR", snippet: "...", score: 0.91 }],
+    }),
+    "Verified (1 sources)"
+  );
+});
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **ដាក់ `"use client"` លើ Root `layout.tsx` ឬ `page.tsx`**: ធ្វើឱ្យបាត់បង់ RSC benefits និងបង្កើន JS Bundle size។ ដាក់ `"use client"` តែលើ Interactive Leaf components ប៉ុណ្ណោះ។
+2. **Hardcode Hex Colors (`#ffffff`, `#1e293b`)**: ធ្វើឱ្យ Dark Mode បែកពណ៌! ប្រើ `bg-card`, `text-foreground`, `border-border` របស់ Tailwind/shadcn។
+3. **ភ្លេច `line-height >= 1.75` លើអក្សរខ្មែរ**: ជើងព្យញ្ជនៈខ្មែរ និងស្រៈលើ-ក្រោមប៉ះគ្នាពេលអាន។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **No Raw HTML Rendering**: កុំប្រើ `dangerouslySetInnerHTML` លើ LLM Markdown output ព្រោះ PDF ដែលមាន XSS payload អាចលួច Cookie/Token! ប្រើ Safe React Markdown renderer (`react-markdown` គ្មាន raw HTML plugin)។
+- **Environment Variable Hygiene**: ហាមដាក់ `OPENROUTER_API_KEY` ឬ Database Secrets ក្នុង `NEXT_PUBLIC_*` variables។ Client ហៅតែ Backend FastAPI HTTP endpoints ប៉ុណ្ណោះ។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. បន្ថែម State `"abstained"` banner (Amber warning style ប្រើ semantic tokens) នៅក្នុង `RagAnswerCard` នៅពេល `state.status === "success" && state.abstained === true`។
+2. បន្ថែម Keyboard shortcut `Escape` ដើម្បីបិទ Citation Drawer Sheet។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    - ក្នុង `RagAnswerCard`: ពិនិត្យ `state.abstained && <p className="text-xs font-medium text-amber-700 dark:text-amber-300">ប្រព័ន្ធមិនមានភស្តុតាងគ្រប់គ្រាន់ — បដិសេធដោយសុវត្ថិភាព</p>`។
+    - `shadcn/ui` `<Sheet>` (Radix Dialog) គាំទ្រ `Escape` key និង Focus Trap ដោយស្វ័យប្រវត្តិ។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="13-fullstack-rag-engineering/nextjs-shadcn-and-rag-ui"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជា Client Frontend មិនគួរផ្ទុក OPENROUTER_API_KEY ក្នុង NEXT_PUBLIC_OPENROUTER_KEY ហើយហៅ LLM ដោយផ្ទាល់?",
+      options: [
+        "ព្រោះ NEXT_PUBLIC_* ត្រូវបាន Bundle ចូល Browser JavaScript ឱ្យអ្នកណាក៏អាចលួច API Key និងរំលង ACL/Rate Limits បាន",
+        "ព្រោះ TypeScript មិនស្គាល់ NEXT_PUBLIC_ prefix",
+        "ព្រោះ Tailwind មិនគាំទ្រ fetch()",
+        "ព្រោះ Browser មិនគាំទ្រ JSON"
+      ],
+      correctIndex: 0,
+      explanation: "គ្រប់ Env variable ដែលចាប់ផ្តើមដោយ NEXT_PUBLIC_ គឺជា Public browser code។ ការហៅ LLM និង Vector ACL ត្រូវឆ្លងកាត់ FastAPI Backend ជានិច្ច។"
+    },
+    {
+      id: "q2",
+      prompt: "តើ UI Component ស្តង់ដារត្រូវគ្របដណ្តប់ States ទាំង ៤ ណាខ្លះ?",
+      options: [
+        "Fast, Slow, Medium, Stopped",
+        "Loading (Skeleton/Stream), Error (+ Retry), Empty (Guidance), និង Success (Content + Citations)",
+        "SQL, Vector, Graph, Cache",
+        "Only Success និង Console.log"
+      ],
+      correctIndex: 1,
+      explanation: "4-State UI Completeness ធានាថាអ្នកប្រើប្រាស់មិនជួបអេក្រង់ទទេ ឬគាំងដោយគ្មានផ្លូវ Retry ឡើយ។"
+    },
+    {
+      id: "q3",
+      prompt: "ហេតុអ្វីបានជាត្រូវជៀសវាង dangerouslySetInnerHTML នៅពេល Render ចម្លើយពី RAG Chatbot?",
+      options: [
+        "វាបន្ថយល្បឿន CSS animation",
+        "ឯកសារខាងក្រៅអាចបង្កប់ Indirect Prompt Injection / XSS scripts ចូលក្នុងចម្លើយ LLM",
+        "វាលុបបំបាត់អក្សរខ្មែរ",
+        "React 19 មិនគាំទ្រ HTML tags ទេ"
+      ],
+      correctIndex: 1,
+      explanation: "Safe Markdown rendering ការពារ XSS ប្រសិនបើ LLM ចម្លង Script/HTML payload ពីឯកសារដែលបាន Index។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើអ្នករក្សា Dark Mode & Theme Consistency ក្នុង Tailwind v4 + shadcn/ui ដូចម្តេច?">
+    ប្រើ Semantic CSS variables (`--background`, `--card`, `--border`, `--muted-foreground`) ជំនួសឱ្យ Hardcoded hex/slate classes ហើយតេស្ត Contrast ratio ទាំង Light និង Dark។
+  </Accordion>
+  <Accordion title="២. តើ aria-live='polite' ជួយ Accessibility ក្នុង Streaming RAG UI យ៉ាងដូចម្តេច?">
+    វាជួយ Screen readers ប្រកាសចម្លើយថ្មីពេល Stream ចប់ ដោយមិនរំខានការវាយអក្សររបស់អ្នកប្រើប្រាស់។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **Next.js RSC Shell + Client Leaf Components + 4-State Completeness + Semantic Tokens** បង្កើត RAG UI ដែលធន់ និង Accessible។
+- ឯកសារយោង៖ [Next.js App Router Docs](https://nextjs.org/docs/app), [shadcn/ui Documentation](https://ui.shadcn.com/)

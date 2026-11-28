@@ -1,0 +1,10 @@
+{
+  "title": "07. Vector Database & Search Engineering",
+  "pages": [
+    "index",
+    "ann-algorithms-hnsw-ivf",
+    "pgvector-indexes-and-operations",
+    "metadata-filtering-and-hybrid-storage",
+    "pgvector-qdrant-and-vector-stores"
+  ]
+}

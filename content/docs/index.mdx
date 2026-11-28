@@ -1,34 +1,41 @@
 ---
-title: RAG Engineering Curriculum
-description: កម្មវិធីសិក្សា RAG Academy ពេញលេញទាំង ១២ ម៉ូឌុល ពីមូលដ្ឋានគ្រឹះរហូតដល់ប្រព័ន្ធផលិតកម្ម (Zero to Advanced)
+title: Full-Stack RAG Engineering Curriculum (v2.0)
+description: កម្មវិធីសិក្សា RAG Academy v2.0 ទាំង ១៥ ម៉ូឌុល ឧបសម្ព័ន្ធ Labs អនុវត្តផ្ទាល់ ១៥ និង Portfolio Projects ៣
 ---
 
-# RAG Engineering Curriculum (12 Modules)
+# Full-Stack RAG Engineering Curriculum (15 Modules)
 
-សូមស្វាគមន៍មកកាន់ **RAG Academy** — សៀវភៅសិក្សាអន្តរកម្មសម្រាប់វិស្វករ AI ដែលគ្របដណ្តប់គ្រប់ជំហាននៃ **Retrieval-Augmented Generation (RAG)** ចាប់ពីមូលដ្ឋានគ្រឹះ LLM និងគណិតវិទ្យា រហូតដល់ Agentic RAG, Evaluation និង Enterprise Production Systems។
+សូមស្វាគមន៍មកកាន់ **RAG Academy v2.0** — កម្មវិធីសិក្សាវិស្វកម្ម RAG កម្រិតផលិតកម្ម (Engineering-First) ដែលបង្ហាត់អ្នកសាងសង់ប្រព័ន្ធ Full-Stack RAG ពិតប្រាកដដោយប្រើ **Python 3.12+ (`uv`)**, **FastAPI**, **PostgreSQL + `pgvector`**, **Redis + Celery**, **MinIO/S3**, **Docling + HybridChunker**, **Sentence Transformers**, **LangChain + LangGraph + OpenRouter**, **Next.js + Tailwind + shadcn/ui + TanStack Query + Zod**, **Ragas + LangSmith**, **OpenTelemetry + Prometheus + Grafana** និង **Docker + Nginx**។
 
-<Callout type="info" title="ស្ថានភាពកម្មវិធីសិក្សា (Curriculum Status)">
-  កម្មវិធីសិក្សាទាំង ១២ ម៉ូឌុល (៥០ មេរៀនពេញលេញ) ត្រូវបានបញ្ចប់ទាំងស្រុង (`Implemented`) ដោយមេរៀននីមួយៗមានរចនាសម្ព័ន្ធ ដ្យាក្រាមអន្តរកម្ម រូបមន្ត KaTeX កូដ Python/SQL និងសំណួរវាយតម្លៃ។
+<Callout type="info" title="ការបែងចែកទម្ងន់សិក្សា v2.0 (Engineering-First Methodology)">
+  - **60%** ការសរសេរកូដ និងអនុវត្តផ្ទាល់ (`labs/01..15` និង `projects/01..03`)
+  - **20%** ស្ថាបត្យកម្ម System Design និងការ Debug Production Errors
+  - **15%** ទ្រឹស្តីបច្ចេកទេសស្នូល (Bi-Encoder, RRF, HNSW, CRAG, ACLs)
+  - **5%** មូលដ្ឋានគណិតវិទ្យាប្រើផ្ទាល់ (រីឯ Linear Algebra Proofs, PCA & UMAP ត្រូវបានបំបែកទៅ [Appendices](/docs/appendices))
 </Callout>
 
 <CurriculumRoadmap />
 
 ---
 
-## មន្ទីរពិសោធន៍រួម (Shared Component Preview)
+## ផ្លូវទៅកាន់ Portfolio Projects ទាំង ៣ (`projects/`)
 
-ខាងក្រោមនេះគឺជា Interactive Playgrounds ដែលបានសាងសង់រួចសម្រាប់ប្រើប្រាស់ទូទាំងមេរៀន (ប្រើប្រាស់ទិន្នន័យ **Simulated Toy Data** សម្រាប់ការបង្ហាញ):
+| Project | Folder | Core Stack & Scope |
+|---|---|---|
+| **Project 1: Document Intelligence RAG** | `projects/01-document-intelligence-rag` | Docling + HybridChunker + Sentence Transformers + PostgreSQL/pgvector + Citations |
+| **Project 2: Enterprise Customer FAQ RAG** | `projects/02-enterprise-customer-faq-rag` | FastAPI + Next.js (shadcn/ui, TanStack Query, RHF+Zod) + RBAC + Draft/Publish + Hybrid Reranking + Chat History + Feedback + Ragas/OTel |
+| **Project 3: Agentic RAG Platform** | `projects/03-agentic-rag-platform` | LangChain Agents + LangGraph Stateful Workflows + Conditional Retrieval + Tool Calling + Human-in-the-Loop + Eval & Observability |
 
-### 1. RAG Pipeline Explorer
+---
+
+## មន្ទីរពិសោធន៍អន្តរកម្ម (Interactive Playgrounds)
+
+Interactive Playgrounds ខាងក្រោមប្រើប្រាស់ទិន្នន័យ **Simulated Toy Data** ដើម្បីជួយមើលឃើញយន្តការខាងក្នុងមុនពេលសរសេរកូដពិតក្នុង `labs/`៖
 
 <RAGPipelineExplorer />
-
-### 2. Tokenization & Chunking Playgrounds
 
 <TokenizationPlayground />
 
 <ChunkingPlayground />
-
-### 3. Vector Search Metric Comparator
 
 <VectorSearchPlayground />

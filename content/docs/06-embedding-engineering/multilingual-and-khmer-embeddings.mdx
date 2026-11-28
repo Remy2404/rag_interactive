@@ -1,0 +1,224 @@
+---
+title: Multilingual & Khmer Embedding Models
+description: ដោះស្រាយបញ្ហា Scriptio Continua, Zero-Width Space (U+200B), Token Fertility និង Cross-Lingual Retrieval ជាមួយ BAAI/bge-m3
+---
+
+<LessonProgress
+  lessonId="06-embedding-engineering/multilingual-and-khmer-embeddings"
+  lessonTitle="Module 06 · Lesson 3: Multilingual & Khmer Embedding Models"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- ដោះស្រាយបញ្ហាអក្សរខ្មែរក្នុង Embeddings៖ **គ្មាន Space បំបែកពាក្យ**, **`U+200B` ZWSP**, **Unicode NFC** និង **High Token Fertility**។
+- អនុវត្ត **Khmer Text Sanitization Pipeline** មុនពេល Tokenize និង Embed។
+- ប្រើ **`BAAI/bge-m3`** សម្រាប់ **Cross-Lingual Retrieval** (សំណួរខ្មែរ $\leftrightarrow$ ឯកសារអង់គ្លេស)។
+- តេស្ត Unicode Normalization និង Khmer Script Metrics ដោយ Pytest។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+English-only Models (`all-MiniLM-L6-v2`) បម្លែងអក្សរខ្មែរទៅជា `[UNK]` ធ្វើឱ្យ Retrieval ធ្លាក់ដល់សូន្យ។ សូម្បី Multilingual Models ក៏ធ្លាក់ភាពត្រឹមត្រូវដែរ ប្រសិនបើអត្ថបទ PDF មាន `\u200b` (Zero-Width Space) បំបែកពាក្យដូចគ្នា ឬលេខខ្មែរ-អារ៉ាប់លាយឡំគ្នា។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m06-multilingual-khmer"
+  title="Khmer & Cross-Lingual Embedding Pipeline"
+  objective="បង្ហាញពីការសម្អាត Unicode ការបំបែក Subword និងការផ្គូផ្គងអត្ថន័យឆ្លងភាសាខ្មែរ-អង់គ្លេស។"
+  origin="MULTILINGUAL"
+  nodes={[
+    { id: "raw", label: "Raw Khmer Text", sublabel: "ZWSP + Mixed Spaces", x: 48, y: 56, treatment: "input", tag: "RAW" },
+    { id: "norm", label: "Clean & NFC", sublabel: "Strip U+200B / NFC", x: 304, y: 56, treatment: "backend", tag: "CLEAN" },
+    { id: "tok", label: "SentencePiece", sublabel: "Multilingual Subwords", x: 560, y: 56, treatment: "store", tag: "SUBWORD" },
+    { id: "space", label: "Shared Vector", sublabel: "km ~ en Cosine Space", x: 816, y: 56, treatment: "focal", tag: "VECTOR" },
+  ]}
+  edges={[
+    { id: "e1", from: "raw", to: "norm", label: "SANITIZE" },
+    { id: "e2", from: "norm", to: "tok", label: "TOKENIZE" },
+    { id: "e3", from: "tok", to: "space", label: "BGE-M3 ENCODE", kind: "primary" },
+  ]}
+  steps={[
+    { id: "s1", title: "អត្ថបទដើមមាន Invisible Chars", explanation: "PDF/Word តែងមាន U+200B, U+FEFF និង Double Spaces។", activeNodeIds: ["raw"], activeEdgeIds: [], formula: 'raw = "ការ\\u200bស្វែងរក  RAG"' },
+    { id: "s2", title: "NFC Normalization & Strip ZWSP", explanation: "ពាក្យដូចគ្នាបង្កើត Token sequence តែមួយជានិច្ច។", activeNodeIds: ["raw", "norm"], activeEdgeIds: ["e1"], formula: 'clean = "ការស្វែងរក RAG"' },
+    { id: "s3", title: "SentencePiece Subwords", explanation: "ពិនិត្យ Token Fertility ខ្មែរ-អង់គ្លេស កុំឱ្យលើស max_length។", activeNodeIds: ["norm", "tok"], activeEdgeIds: ["e2"], formula: "fertility(km) ≈ 2.6× fertility(en)" },
+    { id: "s4", title: "Shared Cross-Lingual Space", explanation: "សំណួរខ្មែរ និងឯកសារអង់គ្លេសមានទិសដៅ Cosine ជិតគ្នាក្នុង BGE-M3។", activeNodeIds: ["tok", "space"], activeEdgeIds: ["e3"], formula: "cos(q_km, d_en) = 0.84" },
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+<TokenizationPlayground />
+
+<EmbeddingPlot
+  title="Cross-Lingual Semantic Clustering (Simulated 2D)"
+  objective="មើលរបៀបដែលគំនិតស្រដៀងគ្នាឆ្លងភាសាប្រមូលផ្តុំនៅតំបន់ជិតគ្នា។"
+/>
+
+$$
+\text{FertilityRatio}(\text{km}/\text{en}) = \frac{N_{\text{tokens}}(S_{\text{km}})}{N_{\text{tokens}}(S_{\text{en}})}
+$$
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **`BAAI/bge-m3` (`sentence-transformers`)**: គាំទ្រ 100+ ភាសា (រួមទាំងខ្មែរ) និង Context `8,192` tokens។
+- **Hugging Face Tokenizers**: វាស់ Token Count ពិតប្រាកដមុន Ingestion។
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+cd labs/06-embedding-engineering
+uv sync
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+import re
+import unicodedata
+
+INVISIBLE_CHARS = re.compile(r"[\u200b\u200c\u200d\ufeff]")
+MULTI_SPACE = re.compile(r"\s+")
+
+
+def normalize_khmer_text(text: str) -> str:
+    normalized = unicodedata.normalize("NFC", text)
+    cleaned = INVISIBLE_CHARS.sub("", normalized)
+    return MULTI_SPACE.sub(" ", cleaned).strip()
+
+
+def cross_lingual_search_bge_m3(docs: list[str], query_km: str) -> list[tuple[float, str]]:
+    import numpy as np
+    from sentence_transformers import SentenceTransformer
+
+    model = SentenceTransformer("BAAI/bge-m3")
+    clean_docs = [normalize_khmer_text(d) for d in docs]
+    clean_q = normalize_khmer_text(query_km)
+    doc_embs = model.encode(clean_docs, normalize_embeddings=True)
+    q_emb = model.encode(clean_q, normalize_embeddings=True)
+    scores = doc_embs @ q_emb
+    return [(float(scores[i]), clean_docs[i]) for i in np.argsort(scores)[::-1]]
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+cd labs/06-embedding-engineering
+uv run pytest -v
+```
+
+*Illustrative Output:*
+
+```text
+Cleaned Khmer: គោលការណ៍សងប្រាក់ ក្នុង ១៤ ថ្ងៃ
+cos=0.7842 | Customers can request a full refund within 14 days with a valid receipt.
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+def test_normalize_khmer_text_removes_zwsp_and_extra_spaces():
+    noisy = "គោល\u200bការណ៍\u200bសង\u200bប្រាក់   ក្នុង ១៤ ថ្ងៃ"
+    assert normalize_khmer_text(noisy) == "គោលការណ៍សងប្រាក់ ក្នុង ១៤ ថ្ងៃ"
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **កុំលុប `\u200b` ដោយមិនប្រយ័ត្នសម្រាប់ Word-based BM25**: សម្រាប់ Lexical BM25 ភាសាខ្មែរ ត្រូវប្រើ Word Segmentation (`khmernltk`) មុន Tokenize; រីឯសម្រាប់ Dense BGE-M3 ការលុប `\u200b` ជួយឱ្យពាក្យមានស្ថិរភាព។
+2. **លេខខ្មែរ (`១៤`) ទល់នឹងអារ៉ាប់ (`14`)**: រក្សាទម្រង់ដើមសម្រាប់ Display និងបន្ថែម Normalized copy សម្រាប់ Search។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+`BAAI/bge-m3` មាន 560M parameters (`~1.1GB` FP16); រត់ Batch Encoding លើ GPU/ONNX ក្នុង Celery Ingestion Worker និងបង្កើត Endpoint/Pool តែ ១ ដងសម្រាប់ Query Encoding។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+គណនា Chunk Size អតិបរមាជាពាក្យខ្មែរសម្រាប់ Model ដែលមាន Limit `512 tokens` ប្រសិនបើ 1 ពាក្យខ្មែរ = `3.2 tokens` (ទុក Buffer `10%`)។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    `floor((512 * 0.9) / 3.2) = floor(460.8 / 3.2) = 144 ពាក្យ`។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="06-embedding-engineering/multilingual-and-khmer-embeddings"
+  questions={[
+    {
+      id: "q1",
+      prompt: "តើ Zero-Width Space (U+200B) ប៉ះពាល់ដល់ Embedding និង Retrieval ភាសាខ្មែរយ៉ាងដូចម្តេច?",
+      options: [
+        "ធ្វើឱ្យ GPU បិទ",
+        "ធ្វើឱ្យពាក្យខ្មែរដូចគ្នាបំបែកជា Subword sequences ខុសគ្នា និងបំបែក Exact match",
+        "បម្លែងខ្មែរទៅអង់គ្លេស",
+        "បន្ថយ Vector ពី 1024 មក 384"
+      ],
+      correctIndex: 1,
+      explanation: "U+200B ផ្លាស់ប្តូរ Byte sequence ធ្វើឱ្យ Tokenizer និង Keyword index ចាត់ទុកពាក្យតែមួយជាពាក្យខុសគ្នា។"
+    },
+    {
+      id: "q2",
+      prompt: "ហេតុអ្វី Model ដែលមាន max_length=512 កាត់អត្ថបទខ្មែរចោលលឿនជាងអង់គ្លេស?",
+      options: [
+        "ដោយសារអក្សរខ្មែរមាន Token Fertility ខ្ពស់ជាង (2–3× tokens ច្រើនជាង)",
+        "ដោយសារ UTF-8 មិនគាំទ្រខ្មែរ",
+        "ដោយសារ Vector DB រក្សាទុកតែឡាតាំង",
+        "ដោយសារ Cosine ខ្លីជាង"
+      ],
+      correctIndex: 0,
+      explanation: "អក្សរខ្មែរបំបែកជា Subwords ច្រើនជាងអង់គ្លេស ២–៣ ដងសម្រាប់អត្ថន័យដូចគ្នា។"
+    },
+    {
+      id: "q3",
+      prompt: "តើលក្ខខណ្ឌចាំបាច់សម្រាប់ Cross-Lingual Retrieval ខ្មែរ-អង់គ្លេសគឺជាអ្វី?",
+      options: [
+        "ត្រូវបកប្រែឯកសារទាំងអស់ជាមុន",
+        "ប្រើ Multilingual Embedding Model ដែលបង្ហាត់ក្នុង Shared Latent Space តែមួយ",
+        "ប្រើ Euclidean Distance",
+        "ប្រើ Bi-Encoder ២ ដាច់ពីគ្នា"
+      ],
+      correctIndex: 1,
+      explanation: "Multilingual encoders ដូច BGE-M3 តម្រឹមគំនិតដូចគ្នាឆ្លងភាសាក្នុង Vector space តែមួយ។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. ពេល Hybrid Search ខ្មែរ-អង់គ្លេសមាន Recall ទាបលើឈ្មោះបច្ចេកទេស តើត្រូវធ្វើអ្វី?">
+    ផ្សំ **BGE-M3 Dense + Lexical/BM25 (ជាមួយ Khmer Word Segmentation)** និងបន្ថែម Bilingual Glossary synonyms នៅ Query Expansion។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- សម្អាត **`U+200B` + Unicode NFC** ជានិច្ច និងប្រើ **`BAAI/bge-m3`** សម្រាប់ Bilingual Khmer-English RAG។
+- **Official References**: [BAAI/bge-m3 on Hugging Face](https://huggingface.co/BAAI/bge-m3)

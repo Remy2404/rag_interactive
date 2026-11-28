@@ -1,0 +1,51 @@
+---
+title: Module 15 · Enterprise RAG Capstone
+description: សាងសង់ Portfolio Projects ទាំង ៣ (Document Intelligence RAG, Enterprise Customer FAQ RAG, Agentic RAG Platform) ពី Spec រហូតដល់ Deployment & Code Review។
+---
+
+# Module 15 · Enterprise RAG Capstone
+
+<LessonOutlineBanner
+  moduleLabel="Module 15 · Capstone & Portfolio"
+  status="Implemented"
+  estimatedMinutes={240}
+  prerequisites={["All Core Modules (01–14)"]}
+/>
+
+នៅក្នុង Module ចុងក្រោយនេះ អ្នកនឹងបញ្ចូលជំនាញទាំងអស់ពី Modules 01–14 ដើម្បីសាងសង់ និងផ្ទៀងផ្ទាត់ **Portfolio Projects ទាំង ៣** នៅក្នុង Repository នេះផ្ទាល់ (`projects/01-document-intelligence-rag`, `projects/02-enterprise-customer-faq-rag`, `projects/03-agentic-rag-platform`)។
+
+## មេរៀនក្នុង Module 15
+
+<Cards>
+  <Card
+    title="15.1 Capstone Architecture & Engineering Spec"
+    description="ការសរសេរ Architecture Decision Records (ADRs), System Specs និង Project Portfolio Scope ទាំង ៣។"
+    href="/docs/15-enterprise-rag-capstone/capstone-architecture-and-spec"
+  />
+  <Card
+    title="15.2 Capstone Ingestion & ACL Index"
+    description="Docling + HybridChunker + Sentence Transformers + PostgreSQL/pgvector + ACL Pre-Filtering (Project 1 & 2)។"
+    href="/docs/15-enterprise-rag-capstone/capstone-ingestion-and-acl-index"
+  />
+  <Card
+    title="15.3 Capstone Hybrid Rerank, LangGraph & Eval"
+    description="Hybrid RRF + Cross-Encoder + LangGraph HITL (Project 3) និង Ragas/Pytest Regression Gate។"
+    href="/docs/15-enterprise-rag-capstone/capstone-hybrid-rerank-and-eval"
+  />
+  <Card
+    title="15.4 Capstone Deployment & Production Review"
+    description="Docker Compose Stack, Nginx SSE Proxy, OTel/Prometheus Healthchecks និង Production Readiness Audit។"
+    href="/docs/15-enterprise-rag-capstone/capstone-deployment-and-review"
+  />
+  <Card
+    title="15.5 Enterprise RAG Project Structure"
+    description="រចនាសម្ព័ន្ធ Monorepo (FastAPI + Next.js + Celery + Alembic) និង ProjectTreeExplorer អន្តរកម្ម។"
+    href="/docs/15-enterprise-rag-capstone/enterprise-rag-project-structure"
+  />
+</Cards>
+
+## Portfolio Projects Directory (`projects/`)
+
+1. `projects/01-document-intelligence-rag/` — Docling + HybridChunker + Sentence Transformers + pgvector + Source Citations
+2. `projects/02-enterprise-customer-faq-rag/` — FastAPI + Next.js + Auth/RBAC + Draft/Publish + Hybrid Search + Analytics
+3. `projects/03-agentic-rag-platform/` — LangChain Tools + LangGraph StateGraph + Checkpointing + HITL + Eval + Observability

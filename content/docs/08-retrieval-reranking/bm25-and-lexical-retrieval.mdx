@@ -1,0 +1,324 @@
+---
+title: 8.1 BM25 & Lexical Retrieval
+description: មូលដ្ឋានវិស្វកម្មនៃ BM25 (TF-IDF Saturation & Length Normalization), PostgreSQL tsvector + GIN Index និង Character N-gram Tokenization សម្រាប់អក្សរខ្មែរ។
+---
+
+<LessonProgress
+  lessonId="08-retrieval-reranking/bm25-and-lexical-retrieval"
+  lessonTitle="Module 08 · Lesson 1: BM25 & Lexical Retrieval"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- ពន្យល់ពីមូលហេតុដែល Dense Embeddings បរាជ័យលើ SKU, លេខមាត្រា និង Error codes ខណៈ **BM25** ចាប់បានយ៉ាងច្បាស់លាស់។
+- បកស្រាយ Parameter $k_1$ (Term saturation) និង $b$ (Document length normalization) ក្នុងរូបមន្ត BM25។
+- អនុវត្ត **PostgreSQL Full-Text Search (`tsvector` + `GIN`)** និង **Khmer Character 3-gram Tokenizer** ក្នុង Python។
+- សរសេរ Pytest ផ្ទៀងផ្ទាត់ Lexical search លើឯកសារបច្ចេកទេសខ្មែរ និងអង់គ្លេស។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+អ្នកប្រើប្រាស់សួរ Chat Support ថា `"ហេតុអ្វី Error E-4092 កើតឡើងពេល Sync?"` ឬ `"មាត្រា ៧២ នៃច្បាប់ការងារនិយាយពីអ្វី?"`។ Dense Embedding Model បំលែង `"E-4092"` ទៅជា Vector ស្រដៀងនឹង `"E-4091"` ឬ `"Error code generic"` ធ្វើឱ្យ Retrieval ទាញចំឯកសារខុស Error code! នៅក្នុង Production RAG, Lexical Search (**BM25** / PostgreSQL `tsvector`) គឺជាសំណាញ់សុវត្ថិភាពចាំបាច់សម្រាប់ Exact token matching។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m08-bm25-lexical"
+  title="ដំណើរការ Inverted Index & BM25 Scoring"
+  objective="មើលពីរបៀបដែល Tokenization ខ្មែរ/អង់គ្លេស, Inverted Index Posting Lists និង BM25 Length Penalty ដំណើរការរួមគ្នា។"
+  origin="BM25 ENGINE"
+  nodes={[
+    { id: "doc", label: "Raw Text (KM + EN)", sublabel: "E-4092 / Article 72", x: 48, y: 48, width: 168, treatment: "input", tag: "RAW" },
+    { id: "tok", label: "Bilingual Token", sublabel: "EN + KM 3-grams", x: 320, y: 48, width: 168, treatment: "backend", tag: "TOKEN" },
+    { id: "inv", label: "Inverted Index", sublabel: "term -> [(id, tf)]", x: 592, y: 48, width: 168, treatment: "store", tag: "GIN" },
+    { id: "score", label: "BM25 Scorer", sublabel: "IDF * sat(tf, k1, b)", x: 592, y: 184, width: 168, treatment: "focal", tag: "BM25" },
+    { id: "top", label: "Top-K Lexical", sublabel: "Exact match pool", x: 864, y: 184, width: 160, treatment: "backend", tag: "TOP-K" }
+  ]}
+  edges={[
+    { id: "e1", from: "doc", to: "tok", label: "NORMALIZE" },
+    { id: "e2", from: "tok", to: "inv", label: "POSTINGS", kind: "primary" },
+    { id: "e3", from: "inv", to: "score", label: "FETCH POOL", kind: "primary" },
+    { id: "e4", from: "score", to: "top", label: "SORT DESC" }
+  ]}
+  steps={[
+    {
+      title: "១. Normalization & Bilingual Tokenization",
+      description: "រក្សា Alphanumeric codes (e-4092) និងបំបែកពាក្យខ្មែរគ្មានដកឃ្លាទៅជា Substrings / Character 3-grams ដើម្បីចៀសវាងការបរាជ័យពេល Split តាមដកឃ្លា។",
+      activeNodes: ["doc", "tok"],
+      activeEdges: ["e1"],
+      badge: "Step 1 · Tokenize"
+    },
+    {
+      title: "២. Inverted Index Lookup",
+      description: "ជំនួសការស្កេនគ្រប់ជួរ ប្រព័ន្ធមើលតែ Posting List របស់ពាក្យកម្រ (E-4092 មានតែ ៣ Chunks ក្នុង 1M)។",
+      activeNodes: ["tok", "inv"],
+      activeEdges: ["e2"],
+      badge: "Step 2 · Posting Lists"
+    },
+    {
+      title: "៣. គណនា BM25 Score ជាមួយ k1 និង b",
+      description: "k1 ទប់ស្កាត់ពាក្យដដែលៗ (Spamming), b ដាក់ពិន័យឯកសារវែងពេកធៀបនឹង avgdl។",
+      activeNodes: ["inv", "score"],
+      activeEdges: ["e3"],
+      badge: "Step 3 · Scoring"
+    },
+    {
+      title: "៤. ត្រឡប់ Lexical Candidates",
+      description: "ផ្តល់ Top-30 chunks ទៅឱ្យ Reciprocal Rank Fusion (Lesson 8.2)។",
+      activeNodes: ["score", "top"],
+      activeEdges: ["e4"],
+      badge: "Step 4 · Top-K"
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+រូបមន្ត BM25 សម្រាប់ Query $Q$ និង Chunk $D$៖
+
+$$\text{BM25}(D, Q) = \sum_{t \in Q} \text{IDF}(t) \cdot \frac{f(t, D) \cdot (k_1 + 1)}{f(t, D) + k_1 \cdot \left(1 - b + b \cdot \frac{|D|}{\text{avgdl}}\right)}$$
+
+- **$k_1 \in [1.2, 2.0]$ (Term Saturation)**: ការឃើញពាក្យ `"refund"` ៣ ដងល្អជាង ១ ដង ប៉ុន្តែ ៥០ ដងមិនល្អជាង ៥ ដងទេ ព្រោះពិន្ទុជាប់ព្រំដែនអតិបរមា $k_1 + 1$។
+- **$b \in [0, 1]$ (Length Penalty)**: សម្រាប់ Chunk size ស្មើគ្នា (ឧ. 300 tokens) កំណត់ `b = 0.75`; សម្រាប់ចំណងជើងខ្លីៗ ៣–៥ ពាក្យ កំណត់ `b = 0.2`។
+- **បញ្ហាភាសាខ្មែរ (Zero-Space Segmentation)**: PostgreSQL `simple` dictionary បំបែកពាក្យតែតាម Space ប៉ុណ្ណោះ ដូច្នេះប្រយោគខ្មែរវែងត្រូវបានរាប់ជា ១ Token! ដំណោះស្រាយគឺប្រើ **Character 3-grams / `pg_trgm`** ឬ **Khmer word segmenter** (ដូចជា `khmernltk` / ICU) មុនពេលបង្កើត `tsvector` ឬ BM25 index។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **`rank-bm25`** (`BM25Okapi`) / **`bm25s`**: Fast in-memory BM25 សម្រាប់ Prototypes, Unit evaluation និង Corpus ក្រោម 200K chunks។
+- **PostgreSQL `tsvector` + `GIN` + `websearch_to_tsquery` + `pg_trgm`**: Primary database FTS (មិនចាំបាច់បន្ថែម Elasticsearch ឡើយសម្រាប់ $\le 5\text{M}$ chunks)។
+
+---
+
+## 6. ការដំឡើង និងបរិស្ថានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+uv init bm25-lab --python 3.12
+cd bm25-lab
+uv add rank-bm25 pydantic pytest
+```
+
+*PostgreSQL Production DDL សម្រាប់ Hybrid FTS + Trigram Khmer:*
+
+```sql
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+
+ALTER TABLE document_chunks
+    ADD COLUMN IF NOT EXISTS search_tokens TEXT,
+    ADD COLUMN IF NOT EXISTS content_tsv tsvector
+        GENERATED ALWAYS AS (to_tsvector('simple', coalesce(search_tokens, content))) STORED;
+
+CREATE INDEX IF NOT EXISTS idx_chunks_tsv_gin ON document_chunks USING gin (content_tsv);
+CREATE INDEX IF NOT EXISTS idx_chunks_content_trgm ON document_chunks USING gin (content gin_trgm_ops);
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+កូដខាងក្រោមអនុវត្ត Bilingual Tokenizer (រក្សា Alphanumeric code ដូចជា `e-4092`, `http-503` + Khmer character 3-grams) រួមជាមួយ `BM25Okapi` ពិតប្រាកដ៖
+
+```python
+from __future__ import annotations
+
+import re
+import unicodedata
+from dataclasses import dataclass
+from pydantic import BaseModel
+from rank_bm25 import BM25Okapi
+
+
+class LexicalHit(BaseModel):
+    chunk_id: str
+    score: float
+    text: str
+
+
+def tokenize_khmer_english(text: str) -> list[str]:
+    """Tokenize mixed English/alphanumeric IDs and Khmer script via character 3-grams."""
+    normalized = unicodedata.normalize("NFKC", text).lower()
+    tokens = re.findall(r"[a-z0-9]+(?:[-_.][a-z0-9]+)*", normalized)
+    for kh_block in re.findall(r"[\u1780-\u17FF]+", normalized):
+        if len(kh_block) <= 3:
+            tokens.append(kh_block)
+        else:
+            tokens.extend(kh_block[i : i + 3] for i in range(len(kh_block) - 2))
+    return tokens
+
+
+@dataclass
+class BilingualBM25Retriever:
+    chunk_ids: list[str]
+    texts: list[str]
+    _bm25: BM25Okapi
+
+    @classmethod
+    def from_chunks(cls, items: list[tuple[str, str]]) -> BilingualBM25Retriever:
+        chunk_ids = [cid for cid, _ in items]
+        texts = [txt for _, txt in items]
+        corpus_tokens = [tokenize_khmer_english(txt) for txt in texts]
+        return cls(chunk_ids=chunk_ids, texts=texts, _bm25=BM25Okapi(corpus_tokens, k1=1.5, b=0.75))
+
+    def search(self, query: str, top_k: int = 5) -> list[LexicalHit]:
+        q_tokens = tokenize_khmer_english(query)
+        if not q_tokens:
+            return []
+        scores = self._bm25.get_scores(q_tokens)
+        ranked = sorted(range(len(scores)), key=lambda i: float(scores[i]), reverse=True)[:top_k]
+        return [
+            LexicalHit(chunk_id=self.chunk_ids[i], score=round(float(scores[i]), 4), text=self.texts[i])
+            for i in ranked
+            if scores[i] > 0
+        ]
+
+
+if __name__ == "__main__":
+    retriever = BilingualBM25Retriever.from_chunks([
+        ("c1", "Error E-4092 occurs when pgvector halfvec dimension mismatches model output."),
+        ("c2", "Error E-4091 occurs when Redis connection pool times out."),
+        ("c3", "គោលការណ៍ឈប់សម្រាកប្រចាំឆ្នាំ ១៨ ថ្ងៃ និងការស្នើសុំឈប់សម្រាកឈឺ។"),
+        ("c4", "ការកំណត់ហេតុប្រតិបត្តិការ FastAPI និងការត្រួតពិនិត្យ JWT token។"),
+    ])
+    print("EN Error Code Query:", retriever.search("How to fix E-4092?", top_k=2))
+    print("KM Query:", retriever.search("ច្បាប់ឈប់សម្រាកប្រចាំឆ្នាំ", top_k=2))
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run python bm25_retriever.py
+```
+
+*Illustrative Output:*
+
+```text
+EN Error Code Query: [LexicalHit(chunk_id='c1', score=..., text='Error E-4092 occurs when pgvector halfvec dimension mismatches model output.')]
+KM Query: [LexicalHit(chunk_id='c3', score=..., text='គោលការណ៍ឈប់សម្រាកប្រចាំឆ្នាំ ១៨ ថ្ងៃ និងការស្នើសុំឈប់សម្រាកឈឺ។')]
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+# test_bm25_retriever.py
+from bm25_retriever import BilingualBM25Retriever, tokenize_khmer_english
+
+
+def test_khmer_3gram_tokenizer_splits_without_spaces() -> None:
+    tokens = tokenize_khmer_english("ឈប់សម្រាក Error E-4092")
+    assert "e-4092" in tokens
+    assert len([t for t in tokens if "\u1780" <= t[0] <= "\u17ff"]) >= 3
+
+
+def test_exact_error_code_beats_near_code() -> None:
+    r = BilingualBM25Retriever.from_chunks([
+        ("c1", "Error E-4091 connection reset"),
+        ("c2", "Error E-4092 dimension mismatch"),
+        ("c3", "General system error guide"),
+    ])
+    hits = r.search("E-4092", top_k=1)
+    assert len(hits) == 1
+    assert hits[0].chunk_id == "c2"
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **បាត់ Dash/Hyphen ពេល Tokenize (`E-4092` -> `e` និង `4092`)**: Regex `\w+` បំបែកនៅត្រង់សញ្ញា `-`, ធ្វើឱ្យ `E-4092` ច្រឡំជាមួយឯកសារដែលមានលេខ `4092` កន្លែងផ្សេង។ ត្រូវប្រើ pattern `[a-z0-9]+(?:[-_.][a-z0-9]+)*`។
+2. **PostgreSQL `to_tsvector('english', khmer_text)` ធ្វើឱ្យអក្សរខ្មែរខូច/ទទេ**: ប្រើ `'simple'` config បូកជាមួយ Khmer segmentation ឬ `pg_trgm` ជានិច្ច។
+3. **យក Empty query (`scores == 0`) មកដាក់ក្នុង RRF**: បើ `BM25` ត្រឡប់ score `0.0` គ្រប់ជួរ, `sorted(...)` នឹងយកលំដាប់ Row ដើមមកចូល RRF! ត្រូវ Filter `if scores[i] > 0` ជានិច្ច។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **PostgreSQL `websearch_to_tsquery`**: កុំយក User raw text បញ្ចូល `to_tsquery()` ផ្ទាល់ ព្រោះសញ្ញា `&`, `|`, `!` ឬ syntax error នឹងបង្ក SQL runtime error! `websearch_to_tsquery()` ការពារ Syntax error ពី Hostile user input ដោយស្វ័យប្រវត្តិ (Poka-Yoke)។
+- **Scale**: PostgreSQL GIN `tsvector` អាចបម្រើការងារបានលឿន ($\lt 15\text{ ms}$) រហូតដល់ 5M+ chunks បើភ្ជាប់ជាមួយ `WHERE tenant_id = ...`។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. កែប្រែ `BilingualBM25Retriever` ដើម្បីផ្តល់ទម្ងន់ទ្វេដង (`2x`) ដល់ពាក្យដែលមាននៅក្នុង **ចំណងជើង (`title`)** ធៀបនឹង `body` (BM25F field boosting)។
+2. សាកល្បងកំណត់ `b=0.0` vs `b=0.75` នៅពេល Corpus មាន Chunk ខ្លី (១០ ពាក្យ) និង Chunk វែង (៤០០ ពាក្យ)។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    - **Field Boosting ងាយស្រួលបំផុតក្នុង `BM25Okapi` / `tsvector`**:
+      - ក្នុង Python: បន្ថែម `tokenize(title) * 2 + tokenize(body)` មុនបង្កើត Index (ឬប្រើ `setweight(to_tsvector('simple', title), 'A') || setweight(to_tsvector('simple', body), 'B')` ក្នុង PostgreSQL `ts_rank_cd`)។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="08-retrieval-reranking/bm25-and-lexical-retrieval"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជា BM25 ប្រើ Parameter k1 ជំនួសឱ្យការយក Term Frequency (tf) មកគុណត្រង់ៗដូច TF-IDF ធម្មតា?",
+      options: [
+        "ដើម្បីបង្កើនល្បឿន Tokenization ឱ្យលឿនជាង 10 ដង",
+        "ដើម្បីកំណត់ Term Saturation កុំឱ្យឯកសារដែលសរសេរពាក្យដដែលៗ 50 ដងឈ្នះដាច់ឯកសារដែលនិយាយចំគោលដៅ",
+        "ដើម្បីបម្លែង BM25 ទៅជា Dense Embedding Vector",
+        "ដើម្បីលុបពាក្យកម្រចេញពី Inverted Index"
+      ],
+      correctIndex: 1,
+      explanation: "k1 ធ្វើឱ្យឥទ្ធិពលនៃ tf កើនឡើងយឺតៗហើយជាប់កម្រិតអតិបរមា k1 + 1 ដែលការពារបញ្ហា Keyword Stuffing។"
+    },
+    {
+      id: "q2",
+      prompt: "ប្រសិនបើឯកសារទាំងអស់ជា 'ចំណងជើងផលិតផលខ្លីៗ' (3–5 ពាក្យ) ហើយមិនចង់ឱ្យប្រវែងកាត់បន្ថយពិន្ទុ តើគួរកំណត់ Parameter b ដូចម្តេច?",
+      options: [
+        "បង្កើន b ឱ្យធំជាង 10.0",
+        "បន្ថយ b មក 0.0 ឬជិត 0 (ឧ. 0.2) ដើម្បីកាត់បន្ថយ Document Length Penalty",
+        "កំណត់ k1 = 0 ជំនួសវិញ",
+        "លុប IDF ចេញពីរូបមន្ត"
+      ],
+      correctIndex: 1,
+      explanation: "Parameter b គ្រប់គ្រងឥទ្ធិពលប្រវែង |D|/avgdl។ ពេល b = 0 ប្រវែងឯកសារមិនត្រូវបានយកមកដាក់ពិន័យឡើយ។"
+    },
+    {
+      id: "q3",
+      prompt: "ក្នុងសេណារីយ៉ូណាដែល BM25 ច្រើនតែរកបានលទ្ធផលត្រឹមត្រូវជាង Dense Vector Search (Cosine Similarity) តែមួយមុខ?",
+      options: [
+        "ការស្វែងរកសំណួរអំពីគំនិតទូទៅដោយប្រើពាក្យន័យដូចឆ្លងភាសា",
+        "ការស្វែងរកកូដកំហុសជាក់លាក់ (ឧ. 'HTTP-503-GW'), លេខកិច្ចសន្យា ឬ SKU ផលិតផល",
+        "ការសង្ខេបអត្ថបទ 20 ទំព័រឱ្យខ្លី",
+        "ការស្វែងរករូបភាពស្រដៀងគ្នា"
+      ],
+      correctIndex: 1,
+      explanation: "Dense Embeddings បង្ហាប់ពាក្យទៅជា Semantic vector ដែលងាយបាត់បង់តួលេខ/លេខកូដជាក់លាក់ ខណៈ BM25 ផ្គូផ្គង Token ដោយផ្ទាល់។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. ហេតុអ្វីមិនអាចបូកពិន្ទុ BM25 (ឧ. 14.2) ជាមួយ Cosine Similarity (ឧ. 0.85) ដោយផ្ទាល់បាន?">
+    ព្រោះពិន្ទុទាំងពីរមាន **Scale ខុសគ្នាទាំងស្រុង**៖ Cosine ស្ថិតក្នុង $[-1, 1]$ ខណៈ BM25 គ្មានព្រំដែនលើថេរទេ $[0, \infty)$។ ការបូកត្រង់ៗនឹងធ្វើឱ្យ BM25 គ្របដណ្តប់ Cosine ទាំងស្រុង។ ដំណោះស្រាយស្តង់ដារគឺ **Reciprocal Rank Fusion (RRF)**។
+  </Accordion>
+  <Accordion title="២. ហេតុអ្វីត្រូវប្រើ `websearch_to_tsquery` ជំនួស `to_tsquery` ក្នុង PostgreSQL?">
+    `to_tsquery` នឹងបោះ Syntax Error ប្រសិនបើអ្នកប្រើប្រាស់វាយ `"error: (404) & timeout!"`។ `websearch_to_tsquery` បកប្រែ User input ដោយសុវត្ថិភាពដូច Search Engine និងការពារ Query crashes។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **BM25** បំពេញចន្លោះរបស់ Dense Search លើលេខកូដ, SKU, មាត្រា និងឈ្មោះជាក់លាក់។
+- សម្រាប់ **ភាសាខ្មែរ**, ប្រើ **Character 3-grams / Word Segmentation + PostgreSQL `'simple'` + `pg_trgm`** ព្រោះ Space-based tokenization មិនដំណើរការលើអក្សរខ្មែរឡើយ។
+- ឯកសារយោង៖ [PostgreSQL Full Text Search Docs](https://www.postgresql.org/docs/current/textsearch.html), [Okapi BM25 Reference](https://en.wikipedia.org/wiki/Okapi_BM25)

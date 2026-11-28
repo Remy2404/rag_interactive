@@ -1,0 +1,5 @@
+[
+  {"chunk_id": "hr-km-1", "tenant_id": "acme", "acl": ["group:hr"], "text": "ឈប់សម្រាកប្រចាំឆ្នាំ ១៨ ថ្ងៃ", "vec": [0.92, 0.31, 0.12]},
+  {"chunk_id": "fin-1", "tenant_id": "acme", "acl": ["group:finance"], "text": "Executive salary report Q1", "vec": [0.99, 0.05, 0.01]},
+  {"chunk_id": "pub-globex", "tenant_id": "globex", "acl": ["public"], "text": "Globex handbook", "vec": [0.98, 0.10, 0.05]}
+]

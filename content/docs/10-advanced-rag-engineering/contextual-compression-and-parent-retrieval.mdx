@@ -1,0 +1,357 @@
+---
+title: 10.2 Contextual Compression & Parent Retrieval
+description: ស្ថាបត្យកម្ម Parent-Child (Small-to-Big) Retrieval ក្នុង PostgreSQL រួមជាមួយ Contextual Compression ដើម្បីរក្សា Precision ពេល Search និង Full Context ពេល Generate។
+---
+
+<LessonProgress
+  lessonId="10-advanced-rag-engineering/contextual-compression-and-parent-retrieval"
+  lessonTitle="Module 10 · Lesson 2: Contextual Compression & Parent Retrieval"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- ពន្យល់ពីបញ្ហាជម្លោះរវាង **Small Chunks** (ល្អសម្រាប់ Embedding precision) និង **Large Context Windows** (ល្អសម្រាប់ LLM reasoning)។
+- អនុវត្ត **Parent-Document / Small-to-Big Retrieval** ក្នុង **PostgreSQL (`parent_sections` + `child_chunks` foreign key)**។
+- បញ្ចូល **Parent Deduplication & Contextual Compression** ដើម្បីកុំឱ្យ Section ដដែលចូល Prompt ៣ ដង និងសន្សំ Tokens។
+- សរសេរ Pytest ផ្ទៀងផ្ទាត់ Parent resolution, Deduplication និង Budget enforcement។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ពេលវិស្វករដាក់ Chunk size `180 tokens`, Vector Search រកចំប្រយោគគោលដៅបានយ៉ាងច្បាស់ ប៉ុន្តែនៅពេលបញ្ជូនទៅ LLM វាបាត់ Heading, តារាងមុន និងលក្ខខណ្ឌលើកលែងនៅកថាខណ្ឌបន្ទាប់! ផ្ទុយទៅវិញ នៅពេលដំឡើង Chunk size ទៅ `1,000 tokens`, Vector Embedding រលាយន័យ (Diluted) ធ្វើឱ្យ Recall ធ្លាក់ចុះ។ **Parent-Document Retrieval** ដោះស្រាយបញ្ហាទាំងពីរ៖ **Embed/Index Small Child Chunks (150–250 tokens)** ហើយ **Return Parent Section (600–900 tokens) ទៅ LLM**។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m10-parent-retrieval"
+  title="ស្ថាបត្យកម្ម Small-to-Big Parent-Child Retrieval + Compression"
+  objective="Search លើ Child Vectors តូចច្បាស់លាស់ រួច Expand ឡើង Parent Section និង Deduplicate មុន Prompt Packing។"
+  origin="SMALL-TO-BIG RAG"
+  nodes={[
+    { id: "child", label: "Child Chunks (180t)", sublabel: "Indexed in pgvector", x: 48, y: 56, treatment: "store", tag: "CHILD" },
+    { id: "match", label: "Vector + FTS Match", sublabel: "Score child hits", x: 304, y: 56, treatment: "focal", tag: "MATCH" },
+    { id: "parent", label: "Parent JOIN & Dedup", sublabel: "Keep max child score", x: 560, y: 56, treatment: "focal", tag: "JOIN" },
+    { id: "pack", label: "Compress & Pack", sublabel: "Clean parent context", x: 816, y: 56, treatment: "backend", tag: "PACK" }
+  ]}
+  edges={[
+    { id: "e1", from: "child", to: "match", label: "TOP-25 CHILD", kind: "primary" },
+    { id: "e2", from: "match", to: "parent", label: "PARENT LOOKUP", kind: "primary" },
+    { id: "e3", from: "parent", to: "pack", label: "TOP-4 PARENTS" }
+  ]}
+  steps={[
+    {
+      title: "១. Embed Child Chunks តូចៗ (150–250 tokens)",
+      description: "Embedding vector នីមួយៗតំណាងឱ្យគំនិតតែ ១ ជាក់លាក់ ទើប Cosine Similarity ខ្ពស់ និងច្បាស់លាស់។",
+      activeNodes: ["child"],
+      activeEdges: [],
+      badge: "Step 1 · High Precision Index"
+    },
+    {
+      title: "២. ស្វែងរក Top-25 Child Hits",
+      description: "Hybrid Search + Reranker រកឃើញ Child chunks ដែលពាក់ព័ន្ធបំផុត (ជួនកាល Child ៣ គ្រាប់មកពី Section តែ ១)។",
+      activeNodes: ["child", "match"],
+      activeEdges: ["e1"],
+      badge: "Step 2 · Fine Retrieval"
+    },
+    {
+      title: "៣. Fetch & Deduplicate Parent Sections",
+      description: "JOIN parent_sections តាម parent_id, ប្រមូលពិន្ទុអតិបរមានៃ Child ក្នុង Parent នីមួយៗ និងកុំដាក់ Parent ដដែល ២ ដង។",
+      activeNodes: ["match", "parent"],
+      activeEdges: ["e2"],
+      badge: "Step 3 · Context Expansion"
+    },
+    {
+      title: "៤. Contextual Compression & Token Guard",
+      description: "បើ Parent ណាធំពេក អនុវត្ត Sentence-window trimming ឬ Budget truncation មុនបញ្ជូនទៅ OpenRouter LLM។",
+      activeNodes: ["parent", "pack"],
+      activeEdges: ["e3"],
+      badge: "Step 4 · Final Context"
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+### Schema Design ក្នុង PostgreSQL (Zero Extra Storage Engine!)
+ជំនួសឱ្យការប្រើ Multi-store (Redis `InMemoryByteStore` + Qdrant ដូច Tutorial ចាស់ៗ), PostgreSQL អាចផ្ទុក Parent និង Child ក្នុង **ACID Relational Schema** តែមួយ៖
+- `parent_sections (id, doc_id, tenant_id, heading_path, full_text, token_count)`
+- `child_chunks (id, parent_id REFERENCES parent_sections(id) ON DELETE CASCADE, tenant_id, text, embedding halfvec(1024))`
+
+ពេលលុប `doc_id` ឬ Parent, `ON DELETE CASCADE` លុប Child vectors ទាំងអស់ដោយស្វ័យប្រវត្តិ (គ្មាន Ghost Chunks!)។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **PostgreSQL Foreign Keys + `DISTINCT ON` / `GROUP BY` Aggregate**: ដំណើរការ Parent-child expansion ក្នុង SQL query តែមួយ (`MAX(similarity)` ក្នុងមួយ `parent_id`)។
+- **Docling HybridChunker** (Module 05): បង្កើត Child chunks ដោយរក្សា `heading_path` សម្រាប់ភ្ជាប់ទៅ Parent Section។
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+uv init parent-retrieval-lab --python 3.12
+cd parent-retrieval-lab
+uv add pydantic pytest
+```
+
+*PostgreSQL Production SQL សម្រាប់ Small-to-Big Retrieval:*
+
+```sql
+WITH top_children AS (
+    SELECT
+        c.parent_id,
+        1 - (c.embedding <=> CAST(:q AS halfvec)) AS sim
+    FROM child_chunks c
+    WHERE c.tenant_id = :tenant_id
+    ORDER BY c.embedding <=> CAST(:q AS halfvec) ASC
+    LIMIT 25
+),
+ranked_parents AS (
+    SELECT parent_id, MAX(sim) AS max_sim, COUNT(*) AS matched_children
+    FROM top_children
+    GROUP BY parent_id
+)
+SELECT p.id, p.heading_path, p.full_text, rp.max_sim, rp.matched_children
+FROM ranked_parents rp
+JOIN parent_sections p ON p.id = rp.parent_id
+ORDER BY rp.max_sim DESC, rp.matched_children DESC
+LIMIT :top_parents;
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Sequence
+from pydantic import BaseModel
+
+
+class ParentSection(BaseModel):
+    parent_id: str
+    doc_id: str
+    heading_path: str
+    full_text: str
+
+
+class ChildHit(BaseModel):
+    child_id: str
+    parent_id: str
+    score: float
+    snippet: str
+
+
+class ResolvedParent(BaseModel):
+    parent_id: str
+    heading_path: str
+    score: float
+    matched_children: int
+    context_text: str
+
+
+def resolve_and_dedup_parents(
+    child_hits: Sequence[ChildHit],
+    parent_store: dict[str, ParentSection],
+    top_parents: int = 4,
+    max_words_per_parent: int = 250,
+) -> list[ResolvedParent]:
+    """Aggregate child hits by parent_id, keeping best score and avoiding duplicate parent injection."""
+    best_score: dict[str, float] = {}
+    hit_counts: dict[str, int] = {}
+
+    for hit in child_hits:
+        if hit.parent_id not in parent_store:
+            continue
+        prev = best_score.get(hit.parent_id, -1.0)
+        if hit.score > prev:
+            best_score[hit.parent_id] = hit.score
+        hit_counts[hit.parent_id] = hit_counts.get(hit.parent_id, 0) + 1
+
+    ranked_ids = sorted(
+        best_score.keys(),
+        key=lambda pid: (best_score[pid], hit_counts[pid]),
+        reverse=True,
+    )[:top_parents]
+
+    resolved: list[ResolvedParent] = []
+    for pid in ranked_ids:
+        sec = parent_store[pid]
+        words = sec.full_text.split()
+        trimmed = " ".join(words[:max_words_per_parent]) + (" ..." if len(words) > max_words_per_parent else "")
+        resolved.append(
+            ResolvedParent(
+                parent_id=pid,
+                heading_path=sec.heading_path,
+                score=round(best_score[pid], 4),
+                matched_children=hit_counts[pid],
+                context_text=f"[{sec.heading_path}] {trimmed}",
+            )
+        )
+    return resolved
+
+
+if __name__ == "__main__":
+    parents = {
+        "sec-leave": ParentSection(
+            parent_id="sec-leave",
+            doc_id="hr-2026",
+            heading_path="HR Policy > 4.2 Annual Leave",
+            full_text=(
+                "Full-time employees accrue 18 paid leave days per year. "
+                "Carry-over is capped at 5 days into Q1. Contractors are excluded."
+            ),
+        ),
+        "sec-vpn": ParentSection(
+            parent_id="sec-vpn",
+            doc_id="it-2026",
+            heading_path="IT Security > VPN",
+            full_text="Install WireGuard and enforce MFA hardware keys.",
+        ),
+    }
+    hits = [
+        ChildHit(child_id="c1", parent_id="sec-leave", score=0.91, snippet="18 paid leave days"),
+        ChildHit(child_id="c2", parent_id="sec-leave", score=0.85, snippet="Contractors are excluded"),
+        ChildHit(child_id="c3", parent_id="sec-vpn", score=0.60, snippet="WireGuard MFA"),
+    ]
+    for item in resolve_and_dedup_parents(hits, parents, top_parents=3):
+        print(item.model_dump())
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run python parent_retrieval.py
+```
+
+*Illustrative Output:*
+```text
+{'parent_id': 'sec-leave', 'heading_path': 'HR Policy > 4.2 Annual Leave', 'score': 0.91, 'matched_children': 2, 'context_text': '[HR Policy > 4.2 Annual Leave] Full-time employees accrue 18 paid leave days per year. Carry-over is capped at 5 days into Q1. Contractors are excluded.'}
+{'parent_id': 'sec-vpn', 'heading_path': 'IT Security > VPN', 'score': 0.6, 'matched_children': 1, 'context_text': '[IT Security > VPN] Install WireGuard and enforce MFA hardware keys.'}
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+# test_parent_retrieval.py
+from parent_retrieval import ChildHit, ParentSection, resolve_and_dedup_parents
+
+
+def test_deduplicates_multiple_child_hits_from_same_parent() -> None:
+    parents = {
+        "p1": ParentSection(parent_id="p1", doc_id="d1", heading_path="Sec 1", full_text="Full context with exception."),
+    }
+    hits = [
+        ChildHit(child_id="c1", parent_id="p1", score=0.80, snippet="Full context"),
+        ChildHit(child_id="c2", parent_id="p1", score=0.92, snippet="with exception"),
+    ]
+    out = resolve_and_dedup_parents(hits, parents, top_parents=3)
+    assert len(out) == 1
+    assert out[0].score == 0.92
+    assert out[0].matched_children == 2
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **បញ្ចូល Parent Section ដដែល ៣ ដងទៅ LLM**: កើតឡើងនៅពេល Query ត្រូវនឹង Child ៣ គ្រាប់ក្នុង Section តែមួយ។ ត្រូវ Group/Deduplicate តាម `parent_id` ជានិច្ច។
+2. **Parent Document ធំពេក (ឧ. ១ ទំព័រ Web = 5,000 tokens)**: ការទាញ Whole document មកធ្វើ Parent បំផ្លាញ Context budget! Parent section គួរជា Heading-level section (`600–900 tokens`) មិនមែន Document ទាំងមូល 50 ទំព័រទេ។
+3. **Orphaned Child Rows**: ពេលប្រើ `Redis/ByteStore` ដាច់ដោយឡែកពី Vector DB, ការលុប Parent អាចភ្លេចលុប Child។ ការប្រើ PostgreSQL `ON DELETE CASCADE` ការពារបញ្ហានេះ។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **ACL Parity on Both Tables**: ដាក់ `tenant_id` នៅលើ **ទាំង `child_chunks` និង `parent_sections`** ហើយ Enforce filter លើ Query ទាំងពីរ។
+- **Storage Trade-off**: Parent texts ផ្ទុកក្នុង PostgreSQL TOAST (compressed on disk) មិនប៉ះពាល់ HNSW RAM index ឡើយ។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. បន្ថែម `min_score: float = 0.45` threshold filter ទៅក្នុង `resolve_and_dedup_parents` មុនពេល Return parents។
+2. គណនា Token savings នៅពេល Child ៣ គ្រាប់ក្នុង Parent `p1` (700 tokens) ត្រូវបាន Deduplicate មកសល់ `p1` តែ ១ ដងធៀបនឹងការដាក់ Parent ៣ ដង (2,100 tokens)។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    - Deduplication សន្សំបាន $1,400$ tokens ($66.7\%$) សម្រាប់ Section តែ ១ នោះ ហើយទុកកន្លែងសម្រាប់ Section ផ្សេងទៀតចូល Context។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="10-advanced-rag-engineering/contextual-compression-and-parent-retrieval"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជា Parent-Child (Small-to-Big) Retrieval ប្រើ Child Chunks តូចៗសម្រាប់ Vector Index ប៉ុន្តែប្រើ Parent Sections ធំជាងសម្រាប់ LLM?",
+      options: [
+        "ដើម្បីឱ្យ Embedding Vector ផ្តោតលើអត្ថន័យជាក់លាក់ (High Retrieval Precision) ខណៈ LLM ទទួលបានបរិបទពេញលេញ (Full Section Context)",
+        "ព្រោះ pgvector មិនអាចផ្ទុកអត្ថបទវែងបានទេ",
+        "ដើម្បីលុប Metadata ចេញពី Database",
+        "ដើម្បីកាត់បន្ថយ Embedding Dimension"
+      ],
+      correctIndex: 0,
+      explanation: "Chunk តូច (150-250 tokens) កាត់បន្ថយ Semantic dilution ពេល Search រីឯ Parent (600-900 tokens) ការពារការដាច់លក្ខខណ្ឌលើកលែងពេល Generate។"
+    },
+    {
+      id: "q2",
+      prompt: "ប្រសិនបើ Child ៣ គ្រាប់ដែលមាន parent_id ដូចគ្នាជាប់ក្នុង Top-10 Child Hits តើ Backend គួរធ្វើអ្វីមុនបញ្ជូនទៅ LLM?",
+      options: [
+        "បញ្ជូន Parent Text ដដែល ៣ ដងទៅ LLM",
+        "Deduplicate តាម parent_id រក្សាពិន្ទុខ្ពស់បំផុត (ឬ Count) ហើយបញ្ជូន Parent តែ ១ ដង",
+        "លុប Parent នោះចោលទាំងស្រុង",
+        "បង្ខំឱ្យ Reranker រត់លើ Parent 100 ដង"
+      ],
+      correctIndex: 1,
+      explanation: "ការ Deduplicate តាម parent_id កាត់បន្ថយ Token waste និងរក្សាកន្លែងសម្រាប់ Parent ពាក់ព័ន្ធផ្សេងទៀត។"
+    },
+    {
+      id: "q3",
+      prompt: "តើ PostgreSQL Schema បែបណាដែលងាយស្រួល និងសុវត្ថិភាពបំផុតសម្រាប់ Parent-Child Storage?",
+      options: [
+        "រក្សាទុកក្នុង ២ ប្រព័ន្ធដាច់គ្នាដោយគ្មាន Foreign Key",
+        "parent_sections + child_chunks ភ្ជាប់ដោយ Foreign Key ON DELETE CASCADE",
+        "រក្សា Parent ក្នុង CSV files លើ Laptop",
+        "មិនបាច់រក្សា Parent ID ទេ"
+      ],
+      correctIndex: 1,
+      explanation: "Foreign Key + ON DELETE CASCADE ធានា ACID consistency និងគ្មាន Orphaned child vectors ពេលកែប្រែ ឬលុបឯកសារ។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើ Parent-Child Retrieval ជំនួស Cross-Encoder Reranking បានទេ?">
+    **មិនជំនួសទេ — វាបំពេញឱ្យគ្នា!** អ្នកអាច Search Child Top-40, Rerank Child/Parent snippets ឬ Deduplicate Parents រួច Rerank Parent sections មក Top-4 មុន Context Compression។
+  </Accordion>
+  <Accordion title="២. តើទំហំ Parent Section គួរធំប៉ុណ្ណា?">
+    ជាទូទៅ **600–900 tokens** (Heading section level) គឺសមស្របបំផុត។ កុំយក Whole PDF 50 ទំព័រធ្វើជា Parent ព្រោះវានឹងបំពេញ Context Window ភ្លាមៗ។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **Small-to-Big Parent Retrieval** ដោះស្រាយជម្លោះរវាង Retrieval Precision និង Generation Context Completeness។
+- **PostgreSQL Foreign Keys (`parent_sections` -> `child_chunks`)** ផ្តល់ Single-Query JOIN + `ON DELETE CASCADE` ដោយគ្មាន Infrastructure បន្ថែម។
+- ឯកសារយោង៖ [LangChain ParentDocumentRetriever Concepts](https://python.langchain.com/docs/how_to/parent_document_retriever/)

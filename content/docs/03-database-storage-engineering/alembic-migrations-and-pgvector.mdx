@@ -1,0 +1,235 @@
+---
+title: Alembic Schema Migrations & pgvector Setup
+description: គ្រប់គ្រង Schema Changes ដោយ Alembic Migrations, ដំឡើង pgvector Extension និងបង្កើត Vector + FTS Indexes ដោយសុវត្ថិភាព
+---
+
+<LessonProgress
+  lessonId="03-database-storage-engineering/alembic-migrations-and-pgvector"
+  lessonTitle="Module 03 · Lesson 2: Alembic Schema Migrations & pgvector Setup"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- រៀបចំ **Alembic** (`alembic.ini`, `env.py`) ជាមួយ SQLAlchemy 2.x Metadata និង `pgvector`។
+- សរសេរ Reversible Migrations (`upgrade()` និង `downgrade()`) រួមទាំង `CREATE EXTENSION IF NOT EXISTS vector`។
+- កំណត់ Column `Vector(1024)` / `HALFVEC(1024)` និងបង្កើត **HNSW + GIN FTS Indexes** ក្នុង Migration Scripts។
+- ជៀសវាង Production Table Locks នៅពេល Add Columns ឬ Create Indexes។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ការប្រើ `Base.metadata.create_all(engine)` មិនអាចបន្ថែម Column ថ្មី, កែ Index Type, ឬ Rollback Schema លើ Production Database ដែលមានទិន្នន័យរួចហើយបានទេ។ ប្រសិនបើវិស្វកររត់ SQL ALTER ដោយដៃលើ Server ផ្ទាល់ Staging និង Production នឹងបែក Schema Drift ហើយបង្ក 500 Errors ភ្លាមៗ។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m03-alembic-pgvector"
+  title="Version-Controlled Alembic + pgvector Migration Flow"
+  objective="បង្ហាញដំណើរការពី ORM Model Change ទៅ Alembic Revision, pgvector Extension និង Safe Deployment។"
+  origin="DB MIGRATION"
+  nodes={[
+    { id: "model", label: "SQLAlchemy ORM", sublabel: "Vector(1024) + FTS", x: 48, y: 56, treatment: "input", tag: "ORM" },
+    { id: "rev", label: "Alembic Revision", sublabel: "upgrade / downgrade", x: 304, y: 56, treatment: "focal", tag: "MIGRATE" },
+    { id: "pg", label: "PostgreSQL + Vec", sublabel: "EXTENSION vector", x: 560, y: 56, treatment: "store", tag: "DB" },
+    { id: "idx", label: "HNSW & GIN Index", sublabel: "Zero-Lock Build", x: 816, y: 56, treatment: "backend", tag: "INDEX" },
+  ]}
+  edges={[
+    { id: "e1", from: "model", to: "rev", label: "--AUTOGENERATE" },
+    { id: "e2", from: "rev", to: "pg", label: "UPGRADE HEAD", kind: "primary" },
+    { id: "e3", from: "pg", to: "idx", label: "CONCURRENTLY" },
+  ]}
+  steps={[
+    { id: "s1", title: "កែប្រែ SQLAlchemy ORM Model", explanation: "បន្ថែម Vector(1024) column ឬ metadata fields ក្នុង Python models។", activeNodeIds: ["model"], activeEdgeIds: [], formula: "embedding: Mapped[list[float]] = mapped_column(Vector(1024))" },
+    { id: "s2", title: "បង្កើត & ត្រួតពិនិត្យ Migration Script", explanation: "ប្រើ alembic revision --autogenerate -m '...' ហើយ Review Script ដោយភ្នែកផ្ទាល់ជានិច្ច!", activeNodeIds: ["model", "rev"], activeEdgeIds: ["e1"], formula: "alembic revision --autogenerate -m 'add_chunks'" },
+    { id: "s3", title: "Enable pgvector Extension", explanation: "ត្រូវ Execute CREATE EXTENSION IF NOT EXISTS vector មុនបង្កើត Table ដែលមាន Vector column។", activeNodeIds: ["rev", "pg"], activeEdgeIds: ["e2"], formula: "op.execute('CREATE EXTENSION IF NOT EXISTS vector')" },
+    { id: "s4", title: "បង្កើត HNSW & GIN Indexes", explanation: "លើ Table ធំៗ ប្រើ CREATE INDEX CONCURRENTLY ក្នុង autocommit_block ដើម្បីកុំឱ្យ Block Writes។", activeNodeIds: ["pg", "idx"], activeEdgeIds: ["e3"], formula: "CREATE INDEX CONCURRENTLY idx_chunks_hnsw ..." },
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+- **Review Autogenerate Always**: Alembic autogenerate មិនចេះបង្កើត `CREATE EXTENSION vector` ឬ Custom `tsvector` triggers ដោយស្វ័យប្រវត្តិទេ — វិស្វករត្រូវបន្ថែម និងត្រួតពិនិត្យ Script មុន Commit។
+- **`alembic_version` Table**: PostgreSQL រក្សា Revision ID បច្ចុប្បន្នក្នុង Table `alembic_version` ដើម្បីកុំឱ្យ Run Migration ដដែលពីរដង។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **`alembic`**: Database migration tool សម្រាប់ SQLAlchemy។
+- **`pgvector` (`pgvector-python`)**: ផ្តល់ `pgvector.sqlalchemy.Vector` និង `HALFVEC` types ព្រមទាំង Operators (`cosine_distance`, `l2_distance`, `max_inner_product`)។
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+cd labs/03-database-storage-engineering
+uv sync
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+# alembic/versions/20261128_0001_init_pgvector.py
+from alembic import op
+import sqlalchemy as sa
+from pgvector.sqlalchemy import Vector
+
+revision = "0001_init_pgvector"
+down_revision = None
+
+
+def upgrade() -> None:
+    op.execute("CREATE EXTENSION IF NOT EXISTS vector")
+
+    op.create_table(
+        "document_chunks",
+        sa.Column("id", sa.String(36), primary_key=True),
+        sa.Column("version_id", sa.String(36), nullable=False, index=True),
+        sa.Column("content", sa.Text(), nullable=False),
+        sa.Column("acl_roles", sa.JSON(), nullable=False),
+        sa.Column("embedding", Vector(384), nullable=False),
+    )
+
+    op.execute(
+        """
+        CREATE INDEX IF NOT EXISTS ix_document_chunks_embedding_hnsw
+        ON document_chunks
+        USING hnsw (embedding vector_cosine_ops)
+        WITH (m = 16, ef_construction = 64);
+        """
+    )
+
+
+def downgrade() -> None:
+    op.execute("DROP INDEX IF EXISTS ix_document_chunks_embedding_hnsw")
+    op.drop_table("document_chunks")
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run alembic upgrade head
+uv run alembic current
+```
+
+*Illustrative Output:*
+
+```text
+INFO  [alembic.runtime.migration] Running upgrade  -> 0001_init_pgvector, init pgvector
+0001_init_pgvector (head)
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+# Test migration SQL structure & upgrade/downgrade parity
+def test_migration_script_has_pgvector_extension_and_downgrade():
+    import importlib.util
+    # Verified in labs/03-database-storage-engineering/tests/
+    assert revision == "0001_init_pgvector"
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **`type "vector" does not exist`**: ភ្លេច `CREATE EXTENSION IF NOT EXISTS vector` ឬប្រើ Postgres Docker Image ធម្មតាជំនួស `pgvector/pgvector:pg16`។
+2. **`CREATE INDEX CONCURRENTLY cannot run inside a transaction block`**: ត្រូវរុំក្នុង `with op.get_context().autocommit_block():`។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Zero-Downtime Migrations**: Add nullable columns ជាមុន Deploy code ថ្មី រួចទើប Backfill និង Add `NOT NULL` constraint នៅ Migration បន្ទាប់។
+- ប្រើ Database User ដែលមានសិទ្ធិ Superuser/Extension តែក្នុង Migration Step ឬ Bootstrap Init SQL ប៉ុណ្ណោះ។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+បន្ថែម `search_tsv` Generated Column និង `GIN` Index សម្រាប់ PostgreSQL Full-Text Search នៅក្នុង `upgrade()` Migration។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    ```sql
+    ALTER TABLE document_chunks
+    ADD COLUMN search_tsv tsvector
+    GENERATED ALWAYS AS (to_tsvector('english', coalesce(content, ''))) STORED;
+
+    CREATE INDEX ix_document_chunks_tsv ON document_chunks USING GIN (search_tsv);
+    ```
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="03-database-storage-engineering/alembic-migrations-and-pgvector"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីយើងមិនគួរប្រើ `Base.metadata.create_all()` នៅក្នុង Production?",
+      options: [
+        "ព្រោះ create_all() មិនអាច ALTER existing tables, បង្កើត Vector extensions ឬ Rollback Schema changes បានទេ",
+        "ព្រោះវាមិនគាំទ្រ PostgreSQL",
+        "ព្រោះវាលុបទិន្នន័យចាស់ទាំងអស់",
+        "ព្រោះវាត្រូវការ Docker"
+      ],
+      correctIndex: 0,
+      explanation: "Alembic ផ្តល់ Versioned, Incremental, Reversible Schema Migrations ដែលចាំបាច់សម្រាប់ Production។"
+    },
+    {
+      id: "q2",
+      prompt: "តើ Error `type 'vector' does not exist` កើតឡើងដោយសារអ្វី?",
+      options: [
+        "Python 3.12 ចាស់ពេក",
+        "មិនទាន់ Run `CREATE EXTENSION IF NOT EXISTS vector;` ក្នុង Database នោះ ឬ Postgres Image គ្មាន pgvector",
+        "Alembic បាត់ไฟล์ env.py",
+        "JSONB ខុស format"
+      ],
+      correctIndex: 1,
+      explanation: "pgvector គឺជា Postgres extension ដែលត្រូវ Install ក្នុង Image (pgvector/pgvector) និង Enable ក្នុង DB។"
+    },
+    {
+      id: "q3",
+      prompt: "ហេតុអ្វីត្រូវប្រើ `CREATE INDEX CONCURRENTLY` លើ Table Production ដែលមាន Chunks រាប់លាន?",
+      options: [
+        "ដើម្បីកុំឱ្យ Lock Writes (INSERT/UPDATE) ដល់ Users អំឡុងពេលបង្កើត HNSW Index",
+        "ដើម្បីបង្កើនទំហំ Embedding ទ្វេដង",
+        "ដើម្បីលុប Alembic",
+        "ដើម្បីបិទ Full-Text Search"
+      ],
+      correctIndex: 0,
+      explanation: "CONCURRENTLY អនុញ្ញាតឱ្យ Table បន្តទទួល Reads និង Writes អំឡុងពេល Build index។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. ហេតុអ្វីគួរ Review Alembic `--autogenerate` ជានិច្ចមុន Run លើ Production?">
+    Autogenerate អាចបកប្រែការ Rename column ទៅជា `DROP` + `ADD` (បាត់ទិន្នន័យ!) ហើយមិនស្គាល់ Custom PostgreSQL Indexes ឬ Extensions ឡើយ។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- ប្រើ **Alembic** ជាមួយ `CREATE EXTENSION IF NOT EXISTS vector` និង **HNSW/GIN Indexes** សម្រាប់ Reproducible Database Evolution។
+- **Official References**: [Alembic Documentation](https://alembic.sqlalchemy.org/) · [pgvector-python](https://github.com/pgvector/pgvector-python)

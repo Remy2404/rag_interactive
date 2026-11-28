@@ -1,0 +1,306 @@
+---
+title: 13.2 TanStack Query, React Hook Form & Zod
+description: ការគ្រប់គ្រង Server State និង Form Validation ជាមួយ TanStack Query, React Hook Form និង Zod Contracts សម្រាប់ RAG API។
+---
+
+<LessonProgress
+  lessonId="13-fullstack-rag-engineering/tanstack-query-forms-and-zod"
+  lessonTitle="Module 13 · Lesson 2: TanStack Query, React Hook Form & Zod"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- សរសេរ **Zod Runtime Contracts** ដែលផ្ទៀងផ្ទាត់ទាំង Form Inputs និង FastAPI JSON Responses នៅ Runtime (Poka-Yoke boundary)។
+- រចនា **TanStack Query (`useQuery`, `useMutation`, `queryKeys` factory)** សម្រាប់ Knowledge Base Documents, Feedback និង Analytics ដោយគ្មាន Stale Cache bugs។
+- ភ្ជាប់ **React Hook Form + `zodResolver`** សម្រាប់ Chat Settings, KB Upload Metadata និង Search Filters ដោយមិន Re-render លើសលប់។
+- សរសេរ TypeScript unit tests ផ្ទៀងផ្ទាត់ Zod schema rejection លើ Hostile inputs។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+TypeScript interfaces (`interface ApiDoc { ... }`) **រលាយបាត់អស់នៅពេល Compile!** នៅពេល Backend FastAPI ប្តូរ Field `chunk_count` ទៅជា `total_chunks` ឬ User វាយ Query ទទេ/វែងលើស 2,000 តួអក្សរ, UI Crash ដោយ `Cannot read properties of undefined` ឬផ្ញើ Request ខូចទៅ Backend។ ការផ្សំ **Zod + React Hook Form + TanStack Query** ចាប់បញ្ហាទាំងនេះនៅ Boundary ភ្លាមៗ។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m13-rhf-tq-zod"
+  title="Data Flow: React Hook Form + Zod -> TanStack Query -> FastAPI"
+  objective="បង្ហាញពីការ Validate Input មុន Submit, Caching/Invalidation តាម Query Keys និង Zod Response Parsing។"
+  origin="TYPED DATA LAYER"
+  nodes={[
+    { id: "rhf", label: "React Hook Form", sublabel: "zodResolver(Input)", x: 48, y: 56, treatment: "input", tag: "FORM" },
+    { id: "tq", label: "TanStack Query", sublabel: "queryKeys + Invalidate", x: 304, y: 56, treatment: "focal", tag: "CACHE" },
+    { id: "client", label: "Typed Fetcher", sublabel: "ResponseSchema.parse", x: 560, y: 56, treatment: "security", tag: "ZOD" },
+    { id: "api", label: "FastAPI Pydantic", sublabel: "Strict OpenAPI JSON", x: 816, y: 56, treatment: "external", tag: "API" }
+  ]}
+  edges={[
+    { id: "e1", from: "rhf", to: "tq", label: "VALID PAYLOAD" },
+    { id: "e2", from: "tq", to: "client", label: "MUTATE / FETCH", kind: "primary" },
+    { id: "e3", from: "client", to: "api", label: "HTTP JSON", kind: "link" }
+  ]}
+  steps={[
+    {
+      title: "១. Form Input Validation ដោយ RHF + Zod",
+      description: "ទប់ស្កាត់ Query ទទេ, ឯកសារ > 25MB ឬ top_k ក្រៅដែនកំណត់ [1..20] មុនពេលផ្ញើ HTTP request។",
+      activeNodes: ["rhf", "tq"],
+      activeEdges: ["e1"],
+      badge: "Step 1 · Input Guard"
+    },
+    {
+      title: "២. Query Key Factory & Optimistic Mutations",
+      description: "ប្រើ Hierarchical queryKeys (['kb', tenantId, 'docs']) ដើម្បីឱ្យ Publish/Delete ធ្វើ invalidateQueries ចំ Tenant បច្ចុប្បន្ន។",
+      activeNodes: ["tq", "client"],
+      activeEdges: ["e2"],
+      badge: "Step 2 · Cache Sync"
+    },
+    {
+      title: "៣. Runtime Output Validation (Poka-Yoke)",
+      description: "Parse FastAPI JSON តាម Zod ResponseSchema ដើម្បីចាប់ Contract drift មុន React component crash។",
+      activeNodes: ["client", "api"],
+      activeEdges: ["e3"],
+      badge: "Step 3 · Output Guard"
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+- **Query Key Factory**: កុំសរសេរ Key ជា String random គ្រប់ទីកន្លែង (`useQuery(['docs'])`) ព្រោះពេល Multi-tenant switch អាចលាយ Cache! ត្រូវរួមបញ្ចូល `tenantId` និង `filters` ក្នុង Key ជានិច្ច៖ `kbKeys.list(tenantId, status)`។
+- **Polling Until Ready**: សម្រាប់ Document Ingestion (Celery background task), TanStack Query ប្រើ `refetchInterval: (query) => (hasProcessingDocs ? 2000 : false)` — ឈប់ Poll ដោយស្វ័យប្រវត្តិពេល Docs ទាំងអស់ `indexed`!
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **`@tanstack/react-query`**: Server-state caching, retry, polling, invalidation។
+- **`react-hook-form` + `@hookform/resolvers/zod` + `zod`**: Uncontrolled high-performance forms + runtime schema types (`z.infer<typeof Schema>`).
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+pnpm add @tanstack/react-query react-hook-form @hookform/resolvers zod
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```ts
+// lib/contracts/rag-schemas.ts
+import { z } from "zod";
+
+export const AskQueryInputSchema = z.object({
+  query: z.string().trim().min(2, "សូមបញ្ចូលសំណួរយ៉ាងតិច ២ តួអក្សរ").max(2000, "សំណួរវែងពេក (អតិបរមា ២០០០)"),
+  topK: z.number().int().min(1).max(20).default(5),
+  language: z.enum(["auto", "km", "en"]).default("auto"),
+});
+export type AskQueryInput = z.infer<typeof AskQueryInputSchema>;
+
+export const KBDocumentSchema = z.object({
+  id: z.string().uuid(),
+  title: z.string().min(1),
+  status: z.enum(["draft", "indexing", "published", "failed"]),
+  chunkCount: z.number().int().nonnegative(),
+  updatedAt: z.string(),
+});
+export type KBDocument = z.infer<typeof KBDocumentSchema>;
+
+export const KBListResponseSchema = z.object({
+  items: z.array(KBDocumentSchema),
+  total: z.number().int().nonnegative(),
+});
+
+export const kbQueryKeys = {
+  all: ["kb"] as const,
+  tenant: (tenantId: string) => [...kbQueryKeys.all, tenantId] as const,
+  list: (tenantId: string, status?: KBDocument["status"]) =>
+    [...kbQueryKeys.tenant(tenantId), "list", status ?? "all"] as const,
+};
+```
+
+```tsx
+// hooks/use-kb-documents.ts
+"use client";
+
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { KBListResponseSchema, kbQueryKeys, type KBDocument } from "@/lib/contracts/rag-schemas";
+
+async function fetchKBDocuments(tenantId: string, status?: KBDocument["status"]) {
+  const params = new URLSearchParams();
+  if (status) params.set("status", status);
+  const res = await fetch(`/api/v1/kb/documents?${params.toString()}`, {
+    credentials: "include",
+  });
+  if (!res.ok) throw new Error(`Failed to fetch KB (${res.status})`);
+  const json = await res.json();
+  return KBListResponseSchema.parse(json);
+}
+
+export function useKBDocuments(tenantId: string, status?: KBDocument["status"]) {
+  return useQuery({
+    queryKey: kbQueryKeys.list(tenantId, status),
+    queryFn: () => fetchKBDocuments(tenantId, status),
+    refetchInterval: (query) => {
+      const items = query.state.data?.items ?? [];
+      return items.some((doc) => doc.status === "indexing") ? 2000 : false;
+    },
+  });
+}
+
+export function usePublishKBDocument(tenantId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (docId: string) => {
+      const res = await fetch(`/api/v1/kb/documents/${docId}/publish`, {
+        method: "POST",
+        credentials: "include",
+      });
+      if (!res.ok) throw new Error("Publish failed");
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: kbQueryKeys.tenant(tenantId) });
+    },
+  });
+}
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```tsx
+// Usage in React Hook Form component:
+const form = useForm<AskQueryInput>({
+  resolver: zodResolver(AskQueryInputSchema),
+  defaultValues: { query: "", topK: 5, language: "auto" },
+});
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```ts
+// tests/rag-schemas.test.ts
+import assert from "node:assert/strict";
+import test from "node:test";
+import { AskQueryInputSchema, KBListResponseSchema, kbQueryKeys } from "../lib/contracts/rag-schemas";
+
+test("AskQueryInputSchema trims whitespace and rejects empty or oversized input", () => {
+  const ok = AskQueryInputSchema.parse({ query: "  គោលការណ៍ HR  " });
+  assert.equal(ok.query, "គោលការណ៍ HR");
+  assert.equal(ok.topK, 5);
+  assert.throws(() => AskQueryInputSchema.parse({ query: "   " }));
+  assert.throws(() => AskQueryInputSchema.parse({ query: "ok", topK: 99 }));
+});
+
+test("KBListResponseSchema detects backend drift and scopes query keys by tenant", () => {
+  assert.throws(() =>
+    KBListResponseSchema.parse({ items: [{ id: "not-a-uuid", title: "X" }], total: 1 })
+  );
+  assert.deepEqual(kbQueryKeys.list("acme", "draft"), ["kb", "acme", "list", "draft"]);
+});
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **ភ្លេចដាក់ `tenantId` ក្នុង `queryKey`**: ពេល User ប្តូរ Workspace, TanStack Query អាចបង្ហាញ KB list ចាស់របស់ Tenant មុន។
+2. **Polling `refetchInterval: 2000` ជាប់រហូតទោះ Docs ចប់ Indexing ហើយ**: បង្ក Traffic spam លើ FastAPI; ប្រើ callback `(query) => hasIndexing ? 2000 : false`។
+3. **ទុកចិត្ត Client Zod validation ដោយមិន Validate នៅ FastAPI**: Frontend validation គឺសម្រាប់ UX; Backend Pydantic validation គឺសម្រាប់ Security (Poka-Yoke)។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **No Tokens in `localStorage`**: ប្រើ `HttpOnly`, `Secure`, `SameSite=Lax` cookies (`credentials: "include"`) ជំនួសឱ្យការទុក JWT ក្នុង `localStorage` ដែលងាយរង XSS។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. បង្កើត `FeedbackSchema` (`messageId: uuid`, `rating: "up" | "down"`, `comment: max(500)`) ដោយប្រើ Zod និងបង្កើត Optimistic update ក្នុង TanStack Query `onMutate`។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    ```ts
+    export const FeedbackInputSchema = z.object({
+      messageId: z.string().uuid(),
+      rating: z.enum(["up", "down"]),
+      comment: z.string().trim().max(500).optional(),
+    });
+    ```
+    ក្នុង `useMutation`: ប្រើ `onMutate` ដើម្បី Update UI rating ភ្លាមៗ និង `onError` ដើម្បី Rollback ប្រសិនបើ API បរាជ័យ។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="13-fullstack-rag-engineering/tanstack-query-forms-and-zod"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជាត្រូវ Parse JSON Response ពី FastAPI ដោយប្រើ Zod Schema ទាំងដែលយើងសរសេរ TypeScript interfaces រួចហើយ?",
+      options: [
+        "ព្រោះ TypeScript interfaces មិនមាននៅ Runtime ឡើយ; Zod ចាប់ Backend Schema Drift មុន Component crash",
+        "ព្រោះ Zod បំប្លែង JSON ទៅជា SQL",
+        "ព្រោះ React មិនគាំទ្រ TypeScript interfaces",
+        "ដើម្បីធ្វើឱ្យ Vector Embeddings ធំជាងមុន"
+      ],
+      correctIndex: 0,
+      explanation: "TypeScript types ត្រូវបានលុបពេល Compile។ Zod ផ្តល់ Runtime Boundary Check ទាំង Input និង Output។"
+    },
+    {
+      id: "q2",
+      prompt: "ក្នុង Multi-Tenant RAG Dashboard ហេតុអ្វី queryKey របស់ TanStack Query ត្រូវតែរួមបញ្ចូល tenantId?",
+      options: [
+        "ដើម្បីឱ្យ Cache បែងចែកដាច់រវាង Tenants មិនឱ្យទិន្នន័យ Tenant ចាស់លេចឡើងពេល Switch workspace",
+        "ដើម្បីបង្កើន Bundle size",
+        "ព្រោះ TanStack Query មិនទទួល Array ទេ",
+        "ដើម្បីលុប Tailwind CSS"
+      ],
+      correctIndex: 0,
+      explanation: "Query key កំណត់ Cache slot ក្នុង TanStack Query — គ្មាន tenantId នាំឱ្យ Cache cross-contamination លើ UI។"
+    },
+    {
+      id: "q3",
+      prompt: "តើវិធីណាដែលត្រឹមត្រូវបំផុតសម្រាប់ Polling ស្ថានភាព Document Indexing (Celery task) ក្នុង TanStack Query?",
+      options: [
+        "ប្រើ while(true) loop ក្នុង useEffect",
+        "ប្រើ refetchInterval callback ដែល Poll តែនៅពេលមាន Document ស្ថិតក្នុង status === 'indexing' ប៉ុណ្ណោះ",
+        "បង្ខំ User ចុច Refresh browser រៀងរាល់ 2 វិនាទី",
+        "បិទ caching ទាំងស្រុង"
+      ],
+      correctIndex: 1,
+      explanation: "Conditional refetchInterval ឈប់ Polling ដោយស្វ័យប្រវត្តិពេល Background jobs ចប់សព្វគ្រប់។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. ហេតុអ្វីប្រើ React Hook Form ជំនួស Controlled useState លើ Forms ធំៗ?">
+    RHF ប្រើ Uncontrolled refs ដោយ Default ដូច្នេះវាមិន Re-render Form ទាំងមូលរាល់ Keystroke ទេ ហើយផ្ដល់ Field-level Zod errors ស្អាត។
+  </Accordion>
+  <Accordion title="២. តើ Zod Validation ជំនួស Backend Pydantic Validation បានទេ?">
+    **មិនបានទេ!** អ្នកវាយប្រហារអាចប្រើ `curl` បញ្ជូន JSON ផ្ទាល់ទៅ FastAPI ដោយរំលង Frontend។ Zod សម្រាប់ UX/Boundary safety, Pydantic សម្រាប់ Security/Data integrity។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **Zod + React Hook Form + TanStack Query (with tenant-scoped `queryKeys`)** បង្កើត Type-safe Frontend Data Layer ដែលគ្មាន Stale Cache ឬ Silent Runtime Crashes។
+- ឯកសារយោង៖ [TanStack Query Docs](https://tanstack.com/query/latest), [React Hook Form + Zod](https://react-hook-form.com/get-started)

@@ -1,0 +1,246 @@
+---
+title: Pytest Unit & Integration Testing for RAG APIs
+description: សរសេរ Pytest Unit & Integration Tests ជាមួយ Fixtures, httpx.MockTransport, FastAPI dependency_overrides និង Edge-Case Coverage
+---
+
+<LessonProgress
+  lessonId="02-python-backend-engineering/pytest-and-backend-testing"
+  lessonTitle="Module 02 · Lesson 4: Pytest Unit & Integration Testing for RAG APIs"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- បែងចែក **Unit Tests** (Pure functions/services), **API Integration Tests** (`TestClient` + `dependency_overrides`) និង **Contract Tests**។
+- ប្រើ **`pytest` Fixtures**, **`monkeypatch`**, និង **`pytest-asyncio`** ដោយស្អាតមិនស្ទួនកូដ។
+- តេស្ត HTTP Clients ដោយ **`httpx.MockTransport`** ដោយមិនបាច់ចំណាយលុយហៅ OpenRouter API ពិតក្នុង CI។
+- គ្រប់គ្រង Edge Cases (Empty input, 422 validation, 404/429 errors, Khmer Unicode)។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ប្រសិនបើ Test Suite របស់អ្នកត្រូវហៅ OpenRouter API ពិតរាល់ពេល `git push`៖
+1. CI យឺត និងចំណាយថវិកា API រាល់ Build។
+2. Tests **Flaky** (ពេលខ្លះ Pass ពេលខ្លះ Fail ព្រោះ Network ឬ LLM Output ប្រែប្រួល)។
+3. ពិបាកតេស្តករណីកម្រដូចជា `429 Rate Limit` ឬ `503 Service Unavailable`។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m02-pytest-pyramid"
+  title="3-Layer Testing Pyramid for RAG Backends"
+  objective="បង្ហាញការប្រើ Pytest Unit Tests, MockTransport និង FastAPI Dependency Overrides ដើម្បីតេស្តប្រព័ន្ធយ៉ាងរហ័ស និង Deterministic។"
+  origin="TESTING FLOW"
+  nodes={[
+    { id: "unit", label: "Unit Tests", sublabel: "Chunker / Citations", x: 48, y: 56, treatment: "input", tag: "UNIT" },
+    { id: "mock", label: "MockTransport", sublabel: "Fake OpenRouter HTTP", x: 304, y: 56, treatment: "external", tag: "MOCK" },
+    { id: "api", label: "FastAPI Overrides", sublabel: "TestClient + Fake Repo", x: 560, y: 56, treatment: "focal", tag: "API" },
+    { id: "ci", label: "CI Gate", sublabel: "uv run pytest", x: 816, y: 56, treatment: "security", tag: "CI" },
+  ]}
+  edges={[
+    { id: "e1", from: "unit", to: "mock", label: "FAST (<1MS)" },
+    { id: "e2", from: "mock", to: "api", label: "INJECT MOCK", kind: "primary" },
+    { id: "e3", from: "api", to: "ci", label: "0 FLAKY TESTS" },
+  ]}
+  steps={[
+    { id: "s1", title: "Pure Unit Tests", explanation: "តេស្ត Validation, Chunking, Citation Regex និង Math ដោយគ្មាន I/O ណាមួយឡើយ។", activeNodeIds: ["unit"], activeEdgeIds: [], formula: "< 1ms per test" },
+    { id: "s2", title: "MockTransport សម្រាប់ External APIs", explanation: "Simulate 200 OK, 429 Rate Limit, SSE streams និង Timeouts ក្នុង Memory។", activeNodeIds: ["unit", "mock"], activeEdgeIds: ["e1"], formula: "AsyncClient(transport=MockTransport(...))" },
+    { id: "s3", title: "FastAPI Dependency Overrides", explanation: "ជំនួស DB/LLM Dependency ក្នុង TestClient ដើម្បីតេស្ត Full HTTP Routing & Error Mapping។", activeNodeIds: ["mock", "api"], activeEdgeIds: ["e2"], formula: "app.dependency_overrides[get_svc] = fake_svc" },
+    { id: "s4", title: "Deterministic CI Gate", explanation: "រត់ uv run pytest រាល់ PR ដោយចំណាយពេលត្រឹមប៉ុន្មានវិនាទី និងគ្មាន API Cost។", activeNodeIds: ["api", "ci"], activeEdgeIds: ["e3"], formula: "100% pass, 0 skipped assertions" },
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+- **AAA Pattern (Arrange-Act-Assert)**: រៀបចំ Test នីមួយៗឱ្យខ្លី និងច្បាស់។
+- **កុំ Mock អ្វីដែលជា Pure Logic**: តេស្ត Pydantic models និង Functions ផ្ទាល់; Mock តែ External I/O Boundaries (OpenRouter HTTP, S3, External webhooks)។
+- **Reset `dependency_overrides`**: តែង Clear `app.dependency_overrides.clear()` ក្រោយ Test ចប់ (ប្រើ `yield` fixture) កុំឱ្យ Leak ទៅ Test បន្ទាប់។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **`pytest` + `pytest-asyncio`**: Test runner និង async test support។
+- **`fastapi.testclient.TestClient`** (ប្រើ `httpx` នៅពីក្រោយ): សម្រាប់ Integration testing លើ FastAPI routes។
+
+---
+
+## 6. ការដំឡើង និងបរិស្ថានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+cd labs/02-python-backend-engineering
+uv sync
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+# tests/test_backend_api.py
+import pytest
+from fastapi.testclient import TestClient
+
+from src.fastapi_app import DomainError, HealthService, create_app, get_health_service
+
+
+class FakeEmptyRepo:
+    def count_published(self) -> int:
+        return 0
+
+
+class FakeBrokenRepo:
+    def count_published(self) -> int:
+        raise DomainError("db_unavailable", "Database unreachable", status_code=503)
+
+
+@pytest.fixture
+def client():
+    app = create_app()
+    yield TestClient(app)
+    app.dependency_overrides.clear()
+
+
+def test_status_with_overridden_repo(client: TestClient):
+    client.app.dependency_overrides[get_health_service] = lambda: HealthService(FakeEmptyRepo())
+    resp = client.get("/api/v1/status")
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "ok", "published_items": 0}
+
+
+def test_domain_error_maps_to_clean_json(client: TestClient):
+    client.app.dependency_overrides[get_health_service] = lambda: HealthService(FakeBrokenRepo())
+    resp = client.get("/api/v1/status")
+    assert resp.status_code == 503
+    body = resp.json()
+    assert body["code"] == "db_unavailable"
+    assert "request_id" in body
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+cd labs/02-python-backend-engineering
+uv run pytest -v
+```
+
+*Illustrative Output:*
+
+```text
+tests/test_backend_api.py::test_status_endpoint_returns_request_id PASSED
+tests/test_backend_api.py::test_status_with_overridden_repo PASSED
+tests/test_backend_api.py::test_domain_error_maps_to_clean_json PASSED
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+Tests ខាងលើអាចរត់ផ្ទាល់នៅក្នុង `labs/02-python-backend-engineering/tests/` ជាមួយ `uv run pytest`។
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **Test Pollution ពី `dependency_overrides`**: បើភ្លេច `app.dependency_overrides.clear()` ក្នុង Fixture teardown Test ក្រោយៗនឹងប្រើ Fake Service ចាស់!
+2. **`RuntimeWarning: coroutine was never awaited`**: ភ្លេចដាក់ `@pytest.mark.asyncio` លើ `async def test_...()`។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+រៀបចំ Test Matrix ២ កម្រិត៖
+- **PR Fast Gate (`< 10s`)**: Unit + MockTransport + Dependency Overrides។
+- **Nightly / Real DB Gate**: Pytest + Docker PostgreSQL (`pgvector`) + Alembic migrations។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+សរសេរ Test ជាមួយ `httpx.MockTransport` ដែលផ្ទៀងផ្ទាត់ថា `OpenRouterGateway.stream_tokens()` មិន Crash នៅពេលទទួល SSE Comment line `: keepalive` និង `[DONE]`។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    ```python
+    @pytest.mark.asyncio
+    async def test_stream_ignores_sse_comments():
+        body = (
+            ": OPENROUTER PROCESSING\n\n"
+            'data: {"choices":[{"delta":{"content":"Hello"}}]}\n\n'
+            "data: [DONE]\n\n"
+        )
+        transport = httpx.MockTransport(lambda _: httpx.Response(200, text=body))
+        async with httpx.AsyncClient(transport=transport) as client:
+            gw = OpenRouterGateway(client, "test")
+            tokens = [t async for t in gw.stream_tokens([ChatMessage(role="user", content="hi")])]
+            assert tokens == ["Hello"]
+    ```
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="02-python-backend-engineering/pytest-and-backend-testing"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីត្រូវហៅ `app.dependency_overrides.clear()` ក្នុង Pytest Fixture teardown?",
+      options: [
+        "ដើម្បីការពារ Fake Dependencies កុំឱ្យ Leak ទៅប៉ះពាល់ Test Cases ផ្សេងទៀត",
+        "ដើម្បីលុប Database Tables",
+        "ដើម្បីបិទ Python interpreter",
+        "ដើម្បីបង្កើន Speed របស់ CPU"
+      ],
+      correctIndex: 0,
+      explanation: "Test isolation ធានាថា Test នីមួយៗឯករាជ្យពីគ្នា និងមិនអាស្រ័យលើលំដាប់រត់។"
+    },
+    {
+      id: "q2",
+      prompt: "តើ `httpx.MockTransport` ជួយអ្វីខ្លះក្នុងការតេស្ត OpenRouter Client?",
+      options: [
+        "អនុញ្ញាតឱ្យ Simulate HTTP Responses (200, 429, 503, SSE) ក្នុង Memory ដោយមិនហៅ Network ពិត",
+        "បង្កើត Real OpenRouter API Key",
+        "ដំឡើង PostgreSQL",
+        "បម្លែង Python ទៅ Docker"
+      ],
+      correctIndex: 0,
+      explanation: "MockTransport តេស្ត HTTP parsing, retries និង error handling ពិតប្រាកដក្នុង Client ដោយគ្មាន Flakiness។"
+    },
+    {
+      id: "q3",
+      prompt: "តើ Error Mapping Test គួរផ្ទៀងផ្ទាត់អ្វីនៅពេល Service បោះ DomainError?",
+      options: [
+        "HTTP Status Code ត្រឹមត្រូវ, Error code JSON ស្អាត និងគ្មាន Internal Stack Trace លេចចេញ",
+        "Python Traceback ពេញលេញត្រូវផ្ញើទៅ Frontend",
+        "HTTP 200 OK ជានិច្ច",
+        "Database password ក្នុង Header"
+      ],
+      correctIndex: 0,
+      explanation: "Clean error contracts ការពារ Security leaks និងជួយ Frontend បង្ហាញ Error message ត្រឹមត្រូវ។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើ Unit Test និង Integration Test ក្នុង FastAPI + RAG ខុសគ្នាដូចម្តេច?">
+    Unit Tests តេស្ត Logic ដាច់ដោយឡែក (Validation, Chunking, RRF math) លឿន ($\lt 1\text{ms}$)។ Integration Tests តេស្តការតភ្ជាប់ឆ្លង Layers (HTTP Router -> Service -> Repository/DB ឬ MockTransport) ដើម្បីផ្ទៀងផ្ទាត់ Contracts។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- ប្រើ **`pytest`**, **`MockTransport`** និង **`app.dependency_overrides`** ដើម្បីរក្សា Fast, Deterministic CI Tests។
+- **Official References**: [Pytest Documentation](https://docs.pytest.org/) · [FastAPI Testing](https://fastapi.tiangolo.com/tutorial/testing/)

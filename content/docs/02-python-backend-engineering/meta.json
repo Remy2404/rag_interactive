@@ -1,0 +1,10 @@
+{
+  "title": "02 · Python & Backend Engineering",
+  "pages": [
+    "index",
+    "python-uv-typing-and-pydantic",
+    "fastapi-clean-architecture",
+    "async-httpx-and-openrouter-client",
+    "pytest-and-backend-testing"
+  ]
+}

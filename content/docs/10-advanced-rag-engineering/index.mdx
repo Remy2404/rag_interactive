@@ -1,0 +1,45 @@
+---
+title: Module 10 · Advanced RAG Engineering
+description: បច្ចេកទេស Advanced RAG៖ Multi-Query & HyDE, Parent-Document Retrieval & Contextual Compression, GraphRAG & SQL Routing និង Framework Trade-offs (LlamaIndex, Haystack, DSPy)។
+---
+
+# Module 10 · Advanced RAG Engineering
+
+<LessonOutlineBanner
+  moduleLabel="Module 10 · Core Engineering"
+  status="Implemented"
+  estimatedMinutes={190}
+  prerequisites={["Module 05 (Chunking)", "Module 08 (Retrieval & Reranking)", "Module 09 (RAG Pipeline)"]}
+/>
+
+នៅពេល Naive និង Hybrid RAG នៅតែជួបបញ្ហា **Query Vocabulary Gap**, **Multi-hop Relationships** ឬ **Context Fragmentation**, Module នេះបំពាក់ឱ្យអ្នកនូវលំនាំស្ថាបត្យកម្ម Advanced RAG ជាមួយ LangChain, PostgreSQL Parent-Child Joins, Knowledge Graph Traversal និងការវាយតម្លៃ Frameworks ជាក់ស្តែង។
+
+## មេរៀនក្នុង Module 10
+
+<Cards>
+  <Card
+    title="10.1 Query Rewriting, Multi-Query & HyDE"
+    description="ការបំលែងសំណួរមិនច្បាស់, Sub-query Decomposition និង Hypothetical Document Embeddings (HyDE) + RRF។"
+    href="/docs/10-advanced-rag-engineering/query-rewriting-and-hyde"
+  />
+  <Card
+    title="10.2 Contextual Compression & Parent Retrieval"
+    description="ការភ្ជាប់ Child Chunk Precision ជាមួយ Parent Document Context ក្នុង PostgreSQL និង Compression pipelines។"
+    href="/docs/10-advanced-rag-engineering/contextual-compression-and-parent-retrieval"
+  />
+  <Card
+    title="10.3 GraphRAG & Structured Retrieval"
+    description="Entity-Relation Graph Traversal សម្រាប់ Multi-hop Queries និង Text-to-SQL / Structured Hybrid Routing។"
+    href="/docs/10-advanced-rag-engineering/graph-rag-and-structured-retrieval"
+  />
+  <Card
+    title="10.4 Framework Trade-offs (LlamaIndex, Haystack, DSPy)"
+    description="ការប្រៀបធៀប LangChain/LangGraph ជាមួយ LlamaIndex, Haystack, LightRAG និង DSPy Prompt Compilation។"
+    href="/docs/10-advanced-rag-engineering/framework-tradeoffs-llamaindex-haystack-dspy"
+  />
+</Cards>
+
+## លំហាត់ប្រតិបត្តិ (Lab 10)
+
+- Lab folder: `labs/10-advanced-rag-engineering/`
+- អនុវត្ត Multi-Query + Parent-Child Lookup + Light Knowledge Graph Traversal + Pytest benchmarks។

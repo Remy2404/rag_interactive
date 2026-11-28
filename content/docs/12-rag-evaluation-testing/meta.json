@@ -1,0 +1,10 @@
+{
+  "title": "12. RAG Evaluation & Testing",
+  "pages": [
+    "index",
+    "retrieval-metrics-recall-mrr-ndcg",
+    "generation-faithfulness-and-relevance",
+    "golden-datasets-and-synthetic-eval",
+    "ci-regression-testing-for-rag"
+  ]
+}

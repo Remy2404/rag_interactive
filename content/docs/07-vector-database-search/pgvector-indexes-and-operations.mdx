@@ -1,0 +1,428 @@
+---
+title: 7.2 pgvector Indexes & Operations
+description: ការប្រតិបត្តិការ pgvector HNSW/IVFFlat ក្នុង Production PostgreSQL៖ CONCURRENTLY, maintenance_work_mem, EXPLAIN ANALYZE, iterative_scan និង Vacuuming។
+---
+
+<LessonProgress
+  lessonId="07-vector-database-search/pgvector-indexes-and-operations"
+  lessonTitle="Module 07 · Lesson 2: pgvector Indexes & Operations"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- សរសេរ DDL សម្រាប់ `halfvec` + `HNSW` index ជាមួយ `CONCURRENTLY` ដើម្បីមិន Lock table ពេល Traffic កំពុងរត់។
+- កំណត់ `maintenance_work_mem`, `max_parallel_maintenance_workers`, `hnsw.ef_search` និង `hnsw.iterative_scan` ឱ្យសមស្របតាម RAM និង Query SLA។
+- អាន `EXPLAIN (ANALYZE, BUFFERS)` ដើម្បីរកមូលហេតុដែល PostgreSQL រត់ `Seq Scan` ជំនួស `Index Scan`។
+- អនុវត្ត `SQLAlchemy 2.x` + `psycopg` query builder ដែលកំណត់ `SET LOCAL hnsw.ef_search` ក្នុង Transaction នីមួយៗប្រកបដោយសុវត្ថិភាព។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ក្រុម Backend ទើបដាក់ `pgvector` ចូល Production PostgreSQL ហើយរត់ `CREATE INDEX ON chunks USING hnsw (embedding vector_cosine_ops);` នៅពេលរសៀលម៉ោងធ្វើការ។ លទ្ធផលគឺ Document Ingestion API រង់ចាំ lock ៣៥ នាទីរហូតដល់ Timeout ទាំងអស់ ហើយ Index build ចំណាយពេលយូរខុសធម្មតាព្រោះ `maintenance_work_mem` នៅសល់ default `64 MB`។ លើសពីនេះ ពេលរត់ Search ជាមួយ Filter, PostgreSQL បែរជាជ្រើស `Seq Scan` ធ្វើឱ្យ CPU ឡើង 100%។ មេរៀននេះបង្រៀនពី Operational Playbook ពិតប្រាកដសម្រាប់គ្រប់គ្រង `pgvector`។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m07-pgvector-ops"
+  title="វដ្តប្រតិបត្តិការ pgvector Index Lifecycle ក្នុង Production"
+  objective="ដឹងពីជំហានចាប់ពីការកំណត់ Session memory, ការបង្កើត Index ដោយមិន Lock table, ការផ្ទៀងផ្ទាត់ Query plan និងការថែទាំ Bloat។"
+  origin="PGVECTOR OPS"
+  nodes={[
+    { id: "prep", label: "Pre-Build Tuning", sublabel: "maintenance_work_mem", x: 48, y: 48, width: 168, treatment: "input", tag: "PHASE 1" },
+    { id: "build", label: "CONCURRENTLY", sublabel: "halfvec_cosine_ops", x: 320, y: 48, width: 168, treatment: "focal", tag: "PHASE 2" },
+    { id: "query", label: "SET LOCAL", sublabel: "ef_search + scan", x: 592, y: 48, width: 168, treatment: "backend", tag: "PHASE 3" },
+    { id: "explain", label: "EXPLAIN BUFFERS", sublabel: "Verify Index Scan", x: 592, y: 184, width: 168, treatment: "security", tag: "PHASE 4" },
+    { id: "maint", label: "Autovacuum", sublabel: "Monitor dead tuples", x: 864, y: 184, width: 160, treatment: "store", tag: "PHASE 5" }
+  ]}
+  edges={[
+    { id: "e1", from: "prep", to: "build", label: "NO DISK SPILL" },
+    { id: "e2", from: "build", to: "query", label: "ZERO DOWNTIME", kind: "primary" },
+    { id: "e3", from: "query", to: "explain", label: "PER-REQ SLA" },
+    { id: "e4", from: "explain", to: "maint", label: "PREVENT BLOAT", kind: "dashed" }
+  ]}
+  steps={[
+    {
+      title: "១. កំណត់ Memory មុន Build Index",
+      description: "បើ HNSW Graph ធំជាង maintenance_work_mem, Postgres នឹង spill ទៅ Disk ធ្វើឱ្យ Build យឺតជាង 10x។ ត្រូវដំឡើង Session memory ជាមុន។",
+      activeNodes: ["prep"],
+      activeEdges: [],
+      badge: "Phase 1 · Sizing"
+    },
+    {
+      title: "២. បង្កើត Index ដោយ CONCURRENTLY",
+      description: "CREATE INDEX CONCURRENTLY អនុញ្ញាតឱ្យ INSERT/UPDATE/DELETE បន្តដំណើរការធម្មតាក្នុងពេលកំពុង Build Index (ទាមទារក្រៅ Transaction block)។",
+      activeNodes: ["prep", "build"],
+      activeEdges: ["e1"],
+      badge: "Phase 2 · Zero Downtime"
+    },
+    {
+      title: "៣. កំណត់ Runtime Parameters ក្នុង Transaction",
+      description: "SET LOCAL hnsw.ef_search = 100 និង hnsw.iterative_scan = strict_order អនុវត្តសម្រាប់តែ Request បច្ចុប្បន្ន មិនប៉ះ Connection ផ្សេងក្នុង Pool។",
+      activeNodes: ["build", "query"],
+      activeEdges: ["e2"],
+      badge: "Phase 3 · Connection-safe"
+    },
+    {
+      title: "៤. ផ្ទៀងផ្ទាត់ជាមួយ EXPLAIN (ANALYZE, BUFFERS)",
+      description: "ពិនិត្យមើលថា Planner ប្រើ Index Scan លើ chunks_embedding_idx និង shared hit ratio ខ្ពស់ជាង disk read។",
+      activeNodes: ["query", "explain"],
+      activeEdges: ["e3"],
+      badge: "Phase 4 · Verification"
+    },
+    {
+      title: "៥. តាមដាន Dead Tuples និង Reindex",
+      description: "ពេលលុប/កែឯកសារច្រើន HNSW នៅរក្សា tombstones រហូតដល់ VACUUM ឬ REINDEX INDEX CONCURRENTLY សម្អាតវាចេញ។",
+      activeNodes: ["explain", "maint"],
+      activeEdges: ["e4"],
+      badge: "Phase 5 · Health"
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+### ១. Operators និង Operator Classes ត្រូវតែផ្គូផ្គងគ្នា
+បើអ្នកបង្កើត Index ដោយ `halfvec_cosine_ops` ប៉ុន្តែនៅក្នុង SQL អ្នកសរសេរ `<->` (L2 distance) ជំនួសឱ្យ `<=>` (Cosine distance), PostgreSQL **នឹងមិនប្រើ HNSW Index នោះឡើយ** ហើយប្តូរទៅ `Seq Scan` ស្ងាត់ៗ!
+
+| Metric | Operator | `vector` OpClass | `halfvec` OpClass |
+|---|---|---|---|
+| Cosine Distance | `<=>` | `vector_cosine_ops` | `halfvec_cosine_ops` |
+| Negative Inner Product | `<#>` | `vector_ip_ops` | `halfvec_ip_ops` |
+| Euclidean (L2) | `<->` | `vector_l2_ops` | `halfvec_l2_ops` |
+
+### ២. លក្ខខណ្ឌដែល PostgreSQL បោះបង់ Index Scan
+1. Query មិនមាន **`ORDER BY embedding <=> :q LIMIT :k`** (ខ្វះ `LIMIT` ធ្វើឱ្យ Planner គិតថាត្រូវយកគ្រប់ rows)។
+2. Data type mismatch: Column ជា `halfvec(1024)` តែ Parameter query bind ជា `vector` ដោយមិន cast `::halfvec`។
+3. Table តូចខ្លាំង (ឧ. $\lt 500$ rows) ដែល `Seq Scan` លឿនជាង Index IO ពិតប្រាកដ។
+4. Metadata filter ច្រោះជួរសល់តិចតួច ហើយ B-Tree index លើ `tenant_id` ស្រួលជាង HNSW។
+
+### ៣. `SET LOCAL` vs `SET` ក្រោម Connection Pooling (PgBouncer / SQLAlchemy Pool)
+ក្នុង FastAPI + SQLAlchemy connection pool, connection ត្រូវបានប្រើឡើងវិញរវាង Users ខុសៗគ្នា។ ប្រសិនបើអ្នកហៅ `SET hnsw.ef_search = 200` ដោយគ្មាន `LOCAL`, តម្លៃ `200` នឹងជាប់នៅលើ Connection នោះសម្រាប់ Requests បន្ទាប់។ ដូច្នេះត្រូវប្រើ **`SET LOCAL`** ជានិច្ច ព្រោះវា reset ដោយស្វ័យប្រវត្តិពេល `COMMIT` ឬ `ROLLBACK`។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **PostgreSQL 16/17 + pgvector `>= 0.8.0`**: ផ្តល់ `halfvec` និង `hnsw.iterative_scan` ដែលការពារបញ្ហា Filtered query ត្រឡប់ទិន្នន័យមិនគ្រប់ `LIMIT`។
+- **SQLAlchemy 2.x + `pgvector.sqlalchemy`**: Strongly-typed ORM mapping (`HALFVEC(1024)` / `Vector(1024)`).
+- **Alembic**: ប្រើ `autocommit_block()` ដើម្បីរត់ `CREATE INDEX CONCURRENTLY` ក្នុង Migration ដោយមិនចាប់ Lock។
+
+---
+
+## 6. ការដំឡើង និងបរិស្ថានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+# ចាប់ផ្តើម PostgreSQL + pgvector 0.8 ក្នុង Docker
+docker run -d --name rag-pgvector \
+  -e POSTGRES_USER=rag -e POSTGRES_PASSWORD=ragpass -e POSTGRES_DB=ragdb \
+  -p 5432:5432 pgvector/pgvector:pg17
+
+uv init pgvector-ops --python 3.12 && cd pgvector-ops
+uv add sqlalchemy "psycopg[binary]" pgvector pydantic pytest
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+### ជំហានទី ១: SQL Migration ស្តង់ដារ Production (`migrations.sql`)
+
+```sql
+CREATE EXTENSION IF NOT EXISTS vector;
+
+CREATE TABLE IF NOT EXISTS document_chunks (
+    id BIGSERIAL PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    doc_id TEXT NOT NULL,
+    language TEXT NOT NULL DEFAULT 'km',
+    content TEXT NOT NULL,
+    embedding halfvec(1024) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_chunks_tenant_doc
+    ON document_chunks (tenant_id, doc_id);
+
+-- រត់ក្រៅ Transaction (autocommit) មុន Build Index ធំ
+SET maintenance_work_mem = '2GB';
+SET max_parallel_maintenance_workers = 4;
+
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_chunks_embedding_hnsw
+    ON document_chunks
+    USING hnsw (embedding halfvec_cosine_ops)
+    WITH (m = 16, ef_construction = 128);
+```
+
+### ជំហានទី ២: Python Query & Index Diagnostics (`pgvector_ops.py`)
+
+```python
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Literal, Sequence
+from pydantic import BaseModel, Field
+from sqlalchemy import text
+from sqlalchemy.engine import Engine
+
+
+IterativeMode = Literal["off", "relaxed_order", "strict_order"]
+
+
+class SearchConfig(BaseModel):
+    ef_search: int = Field(default=64, ge=10, le=1000)
+    iterative_scan: IterativeMode = "strict_order"
+    top_k: int = Field(default=10, ge=1, le=100)
+
+
+@dataclass(frozen=True)
+class ChunkHit:
+    chunk_id: int
+    doc_id: str
+    content: str
+    similarity: float
+
+
+def build_hnsw_session_statements(config: SearchConfig) -> list[str]:
+    """Generate transaction-scoped SET LOCAL statements (safe with connection pools)."""
+    return [
+        f"SET LOCAL hnsw.ef_search = {int(config.ef_search)}",
+        f"SET LOCAL hnsw.iterative_scan = {config.iterative_scan}",
+    ]
+
+
+def search_tenant_chunks(
+    engine: Engine,
+    tenant_id: str,
+    query_embedding: Sequence[float],
+    config: SearchConfig,
+) -> list[ChunkHit]:
+    """Execute tenant-scoped cosine similarity search inside an explicit transaction."""
+    vector_literal = "[" + ",".join(f"{x:.6f}" for x in query_embedding) + "]"
+    with engine.begin() as conn:
+        for stmt in build_hnsw_session_statements(config):
+            conn.execute(text(stmt))
+
+        rows = conn.execute(
+            text(
+                """
+                SELECT
+                    id,
+                    doc_id,
+                    content,
+                    1 - (embedding <=> CAST(:q AS halfvec)) AS similarity
+                FROM document_chunks
+                WHERE tenant_id = :tenant_id
+                ORDER BY embedding <=> CAST(:q AS halfvec) ASC
+                LIMIT :top_k
+                """
+            ),
+            {
+                "q": vector_literal,
+                "tenant_id": tenant_id,
+                "top_k": config.top_k,
+            },
+        ).fetchall()
+
+    return [
+        ChunkHit(chunk_id=r.id, doc_id=r.doc_id, content=r.content, similarity=float(r.similarity))
+        for r in rows
+    ]
+
+
+def verify_index_usage(explain_lines: Sequence[str], expected_index: str) -> bool:
+    """Parse EXPLAIN (ANALYZE, BUFFERS) output and confirm HNSW index scan was selected."""
+    joined = "\n".join(explain_lines)
+    uses_index = ("Index Scan" in joined or "Bitmap Index Scan" in joined) and expected_index in joined
+    falls_back_seq = "Seq Scan on document_chunks" in joined
+    return uses_index and not falls_back_seq
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+ការពិនិត្យ Plan ក្នុង PostgreSQL៖
+
+```sql
+BEGIN;
+SET LOCAL hnsw.ef_search = 100;
+SET LOCAL hnsw.iterative_scan = strict_order;
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT id, 1 - (embedding <=> CAST('[0.01, ...]' AS halfvec)) AS sim
+FROM document_chunks
+WHERE tenant_id = 'acme'
+ORDER BY embedding <=> CAST('[0.01, ...]' AS halfvec) ASC
+LIMIT 10;
+COMMIT;
+```
+
+*Illustrative `EXPLAIN` Output (លក្ខណៈសុខភាពល្អ):*
+
+```text
+Limit  (cost=18.42..42.10 rows=10 width=16) (actual time=4.128..4.591 rows=10 loops=1)
+  Buffers: shared hit=312
+  ->  Index Scan using idx_chunks_embedding_hnsw on document_chunks
+        Order By: (embedding <=> '[...]'::halfvec)
+        Filter: (tenant_id = 'acme'::text)
+        Rows Removed by Filter: 4
+        Buffers: shared hit=312
+Execution Time: 4.712 ms
+```
+
+សង្កេតមើល `Buffers: shared hit=312` (គ្មាន `read=...` ពី Disk) និង `Index Scan using idx_chunks_embedding_hnsw`។
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+# test_pgvector_ops.py
+import pytest
+from pydantic import ValidationError
+from pgvector_ops import SearchConfig, build_hnsw_session_statements, verify_index_usage
+
+
+def test_session_statements_use_set_local() -> None:
+    cfg = SearchConfig(ef_search=120, iterative_scan="strict_order", top_k=5)
+    stmts = build_hnsw_session_statements(cfg)
+    assert stmts == [
+        "SET LOCAL hnsw.ef_search = 120",
+        "SET LOCAL hnsw.iterative_scan = strict_order",
+    ]
+
+
+def test_rejects_unsafe_ef_search_values() -> None:
+    with pytest.raises(ValidationError):
+        SearchConfig(ef_search=5000)
+
+
+def test_verify_index_usage_detects_seq_scan_regression() -> None:
+    good_plan = [
+        "Limit (actual time=4.1..4.5 rows=10)",
+        "  -> Index Scan using idx_chunks_embedding_hnsw on document_chunks",
+    ]
+    bad_plan = [
+        "Limit (actual time=920.0..921.2 rows=10)",
+        "  -> Sort -> Seq Scan on document_chunks",
+    ]
+    assert verify_index_usage(good_plan, "idx_chunks_embedding_hnsw") is True
+    assert verify_index_usage(bad_plan, "idx_chunks_embedding_hnsw") is False
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **`CREATE INDEX CONCURRENTLY cannot run inside a transaction block`**:
+   Alembic ដំណើរការក្នុង Transaction ដោយស្វ័យប្រវត្តិ។ *ដំណោះស្រាយ*: ប្រើ `with op.get_context().autocommit_block(): op.execute("CREATE INDEX CONCURRENTLY ...")`។
+2. **Invalid Index បន្ទាប់ពី `CONCURRENTLY` បរាជ័យ**:
+   បើ Build ដាច់ពាក់កណ្តាល PostgreSQL ទុក Index មាន Status `INVALID`។ ពិនិត្យតាម `SELECT indexrelid::regclass, indisvalid FROM pg_index WHERE NOT indisvalid;` រួច `DROP INDEX CONCURRENTLY` និង Build ឡើងវិញ។
+3. **Query ប្រើ `<=>` ប៉ុន្តែ `ORDER BY` ជា `DESC`**:
+   HNSW Index អាច Sort បានតែ Distance **`ASC`** ប៉ុណ្ណោះ។ សរសេរ `ORDER BY embedding <=> :q ASC` ហើយគណនា `1 - (embedding <=> :q)` ក្នុង `SELECT`។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Parameter Binding**: មិនត្រូវប្រើ f-string ដាក់ `tenant_id` ឬ vectors ចូល SQL ផ្ទាល់ឡើយ; ប្រើ `:param` binding ជានិច្ច និង Validate `ef_search` តាម Pydantic bounds (`10..1000`) ដើម្បីការពារ Resource Exhaustion។
+- **Monitoring Queries**: តាមដាន `pg_stat_user_indexes` (`idx_scan`, `idx_tup_read`) និង `pg_stat_user_tables` (`n_dead_tup`) ជាប្រចាំតាម Prometheus Postgres Exporter។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. សរសេរ Alembic migration script មួយដែលប្រើ `autocommit_block()` ដើម្បីបង្កើត `halfvec_cosine_ops` index ដោយមិន Lock table។
+2. បន្ថែម Diagnostic query មួយក្នុង Python ដែលពិនិត្យ `pg_stat_all_indexes` ដើម្បីបញ្ជាក់ថា `idx_chunks_embedding_hnsw` ត្រូវបានប្រើពិតប្រាកដ (មិនមែន `idx_scan = 0`)។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    ```python
+    # Alembic upgrade snippet
+    def upgrade() -> None:
+        with op.get_context().autocommit_block():
+            op.execute("SET maintenance_work_mem = '1GB'")
+            op.execute(
+                """
+                CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_chunks_embedding_hnsw
+                ON document_chunks USING hnsw (embedding halfvec_cosine_ops)
+                WITH (m = 16, ef_construction = 128)
+                """
+            )
+    ```
+    ```sql
+    SELECT indexrelname, idx_scan, pg_size_pretty(pg_relation_size(indexrelid)) AS idx_size
+    FROM pg_stat_user_indexes
+    WHERE relname = 'document_chunks';
+    ```
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="07-vector-database-search/pgvector-indexes-and-operations"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីអ្នកត្រូវប្រើ SET LOCAL hnsw.ef_search = 100 ជំនួសឱ្យ SET hnsw.ef_search = 100 នៅក្នុង FastAPI backend?",
+      options: [
+        "SET ធម្មតាមិនស្គាល់ pgvector ទេ",
+        "SET LOCAL អនុវត្តតែក្នុង Transaction បច្ចុប្បន្ន ការពារកុំឱ្យកំណត់តម្លៃនេះហូរឆ្លងទៅ Request ផ្សេងលើ Connection pool",
+        "SET LOCAL ធ្វើឱ្យ Index build លឿនជាង 10x",
+        "SET LOCAL ប្តូរ HNSW ទៅជា IVFFlat"
+      ],
+      correctIndex: 1,
+      explanation: "Connection pools (SQLAlchemy / PgBouncer) ចែករំលែក connections រវាង users។ SET LOCAL ធានាថា session variable reset ពេល transaction បញ្ចប់។"
+    },
+    {
+      id: "q2",
+      prompt: "ប្រសិនបើ Table មាន index halfvec_cosine_ops តែ Query សរសេរ ORDER BY 1 - (embedding <=> :q) DESC តើមានអ្វីកើតឡើង?",
+      options: [
+        "Index ដំណើរការលឿនជាងមុន",
+        "PostgreSQL Planner មិនអាចប្រើ HNSW index បានទេ ហើយធ្លាក់ទៅ Seq Scan",
+        "PostgreSQL បំលែង DESC ទៅ ASC ស្វ័យប្រវត្តិគ្រប់ករណី",
+        "Database crash ភ្លាមៗ"
+      ],
+      correctIndex: 1,
+      explanation: "pgvector index operators គាំទ្រតែការតម្រៀប Distance ASC (តូចទៅធំ) លើ expression embedding <=> :q ប៉ុណ្ណោះ។"
+    },
+    {
+      id: "q3",
+      prompt: "តើ Parameter ណាដែលការពារកុំឱ្យ CREATE INDEX HNSW spill ទៅ Disk ពេល Build Index ធំ?",
+      options: [
+        "hnsw.ef_search",
+        "maintenance_work_mem",
+        "random_page_cost",
+        "statement_timeout"
+      ],
+      correctIndex: 1,
+      explanation: "maintenance_work_mem កំណត់ទំហំ RAM សម្រាប់ Index creation និង VACUUM។ ពេល HNSW graph ធំជាងនេះ វានឹង build នៅលើ disk យឺតខ្លាំង។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើ `hnsw.iterative_scan` ក្នុង pgvector 0.8 ជួយដោះស្រាយបញ្ហាអ្វី?">
+    កាលពីមុន ពេលប្រើ `WHERE tenant_id = ...` ជាមួយ HNSW `LIMIT 10`, PostgreSQL អាចស្វែងរកបានតែ `ef_search` (40) candidates រួចច្រោះសល់តែ 2 rows (មិនគ្រប់ 10)។ `hnsw.iterative_scan = strict_order` អនុញ្ញាតឱ្យ pgvector បន្តដើរក្នុង HNSW graph រហូតដល់រកបានគ្រប់ `LIMIT 10` rows ដែលត្រូវ Filter ដោយរក្សាលំដាប់ Cosine distance ត្រឹមត្រូវ។
+  </Accordion>
+  <Accordion title="២. តើអ្នកត្រូវ REINDEX INDEX CONCURRENTLY នៅពេលណា?">
+    នៅពេល Table មាន `DELETE` ឬ `UPDATE` ច្រើន (ដូចជាការលុប Version ចាស់នៃ FAQ ជាប្រចាំ)។ HNSW graph រក្សា dead nodes សម្រាប់ routing រហូតដល់ `VACUUM` និង `REINDEX` ដើម្បីកាត់បន្ថយ Memory bloat និងស្តារ Latency។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- ប្រើ **`CREATE INDEX CONCURRENTLY`** (ជាមួយ `maintenance_work_mem` គ្រប់គ្រាន់) ដើម្បីការពារ Production downtime។
+- ប្រើ **`ORDER BY embedding <=> CAST(:q AS halfvec) ASC`** និង **`SET LOCAL hnsw.ef_search`** ជានិច្ចក្រោម Connection pooling។
+- ផ្ទៀងផ្ទាត់ `EXPLAIN (ANALYZE, BUFFERS)` មុន deploy migration ណាមួយ។
+- ឯកសារយោង៖ [pgvector Official README (HNSW & Iterative Scans)](https://github.com/pgvector/pgvector), [PostgreSQL Index Concurrently Docs](https://www.postgresql.org/docs/current/sql-createindex.html)

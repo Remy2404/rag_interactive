@@ -1,0 +1,304 @@
+---
+title: 15.2 Capstone Ingestion & ACL Index
+description: ការសាងសង់ Idempotent Ingestion Pipeline (Docling + HybridChunker + NFC + SHA-256 Content & ACL Hashing) និង Default-Deny ACL Pre-Filtered Index។
+---
+
+<LessonProgress
+  lessonId="15-enterprise-rag-capstone/capstone-ingestion-and-acl-index"
+  lessonTitle="Module 15 · Lesson 2: Capstone Ingestion & ACL Index"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- សាងសង់ **Idempotent Incremental Sync** ដែលបែងចែក **Content Hash** (សម្រេច Re-embed) ដាច់ពី **ACL Hash** (Update សិទ្ធិភ្លាមៗដោយមិន Re-embed) និង **Tombstone Deletion**។
+- អនុវត្ត **Unicode NFC Normalization (ខ្មែរ–អង់គ្លេស)**, Docling `HybridChunker` + Contextual Headers។
+- ប្រើប្រាស់ `ChunkingPlayground` ដើម្បីផ្ទៀងផ្ទាត់ Chunk Overlap លើអត្ថបទខ្មែរ។
+- សរសេរ Adversarial ACL Tests (`0` unauthorized chunks) ជាមួយ Pytest។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ប្រសិនបើ Ingestion Script រត់ Insert ឡើងវិញរាល់យប់ ឯកសារចាស់ឆ្នាំ ២០២៣ លាយឡំជាមួយឆ្នាំ ២០២៦ (Ghost Chunks), អត្ថបទខ្មែរមាន Zero-width space បែកពាក្យ និងឯកសារថ្មីដែលខ្វះ `acl_roles` អាចក្លាយជា Public ដោយចៃដន្យ! ត្រូវការ Idempotent + Fail-Closed Ingestion។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m15-capstone-ingest"
+  title="Idempotent Ingestion & ACL Indexing Pipeline"
+  objective="ផ្ទៀងផ្ទាត់ Content/ACL Hash, សម្អាត Unicode NFC, កាត់ Chunks និង Index ជាមួយ Default-Deny ACL Metadata។"
+  origin="CAPSTONE INGEST"
+  nodes={[
+    { id: "hash", label: "Hash & Diff", sublabel: "Content vs ACL SHA-256", x: 48, y: 56, treatment: "input", tag: "HASH" },
+    { id: "norm", label: "Clean & Chunk", sublabel: "NFC + Docling Hybrid", x: 304, y: 56, treatment: "backend", tag: "CHUNK" },
+    { id: "acl", label: "Default-Deny ACL", sublabel: "Roles + Context Header", x: 560, y: 56, treatment: "security", tag: "ACL" },
+    { id: "upsert", label: "Atomic Upsert", sublabel: "pgvector + Tombstone", x: 816, y: 56, treatment: "focal", tag: "UPSERT" }
+  ]}
+  edges={[
+    { id: "e1", from: "hash", to: "norm", label: "CONTENT DIFF", kind: "primary" },
+    { id: "e2", from: "norm", to: "acl", label: "PREPARE CHUNK" },
+    { id: "e3", from: "acl", to: "upsert", label: "ACID COMMIT", kind: "primary" }
+  ]}
+  steps={[
+    {
+      title: "១. Content Hash vs ACL Hash Diff",
+      description: "បើ content_hash ដដែល តែ acl_hash ប្តូរ -> Update តែ ACL column ដោយសន្សំថ្លៃ Embedding 100%!",
+      activeNodes: ["hash", "norm"],
+      activeEdges: ["e1"],
+      badge: "Step 1 · Smart Diff"
+    },
+    {
+      title: "២. Unicode NFC & Contextual Headers",
+      description: "បំប្លែង NFC + បន្ថែម [Doc: Title | Section] ដើម្បីរក្សាបរិបទសម្រាប់ Chunks ខ្លីៗ។",
+      activeNodes: ["norm", "acl"],
+      activeEdges: ["e2"],
+      badge: "Step 2 · Bilingual Prep"
+    },
+    {
+      title: "៣. Fail-Closed Default-Deny & Tombstone Cleanup",
+      description: "បើ acl_roles ទទេ -> បដិសេធ ឬកំណត់ ['admin_only'] ជានិច្ច ហើយលុប Chunks នៃឯកសារដែលត្រូវបានលុបពី Source។",
+      activeNodes: ["acl", "upsert"],
+      activeEdges: ["e3"],
+      badge: "Step 3 · Atomic Upsert"
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+- **Default-Deny Rule (Poka-Yoke)**: ហាម Fallback ទៅ `["public"]` នៅពេល Document Metadata ខ្វះ `acl_roles`! ត្រូវកំណត់ `acl_roles = ["admin_only"]` ឬ Reject Ingestion job ជាមួយ Alert។
+- **Separation of Hashes**: `content_sha256` គ្រប់គ្រង Re-chunk + Re-embed; `acl_sha256` គ្រប់គ្រង Permission sync ភ្លាមៗ។
+
+---
+
+## 5. Interactive Chunking Playground
+
+សាកល្បង `ChunkingPlayground` ខាងក្រោមជាមួយ `Chunk Size = 90` និងប្រៀបធៀប `Overlap = 0` vs `Overlap = 30` លើអត្ថបទខ្មែរ៖
+
+<ChunkingPlayground />
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+uv init capstone-ingest-lab --python 3.12
+cd capstone-ingest-lab
+uv add pydantic pytest
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+from __future__ import annotations
+
+import hashlib
+import unicodedata
+from pydantic import BaseModel, Field
+
+
+class IngestDocument(BaseModel):
+    doc_id: str
+    tenant_id: str
+    title: str
+    content: str
+    acl_roles: list[str] = Field(default_factory=list)
+
+
+def sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def resolve_acl_fail_closed(acl_roles: list[str]) -> frozenset[str]:
+    """Fail-Closed Default-Deny: empty ACL metadata defaults strictly to admin_only."""
+    cleaned = {r.strip() for r in acl_roles if r.strip()}
+    return frozenset(cleaned) if cleaned else frozenset({"admin_only"})
+
+
+class IdempotentACLIndex:
+    def __init__(self) -> None:
+        self.doc_meta: dict[str, tuple[str, str]] = {}  # doc_id -> (content_hash, acl_hash)
+        self.chunks: dict[str, list[dict]] = {}
+
+    def sync_documents(self, docs: list[IngestDocument]) -> dict[str, int]:
+        stats = {"upserted": 0, "acl_updated": 0, "skipped": 0, "deleted": 0}
+        seen_ids = {d.doc_id for d in docs}
+
+        # Tombstone cleanup for deleted documents
+        for old_id in list(self.chunks.keys()):
+            if old_id not in seen_ids:
+                del self.chunks[old_id]
+                del self.doc_meta[old_id]
+                stats["deleted"] += 1
+
+        for doc in docs:
+            norm_text = unicodedata.normalize("NFC", doc.content).strip()
+            resolved_acl = resolve_acl_fail_closed(doc.acl_roles)
+            c_hash = sha256_text(norm_text)
+            a_hash = sha256_text(",".join(sorted(resolved_acl)))
+
+            prev = self.doc_meta.get(doc.doc_id)
+            if prev == (c_hash, a_hash):
+                stats["skipped"] += 1
+                continue
+            if prev and prev[0] == c_hash and prev[1] != a_hash:
+                for ch in self.chunks[doc.doc_id]:
+                    ch["acl_roles"] = resolved_acl
+                self.doc_meta[doc.doc_id] = (c_hash, a_hash)
+                stats["acl_updated"] += 1
+                continue
+
+            # Full re-chunk & upsert with contextual header
+            self.chunks[doc.doc_id] = [
+                {
+                    "chunk_id": f"{doc.doc_id}::c0",
+                    "tenant_id": doc.tenant_id,
+                    "acl_roles": resolved_acl,
+                    "text": f"[Doc: {doc.title}] {norm_text}",
+                }
+            ]
+            self.doc_meta[doc.doc_id] = (c_hash, a_hash)
+            stats["upserted"] += 1
+
+        return stats
+
+    def search_acl(self, tenant_id: str, user_roles: set[str]) -> list[dict]:
+        return [
+            ch
+            for doc_chunks in self.chunks.values()
+            for ch in doc_chunks
+            if ch["tenant_id"] == tenant_id and bool(ch["acl_roles"] & user_roles)
+        ]
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+Run លើកទី ១: `{'upserted': 2, 'acl_updated': 0, 'skipped': 0, 'deleted': 0}` -> Run លើកទី ២ លើ Docs ដដែល: `{'upserted': 0, 'acl_updated': 0, 'skipped': 2, 'deleted': 0}` (Idempotent 100%)!
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+# test_capstone_ingestion.py
+from capstone_ingestion import IdempotentACLIndex, IngestDocument
+
+
+def test_default_deny_blocks_viewer_when_acl_missing() -> None:
+    idx = IdempotentACLIndex()
+    doc_missing_acl = IngestDocument(doc_id="d1", tenant_id="acme", title="Salary", content="Confidential", acl_roles=[])
+    idx.sync_documents([doc_missing_acl])
+    assert idx.search_acl("acme", {"viewer", "all_staff"}) == []
+    assert len(idx.search_acl("acme", {"admin_only"})) == 1
+
+
+def test_acl_only_change_updates_without_reembedding_and_tombstone_deletes() -> None:
+    idx = IdempotentACLIndex()
+    d = IngestDocument(doc_id="d1", tenant_id="acme", title="HR", content="Policy text", acl_roles=["all_staff"])
+    assert idx.sync_documents([d])["upserted"] == 1
+
+    d_restricted = d.model_copy(update={"acl_roles": ["finance_only"]})
+    assert idx.sync_documents([d_restricted])["acl_updated"] == 1
+    assert idx.search_acl("acme", {"all_staff"}) == []
+
+    # Removing document triggers tombstone deletion
+    assert idx.sync_documents([])["deleted"] == 1
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **Compute តែ Content Hash រួចប្តូរ `acl_roles`**: ACL changes ត្រូវ Skip បើមិនបំបែក `acl_hash` ផ្សេង!
+2. **ភ្លេច Payload Indexes លើ `tenant_id` និង `acl_roles`**: Filtered HNSW search យឺតខ្លាំង។
+3. **គ្មាន Negative ACL Tests**: ត្រូវរក្សា Automated Pytest ពិនិត្យថា `intern/viewer` ទទួល `0` confidential chunks ជានិច្ច។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Contextual Header Enrichment**: ដាក់ `[Doc: Title | Section Heading]` នៅដើមរាល់ Chunk មុន Embed ដើម្បីកុំឱ្យសព្វនាមក្នុង Chunk ដាច់បរិបទ។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. ឯកសារមាន $L=1,000$ តួអក្សរ, `chunk_size=300`, `overlap=50`: គណនាចំនួន Chunks សរុប។
+2. សាកល្បង `ChunkingPlayground` ខាងលើជាមួយ `Overlap=0` vs `Overlap=30`។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    - Stride $S = 300 - 50 = 250 \implies N_{\text{chunks}} = 1 + \lceil (1000 - 300)/250 \rceil = 1 + 3 = 4$ Chunks។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="15-enterprise-rag-capstone/capstone-ingestion-and-acl-index"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជា Incremental Ingestion Pipeline ត្រូវការ Content Hash (SHA-256) និង Tombstone Cleanup?",
+      options: [
+        "ដើម្បីរំលងឯកសារដែលមិនផ្លាស់ប្តូរ (Idempotency) និងលុប Chunks ចាស់នៃឯកសារដែលត្រូវបានកែឬលុបចោល",
+        "ដើម្បីបម្លែងអត្ថបទទៅជា Vector Embedding ដោយមិនប្រើ Neural Network",
+        "ដើម្បីបង្កើនទំហំ Chunk Size ឱ្យធំជាង Context Window",
+        "ដើម្បីលាក់ Metadata ពី Admin"
+      ],
+      correctIndex: 0,
+      explanation: "Content Hash ការពារការ Re-embed ឯកសារដដែលៗ ខណៈ Tombstone Cleanup លុប Ghost Chunks ចេញ។"
+    },
+    {
+      id: "q2",
+      prompt: "ប្រសិនបើឯកសារមួយមានទំហំ L = 500 តួអក្សរ, chunk_size = 200, និង overlap = 50 តើនឹងបង្កើត Chunks ចំនួនប៉ុន្មាន?",
+      options: [
+        "2 chunks",
+        "3 chunks",
+        "4 chunks",
+        "5 chunks"
+      ],
+      correctIndex: 1,
+      explanation: "Stride = 150 -> Chunks = [0:200], [150:350], [300:500] (3 chunks)។"
+    },
+    {
+      id: "q3",
+      prompt: "ប្រសិនបើឯកសារថ្មីមួយចូល Ingestion Pipeline ដោយខ្វះ Metadata acl_roles តើវិធានការ Poka-Yoke ត្រឹមត្រូវគឺជាអ្វី?",
+      options: [
+        "កំណត់ជា Public ('all_staff') ដោយស្វ័យប្រវត្តិ",
+        "បដិសេធការ Index ឬកំណត់ Default-Deny (សិទ្ធិតែ Admin) រួចលើក Alert",
+        "ទាយ Role ពីពាក្យក្នុងឯកសារដោយ Regex",
+        "រក្សាទុកក្នុង Index ដោយមិនដាក់ tenant_id"
+      ],
+      correctIndex: 1,
+      explanation: "Default-Deny (Fail-Closed) ធានាថាឯកសារខ្វះ Metadata មិនអាចលេចធ្លាយទៅ User ទូទៅបានឡើយ។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. ប្រសិនបើសិទ្ធិ acl_roles ផ្លាស់ប្តូរ តែខ្លឹមសារឯកសារដដែល តើ SHA-256 នៃខ្លឹមសារតែ ១ គ្រប់គ្រាន់ទេ?">
+    **មិនគ្រប់គ្រាន់ទេ!** ត្រូវបំបែក **Content Hash** (សម្រាប់ Re-embed) ដាច់ពី **ACL/Metadata Hash** (សម្រាប់ Update Payload ភ្លាមៗដោយមិន Re-embed Vector)។
+  </Accordion>
+  <Accordion title="២. ហេតុអ្វី Contextual Header [Doc: Title | Section] បង្កើន Recall?">
+    ព្រោះ Chunks ខ្លីៗច្រើនប្រើសព្វនាម ("វាត្រូវអនុវត្តក្នុង ៧ ថ្ងៃ") — Header ភ្ជាប់ Chunk ទៅប្រធានបទដើមទាំង Dense និង BM25។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **Idempotent Dual-Hash Sync (`content_sha256` + `acl_sha256`) + Unicode NFC + Default-Deny ACLs** ធានាគុណភាព និងសុវត្ថិភាព Ingestion សម្រាប់ Project 1, 2 និង 3។
+- ឯកសារយោង៖ [Docling HybridChunker Docs](https://docling-project.github.io/docling/)

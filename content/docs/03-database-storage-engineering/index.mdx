@@ -1,0 +1,21 @@
+---
+title: Module 03 · Database & Storage Engineering
+description: PostgreSQL + pgvector, SQLAlchemy 2.x Repository Pattern, Alembic Migrations, Redis + Celery Workers និង MinIO/S3 Object Storage
+---
+
+# Module 03: Database & Storage Engineering
+
+មុនពេល Parse ឯកសារឬរក្សា Embeddings ប្រព័ន្ធ RAG កម្រិតផលិតកម្មត្រូវការ **Storage Architecture** រឹងមាំ៖
+- **PostgreSQL + `pgvector`**: Relational Source of Truth រួមជាមួយ Vector Search និង Full-Text Search ក្នុង ACID Transactions តែមួយ។
+- **SQLAlchemy 2.x & Alembic**: Typed ORM Models និង Version-controlled Schema Migrations។
+- **Redis & Celery**: Async Ingestion Queues និង Permission-safe Caching។
+- **MinIO / S3**: Immutable Raw Document Storage ដោយប្រើ Content Hashing (`labs/03-database-storage-engineering`)។
+
+## បញ្ជីមេរៀន (Lessons in This Module)
+
+| # | មេរៀន | ស្ថានភាព | រយៈពេល |
+|---|---|---|---|
+| 03.1 | [PostgreSQL & SQLAlchemy 2.x Data Modeling](/docs/03-database-storage-engineering/postgresql-and-sqlalchemy-2) | **Implemented** | 45 min |
+| 03.2 | [Alembic Schema Migrations & pgvector Setup](/docs/03-database-storage-engineering/alembic-migrations-and-pgvector) | **Implemented** | 40 min |
+| 03.3 | [Redis Caching & Celery Async Ingestion Workers](/docs/03-database-storage-engineering/redis-caching-and-celery-queues) | **Implemented** | 45 min |
+| 03.4 | [MinIO / S3-Compatible Object Storage & Content Hashing](/docs/03-database-storage-engineering/minio-s3-object-storage) | **Implemented** | 40 min |

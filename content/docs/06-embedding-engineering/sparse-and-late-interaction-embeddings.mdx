@@ -1,0 +1,219 @@
+---
+title: Sparse (SPLADE) & Late-Interaction (ColBERT)
+description: ស្វែងយល់ពី Learned Sparse Vectors (SPLADE / FastEmbed) និង Late-Interaction MaxSim (ColBERT) ដើម្បីយកឈ្នះ Single-Vector Bottleneck
+---
+
+<LessonProgress
+  lessonId="06-embedding-engineering/sparse-and-late-interaction-embeddings"
+  lessonTitle="Module 06 · Lesson 4: Sparse (SPLADE) & Late-Interaction (ColBERT)"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- ពន្យល់ **Single-Vector Bottleneck** លើកូដ Error (`ERR-4092`), SKU និង Multi-aspect queries។
+- បកស្រាយ **SPLADE** (Learned Sparse Expansion) និង **ColBERT** (Token-Level MaxSim)។
+- អនុវត្ត **Sparse Dot Product** និង **ColBERT MaxSim** ក្នុង Python + `FastEmbed` / `FlagEmbedding`។
+- វិភាគ Storage Footprint vs Precision Trade-offs ក្នុង Production។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+Dense Bi-Encoder បង្ហាប់ Chunk 300 ពាក្យចូល Vector តែមួយ ធ្វើឱ្យលេខកូដជាក់លាក់ដូច `ERR-4092` ឬលេខផលិតផលរលាយបាត់។ **SPLADE** បន្ថែម Learned Term Weights + Synonyms ចូល Inverted Index រីឯ **ColBERT** រក្សា Token-level Vectors ដើម្បីធ្វើ MaxSim ដោយមិនបង្ហាប់ចូល Vector តែមួយ។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m06-colbert-maxsim"
+  title="យន្តការ ColBERT Late Interaction (MaxSim)"
+  objective="បង្ហាញពីការរក្សាទុក Multi-Vector របស់ Document និងការគណនា MaxSim តាម Query token នីមួយៗ។"
+  origin="LATE INTERACTION"
+  nodes={[
+    { id: "qtok", label: "Query Tokens", sublabel: "q_1, q_2, ..., q_M", x: 48, y: 48, treatment: "input", tag: "QUERY" },
+    { id: "dtok", label: "Doc Tokens", sublabel: "Pre-indexed d_1..N", x: 48, y: 184, treatment: "store", tag: "INDEX" },
+    { id: "maxsim", label: "MaxSim Matrix", sublabel: "max_j (q_i . d_j)", x: 360, y: 116, treatment: "focal", tag: "MAXSIM" },
+    { id: "sum", label: "Total Score", sublabel: "Sum MaxSim(q_i)", x: 672, y: 116, treatment: "backend", tag: "SCORE" },
+  ]}
+  edges={[
+    { id: "e1", from: "qtok", to: "maxsim", label: "M VECTORS", kind: "link" },
+    { id: "e2", from: "dtok", to: "maxsim", label: "N VECTORS" },
+    { id: "e3", from: "maxsim", to: "sum", label: "SUM OVER I", kind: "primary" },
+  ]}
+  steps={[
+    { id: "s1", title: "Query Token Vectors", explanation: "រក្សា Vector តាម Token នីមួយៗនៃ Query (d=128)។", activeNodeIds: ["qtok"], activeEdgeIds: [], formula: "Q ∈ ℝ^(M × 128)" },
+    { id: "s2", title: "Pre-indexed Doc Token Vectors", explanation: "Doc tokens ត្រូវ Encode ទុកជាមុន (ជាមួយ Quantization)។", activeNodeIds: ["dtok"], activeEdgeIds: [], formula: "D ∈ ℝ^(N × 128)" },
+    { id: "s3", title: "MaxSim Matrix", explanation: "សម្រាប់ Query token q_i នីមួយៗ រើសយក Doc token d_j ដែលមាន Dot Product ខ្ពស់បំផុត។", activeNodeIds: ["qtok", "dtok", "maxsim"], activeEdgeIds: ["e1", "e2"], formula: "m_i = max_j (q_i · d_j)" },
+    { id: "s4", title: "Total MaxSim Score", explanation: "បូក m_i ទាំងអស់ជាពិន្ទុចុងក្រោយ។", activeNodeIds: ["maxsim", "sum"], activeEdgeIds: ["e3"], formula: "Score(Q, D) = Σ m_i" },
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+<AnimatedExplainer
+  title="ការគណនាពិន្ទុ SPLADE vs ColBERT MaxSim"
+  objective="ប្រៀបធៀបរបៀបដែល SPLADE ប្រើ Term Weights និងរបៀបដែល ColBERT គណនា MaxSim Matrix។"
+  origin="exact-math"
+  steps={[
+    { id: "splade-vec", title: "1. SPLADE Sparse Terms", explanation: "SPLADE បម្លែង 'ERR-4092 timeout' ជា Non-zero terms + Learned expansion ('latency')។", formula: 's_q = {"err-4092": 2.40, "timeout": 1.80, "latency": 0.65}', inputPreview: 'Query: "ERR-4092 timeout"', outputPreview: "3 active dims out of 30,522" },
+    { id: "splade-dot", title: "2. SPLADE Dot Product", explanation: "គុណទម្ងន់ពាក្យដែលជួបគ្នា = 8.260។", formula: "(2.4×2.1) + (1.8×1.5) + (0.65×0.8) = 8.26", outputPreview: "SPLADE Score = 8.260", visualBars: [{ label: "err-4092", value: 5.04, highlight: true }, { label: "timeout", value: 2.70, highlight: false }, { label: "latency", value: 0.52, highlight: false }] },
+    { id: "colbert-sum", title: "3. ColBERT MaxSim Sum", explanation: "max(q₁)=0.95, max(q₂)=0.88 ⇒ MaxSim = 1.83។", formula: "MaxSim(Q, D) = 0.95 + 0.88 = 1.83", outputPreview: "ColBERT Score = 1.830", visualBars: [{ label: "MaxSim(ERR-4092)", value: 0.95, highlight: true }, { label: "MaxSim(timeout)", value: 0.88, highlight: true }] },
+  ]}
+/>
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **`FlagEmbedding` (`BGEM3FlagModel`)**: បង្កើតទាំង Dense, Sparse Lexical Weights និង ColBERT Multi-Vectors ក្នុង Model តែមួយ។
+- **`fastembed` (`SparseTextEmbedding`)**: Fast ONNX runtime សម្រាប់ SPLADE ដោយមិនបាច់ទាញ PyTorch ធំៗ។
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+cd labs/06-embedding-engineering
+uv sync
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+from typing import Sequence
+
+
+def sparse_dot_product(a: dict[str, float], b: dict[str, float]) -> float:
+    if len(a) > len(b):
+        a, b = b, a
+    return sum(weight * b[term] for term, weight in a.items() if term in b)
+
+
+def colbert_maxsim(query_vecs: Sequence[Sequence[float]], doc_vecs: Sequence[Sequence[float]]) -> float:
+    return sum(max(sum(x * y for x, y in zip(q_tok, d_tok)) for d_tok in doc_vecs) for q_tok in query_vecs)
+
+
+# FastEmbed SPLADE example (Optional lightweight ONNX runtime):
+def encode_sparse_fastembed(texts: list[str]):
+    from fastembed import SparseTextEmbedding
+
+    model = SparseTextEmbedding(model_name="prithivida/Splade_PP_en_v1")
+    return list(model.embed(texts))
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+cd labs/06-embedding-engineering
+uv run pytest -v
+```
+
+*Illustrative Output:*
+
+```text
+SPLADE Score Doc1: 8.260 | ColBERT MaxSim Doc1: 1.970
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+def test_sparse_and_maxsim_scoring():
+    assert abs(sparse_dot_product({"err-4092": 2.4}, {"err-4092": 2.1, "db": 1.0}) - 5.04) < 1e-6
+    assert abs(colbert_maxsim([[1.0, 0.0], [0.0, 1.0]], [[0.9, 0.1], [0.1, 0.9]]) - 1.8) < 1e-6
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **ColBERT Memory Explosion**: 150 tokens × 128d × 4 bytes = `75 KB/chunk` (`25×` ធំជាង Dense!)។ ត្រូវប្រើ Binary Quantization ឬប្រើ ColBERT តែសម្រាប់ **Stage 2 Reranking** លើ Top-50/100 candidates។
+2. **SPLADE Too Many Non-Zeros**: កាត់ទុក Top-64 terms ខ្ពស់បំផុតដើម្បីឱ្យ Inverted Index លឿន។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+លើ Corpus ធំ ($\gt 1\text{M}$ chunks) គួរប្រើ **Dense + SPLADE (ឬ PostgreSQL FTS)** ក្នុង Stage 1 និងទុក Multi-Vector ColBERT/Cross-Encoder សម្រាប់ Stage 2 Reranking។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+គណនា MaxSim សម្រាប់ $Q D^\top = \begin{bmatrix} 0.9 & 0.2 \\ 0.3 & 0.8 \end{bmatrix}$ និងទំហំ RAM នៃ Chunk 150 tokens (`d=128`, `float32`)។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    - MaxSim = `max(0.9, 0.2) + max(0.3, 0.8) = 0.9 + 0.8 = 1.7`។
+    - Storage = `150 * 128 * 4 bytes = 75 KB` (ធៀបនឹង `3 KB` សម្រាប់ Dense 768d)។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="06-embedding-engineering/sparse-and-late-interaction-embeddings"
+  questions={[
+    {
+      id: "q1",
+      prompt: "តើ SPLADE ខុសពី BM25 ប្រពៃណីត្រង់ចំណុចណា?",
+      options: [
+        "SPLADE រាប់តែអក្សរធំ",
+        "SPLADE ប្រើ Transformer ដើម្បីរៀនទម្ងន់ពាក្យ និងពង្រីកពាក្យពាក់ព័ន្ធ (Term Expansion)",
+        "SPLADE បង្កើត Dense vector 1024",
+        "SPLADE ប្រើ Inverted Index មិនបាន"
+      ],
+      correctIndex: 1,
+      explanation: "SPLADE អាចផ្តល់ទម្ងន់ដល់ Synonyms និងពាក្យពាក់ព័ន្ធតាមបរិបទក្នុង Sparse Vector។"
+    },
+    {
+      id: "q2",
+      prompt: "ក្នុង ColBERT តើ 'Late Interaction' សំដៅលើអ្វី?",
+      options: [
+        "រង់ចាំ LLM ឆ្លើយចប់សិន",
+        "Query និង Doc ត្រូវ Encode ដាច់ដោយឡែកជា Token vectors ហើយធ្វើ Interaction (MaxSim) នៅដំណាក់កាល Scoring ចុងក្រោយ",
+        "បង្រួម Token ទាំងអស់មុន Transformer",
+        "គណនា Loss ក្រោយ Deploy"
+      ],
+      correctIndex: 1,
+      explanation: "Document token vectors ត្រូវ Pre-compute ទុកមុន រួចធ្វើ Token-to-Token MaxSim ពេល Query មកដល់។"
+    },
+    {
+      id: "q3",
+      prompt: "ហេតុអ្វី ColBERT ត្រូវការ RAM ធំជាង Dense Bi-Encoder ខ្លាំង?",
+      options: [
+        "ព្រោះវារក្សាទុក Vector ១ ក្នុង ១ Token ជំនួស Vector តែ ១ ក្នុង ១ Chunk",
+        "ព្រោះវារក្សាទុករូបភាព PDF",
+        "ព្រោះប្រើ UTF-32",
+        "ព្រោះត្រូវការ 10 GPUs"
+      ],
+      correctIndex: 0,
+      explanation: "Chunk 150 tokens ត្រូវរក្សាទុក 150 vectors (បង្កើន Storage ~10x–25x បើគ្មាន Quantization)។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. ពេលណាគួរជ្រើស Dense + SPLADE ជាជាង ColBERT Multi-Vector?">
+    នៅពេល Corpus ធំខ្លាំង និង RAM Budget មានកំណត់ — Dense + SPLADE សន្សំ RAM រាប់សិបដង ប៉ុន្តែនៅតែទទួលបាន Semantic + Lexical Precision។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **SPLADE / FastEmbed** ផ្តល់ Sparse Term Expansion; **ColBERT** ផ្តល់ Token-level MaxSim Precision។
+- **Official References**: [FlagEmbedding BGE-M3](https://github.com/FlagOpen/FlagEmbedding) · [Qdrant FastEmbed](https://github.com/qdrant/fastembed)

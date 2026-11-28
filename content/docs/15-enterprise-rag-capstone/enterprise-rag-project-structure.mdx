@@ -1,0 +1,299 @@
+---
+title: 15.5 Enterprise RAG Project Structure
+description: រចនាសម្ព័ន្ធ Monorepo (Next.js Web + FastAPI Clean Architecture + Celery + Alembic + pgvector) ជាមួយ ProjectTreeExplorer អន្តរកម្ម និង Portfolio Projects ទាំង ៣។
+---
+
+<LessonProgress
+  lessonId="15-enterprise-rag-capstone/enterprise-rag-project-structure"
+  lessonTitle="Module 15 · Lesson 5: Enterprise RAG Project Structure"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- រៀបចំរចនាសម្ព័ន្ធ **Full-Stack Enterprise Monorepo (`apps/web`, `apps/api`, `infra/`, `eval/`)** ដោយគោរព Layer Separation តឹងរ៉ឹង (`Router -> Service -> Repository -> DB`)។
+- រុំ External AI/Cloud SDKs (`OpenRouter`, `Docling`, `SentenceTransformers`, `MinIO S3`) ក្នុង `integrations/` ដើម្បីងាយ Mock ក្នុង Pytest និងផ្លាស់ប្តូរ Provider។
+- អនុវត្ត **Atomic Publishing Service + Domain Exception Handler** ជាមួយ SQLAlchemy 2.x async។
+- ផ្ទៀងផ្ទាត់ Layer Dependency Rules ដោយ Automated architecture tests។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+Project ជាច្រើនចាប់ផ្តើមពី File `main.py` តែ ១ ទំហំ 1,200 បន្ទាត់ដែលសរសេរ FastAPI endpoints, SQL queries, OpenRouter HTTP calls និង Docling parsing លាយចូលគ្នា។ ៣ ខែក្រោយ ការសរសេរ Unit test ១ ក្លាយជារឿងមិនអាចទៅរួច ព្រោះរាល់ Function ទាមទារ Database និង API Key! Clean Modular Structure ដោះស្រាយបញ្ហានេះទាំងស្រុង។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m15-monorepo-layers"
+  title="Clean Architecture Layer Dependency Direction (Monorepo)"
+  objective="បង្ហាញពីទិសដៅ Dependency តឹងរ៉ឹងរវាង Next.js UI, FastAPI Routers, Services, Repositories និង External AI Integrations។"
+  origin="MONOREPO LAYERS"
+  zones={[
+    { id: "z-api", label: "BACKEND CLEAN ARCHITECTURE", nodeIds: ["router", "service", "repo"] }
+  ]}
+  nodes={[
+    { id: "web", label: "Next.js Web UI", sublabel: "apps/web (Zod + 4-State)", x: 48, y: 116, width: 168, treatment: "input", tag: "WEB" },
+    { id: "router", label: "FastAPI Routers", sublabel: "apps/api/api (HTTP)", x: 320, y: 116, width: 168, treatment: "backend", tag: "ROUTER" },
+    { id: "service", label: "Domain Services", sublabel: "apps/api/services (Rules)", x: 592, y: 116, width: 168, treatment: "focal", tag: "SERVICE" },
+    { id: "repo", label: "Repositories", sublabel: "SQLAlchemy + pgvector", x: 864, y: 48, width: 168, treatment: "store", tag: "REPO" },
+    { id: "ext", label: "AI Integrations", sublabel: "OpenRouter / Docling / S3", x: 864, y: 184, width: 168, treatment: "external", tag: "PORT" }
+  ]}
+  edges={[
+    { id: "e1", from: "web", to: "router", label: "HTTPS + ZOD", kind: "link" },
+    { id: "e2", from: "router", to: "service", label: "VALID DTO", kind: "primary" },
+    { id: "e3", from: "service", to: "repo", label: "ACID QUERIES", kind: "primary" },
+    { id: "e4", from: "service", to: "ext", label: "PROTOCOL PORT", kind: "dashed" }
+  ]}
+  steps={[
+    {
+      id: "s1",
+      title: "Frontend & API Boundary",
+      explanation: "apps/web មិនដែលហៅ Database ឬកាន់ LLM Keys ផ្ទាល់ទេ — គ្រប់ Request ឆ្លងកាត់ FastAPI Router ជាមួយ Pydantic DTO។",
+      activeNodeIds: ["web", "router"],
+      activeEdgeIds: ["e1"],
+      formula: "UI -> HTTP JSON -> FastAPI Depends()"
+    },
+    {
+      id: "s2",
+      title: "Service Orchestration & Dependency Inversion",
+      explanation: "Service Layer រក្សា Business Rules (Threshold Gate, Atomic Publish) ហើយទាក់ទងទៅ DB និង OpenRouter តាម Protocol Ports។",
+      activeNodeIds: ["router", "service", "repo", "ext"],
+      activeEdgeIds: ["e2", "e3", "e4"],
+      formula: "Router -> Service -> Protocol(Repo / Integration)"
+    }
+  ]}
+/>
+
+ស្វែងយល់ពី Folder និង File នីមួយៗក្នុង **Project Tree Explorer** ខាងក្រោម៖
+
+<ProjectTreeExplorer />
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+### Dependency Direction Rules (Blocking Quality Standard)
+- **`apps/web/` (Next.js)**: Render UI States + Form Validation (Zod) ប៉ុណ្ណោះ — ហាម Business rules ឬ Direct DB/LLM keys។
+- **`apps/api/app/api/` (FastAPI Routers)**: HTTP parsing, Pydantic DTO validation, Auth JWT `Depends(...)` — ហាម Raw SQL ឬ Business logic។
+- **`apps/api/app/services/`**: Business orchestration, Threshold gates, Citation verification — ហៅតែ `Repositories` និង `Integrations` Interfaces។
+- **`apps/api/app/repositories/`**: SQLAlchemy 2.x + `pgvector` + `tsvector` queries តែមួយគត់ — ហាម HTTP status codes ឬ UI strings។
+- **`apps/api/app/integrations/`**: Wrappers សម្រាប់ OpenRouter, Docling, SentenceTransformers, S3/MinIO។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **Monorepo Layout**: មើលការអនុវត្តជាក់ស្តែងក្នុង Portfolio Projects ទាំង ៣ របស់ Repository នេះ៖
+  - `projects/01-document-intelligence-rag/`
+  - `projects/02-enterprise-customer-faq-rag/`
+  - `projects/03-agentic-rag-platform/`
+
+---
+
+## 6. ការដំឡើង និងបរិស្វានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+cd projects/02-enterprise-customer-faq-rag/backend
+uv sync --python 3.12
+uv run alembic upgrade head
+uv run pytest -v
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+# apps/api/app/services/publishing_service.py
+from __future__ import annotations
+
+import uuid
+from typing import Protocol
+
+
+class DomainError(Exception):
+    def __init__(self, message: str, status_code: int = 400) -> None:
+        super().__init__(message)
+        self.message = message
+        self.status_code = status_code
+
+
+class ResourceNotFoundError(DomainError):
+    def __init__(self, message: str) -> None:
+        super().__init__(message, status_code=404)
+
+
+class KnowledgeRepoPort(Protocol):
+    def publish_version(self, tenant_id: str, item_id: uuid.UUID, version_id: uuid.UUID) -> bool: ...
+
+
+class AuditRepoPort(Protocol):
+    def log_event(self, tenant_id: str, actor_id: str, action: str, target_id: str) -> None: ...
+
+
+class PublishingService:
+    """Clean Service Layer orchestrating atomic publish + audit logging via Ports."""
+
+    def __init__(self, kb_repo: KnowledgeRepoPort, audit_repo: AuditRepoPort) -> None:
+        self.kb_repo = kb_repo
+        self.audit_repo = audit_repo
+
+    def publish(self, tenant_id: str, actor_id: str, item_id: uuid.UUID, version_id: uuid.UUID) -> None:
+        updated = self.kb_repo.publish_version(tenant_id=tenant_id, item_id=item_id, version_id=version_id)
+        if not updated:
+            raise ResourceNotFoundError(f"Knowledge item {item_id} or version {version_id} not found")
+        self.audit_repo.log_event(
+            tenant_id=tenant_id,
+            actor_id=actor_id,
+            action="PUBLISH_VERSION",
+            target_id=str(item_id),
+        )
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run pytest tests/unit/test_publishing_service.py -v
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+# test_publishing_service.py
+import uuid
+import pytest
+from publishing_service import PublishingService, ResourceNotFoundError
+
+
+class FakeKBRepo:
+    def __init__(self, valid: bool) -> None:
+        self.valid = valid
+        self.published: list[tuple[str, uuid.UUID, uuid.UUID]] = []
+
+    def publish_version(self, tenant_id: str, item_id: uuid.UUID, version_id: uuid.UUID) -> bool:
+        if not self.valid:
+            return False
+        self.published.append((tenant_id, item_id, version_id))
+        return True
+
+
+class SpyAuditRepo:
+    def __init__(self) -> None:
+        self.events: list[tuple[str, str, str, str]] = []
+
+    def log_event(self, tenant_id: str, actor_id: str, action: str, target_id: str) -> None:
+        self.events.append((tenant_id, actor_id, action, target_id))
+
+
+def test_publish_writes_audit_log_on_success_and_raises_404_when_missing() -> None:
+    item_id, ver_id = uuid.uuid4(), uuid.uuid4()
+    kb = FakeKBRepo(valid=True)
+    audit = SpyAuditRepo()
+    svc = PublishingService(kb, audit)
+    svc.publish("acme", "admin-1", item_id, ver_id)
+    assert len(kb.published) == 1
+    assert audit.events[0][2] == "PUBLISH_VERSION"
+
+    missing_svc = PublishingService(FakeKBRepo(valid=False), SpyAuditRepo())
+    with pytest.raises(ResourceNotFoundError) as exc_info:
+        missing_svc.publish("acme", "admin-1", item_id, ver_id)
+    assert exc_info.value.status_code == 404
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **ប្រើ SQLAlchemy ORM Model ផ្ទាល់ជា FastAPI Response**: បណ្តាលឱ្យលេចធ្លាយ `password_hash` ឬ `embedding` vectors (1024 floats) ទៅ JSON API! ត្រូវ Map ទៅ Pydantic Response DTOs (`schemas/`) ជានិច្ច។
+2. **Import FastAPI `HTTPException` ក្នុង Repository**: បំបែក Layer separation; Repository គួរ Return `None`/`bool` ឬ Raise Domain exceptions ហើយឱ្យ `@app.exception_handler(DomainError)` បម្លែងទៅ HTTP Status។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Widget Security Headers**: កំណត់ `Content-Security-Policy: frame-ancestors 'self' https://portal.company.com;` លើ `/widget` route និងកុំដាក់ `ALLOW_ORIGINS=["*"]` លើ Admin routes។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. សរសេរ FastAPI `@app.exception_handler(DomainError)` ដើម្បីបម្លែង `ResourceNotFoundError` ទៅ HTTP `404` JSON ស្អាតដោយគ្មាន Stack Trace។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    ```python
+    @app.exception_handler(DomainError)
+    async def domain_error_handler(_request: Request, exc: DomainError):
+        return JSONResponse(status_code=exc.status_code, content={"error": exc.message})
+    ```
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="15-enterprise-rag-capstone/enterprise-rag-project-structure"
+  questions={[
+    {
+      id: "q1",
+      prompt: "តាមក្បួន Dependency Direction ក្នុង apps/api តើ Layer ណាដែលអនុញ្ញាតឱ្យសរសេរ SQLAlchemy / pgvector Queries?",
+      options: [
+        "apps/web/src/components/",
+        "apps/api/app/api/ (FastAPI Routers)",
+        "apps/api/app/repositories/",
+        "apps/api/app/schemas/"
+      ],
+      correctIndex: 2,
+      explanation: "Repository layer (app/repositories/) ទទួលខុសត្រូវ Data Access តែមួយគត់។ Router និង Service ហៅតាម DI។"
+    },
+    {
+      id: "q2",
+      prompt: "ហេតុអ្វី External AI Clients (OpenRouter, Docling, SentenceTransformers, S3) ត្រូវរុំទុកក្នុង app/integrations/?",
+      options: [
+        "ដើម្បីប្តូរ Provider ឬ Mock ក្នុង Unit Tests ងាយស្រួល ដោយមិនបាច់កែ Business Logic ក្នុង app/services/",
+        "ព្រោះ FastAPI ហាម import library ក្នុង services/",
+        "ដើម្បីរត់កូដ Python ក្នុង Browser",
+        "ដើម្បីជំនួស Alembic migrations"
+      ],
+      correctIndex: 0,
+      explanation: "ការរុំ External SDKs ក្នុង integrations/ កាត់បន្ថយ Coupling និងជួយឱ្យ Services អាច Test បានលឿនជាមួយ Fakes។"
+    },
+    {
+      id: "q3",
+      prompt: "តើ Database Service ក្នុង docker-compose.yml គួរប្រើ Image ណាដើម្បីគាំទ្រ Vector Search ភ្លាមៗ?",
+      options: [
+        "postgres:16-alpine ដោយមិនបាច់ extension",
+        "pgvector/pgvector:pg17 រួមជាមួយ Alembic migration បើក CREATE EXTENSION vector",
+        "redis:7-alpine ជា Primary SQL database",
+        "minio/minio សម្រាប់ SQL joins"
+      ],
+      correctIndex: 1,
+      explanation: "Image pgvector/pgvector ភ្ជាប់មកជាមួយ pgvector binary រួចជាស្រេច ហើយ Alembic បើក extension និង HNSW index។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. ហេតុអ្វីត្រូវបំបែក Pydantic Schemas ពី SQLAlchemy Models?">
+    ការពារការលេចធ្លាយ Internal fields (`password_hash`, `embedding` vectors) និងអនុញ្ញាតឱ្យ Refactor DB Schema ដោយមិនបំបែក REST API contract។
+  </Accordion>
+  <Accordion title="២. ត្រឡប់ទៅមើលប្លង់ស្ថាបត្យកម្មពេញលេញនៅឯណា?">
+    សូមមើល [End-to-End RAG System Architecture](/docs/14-production-rag-engineering/end-to-end-rag-system-architecture)។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **Clean Monorepo (`Router -> Service -> Repository -> DB` + `integrations/`)** ធ្វើឱ្យ Portfolio Projects ទាំង ៣ ងាយ Test, Maintain និង Deploy។
+- ឯកសារយោង៖ [FastAPI Bigger Applications](https://fastapi.tiangolo.com/tutorial/bigger-applications/), [SQLAlchemy 2.0 Async Docs](https://docs.sqlalchemy.org/en/20/orm/extensions/asyncio.html)

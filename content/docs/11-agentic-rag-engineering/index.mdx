@@ -1,0 +1,45 @@
+---
+title: Module 11 · Agentic RAG Engineering
+description: សាងសង់ Stateful Agentic RAG Workflows ជាមួយ LangChain Tools និង LangGraph StateGraph៖ Semantic Routing, CRAG/Self-RAG, Multi-Hop Guardrails, Memory & Human-in-the-Loop។
+---
+
+# Module 11 · Agentic RAG Engineering
+
+<LessonOutlineBanner
+  moduleLabel="Module 11 · Core Engineering"
+  status="Implemented"
+  estimatedMinutes={200}
+  prerequisites={["Module 09 (RAG Pipeline)", "Module 10 (Advanced RAG)"]}
+/>
+
+នៅពេល Single-Shot RAG មិនអាចដោះស្រាយសំណួរ Multi-Hop, Conditional Tool Calling ឬ Verification បាន អ្នកត្រូវការ **Stateful Cyclic Agent Graph (LangGraph)** ដែលមាន Guardrails ច្បាស់លាស់៖ Loop caps, Budget limits, PostgreSQL/Memory Checkpointing និង **Human-in-the-Loop (HITL)** សម្រាប់ High-stakes actions។
+
+## មេរៀនក្នុង Module 11
+
+<Cards>
+  <Card
+    title="11.1 Semantic Routing & Tool Selection"
+    description="Tiered Semantic Router (<15ms) + LangChain Tool Calling Router ជាមួយ Confidence Threshold & Decision Margin។"
+    href="/docs/11-agentic-rag-engineering/query-routing-and-intent-classification"
+  />
+  <Card
+    title="11.2 Corrective RAG (CRAG) & Self-RAG"
+    description="ការបង្កើត LangGraph Self-Correction Loop (Correct/Ambiguous/Incorrect), Rewrite Fallback និង IsSupported Guardrail។"
+    href="/docs/11-agentic-rag-engineering/self-rag-and-crag"
+  />
+  <Card
+    title="11.3 Multi-Hop Reasoning & Iterative Retrieval"
+    description="IRCoT Bridge-Entity Retrieval, Deduplication, Stagnation Detection, Max Hops និង Token Budget Cap។"
+    href="/docs/11-agentic-rag-engineering/multi-step-iterative-retrieval"
+  />
+  <Card
+    title="11.4 Memory, Multi-Agent & Human-in-the-Loop"
+    description="Working/Episodic/Shared Memory Isolation, LangGraph Checkpointing, Human-in-the-Loop Interrupts និង Multi-Agent Trade-offs។"
+    href="/docs/11-agentic-rag-engineering/memory-and-multi-agent-rag"
+  />
+</Cards>
+
+## លំហាត់ប្រតិបត្តិ (Lab 11)
+
+- Lab folder: `labs/11-agentic-rag-engineering/`
+- សាងសង់ LangGraph CRAG + Multi-Hop State Machine ជាមួយ Tool Calling, Max-Loop Guardrail និង Pytest integration tests។

@@ -1,0 +1,45 @@
+---
+title: Module 13 · Full-Stack RAG Engineering
+description: សាងសង់ Production RAG Frontend ដោយប្រើ Next.js App Router, React, TypeScript, Tailwind CSS, shadcn/ui, TanStack Query, React Hook Form & Zod, SSE Citation Drawer និង Admin RBAC។
+---
+
+# Module 13 · Full-Stack RAG Engineering
+
+<LessonOutlineBanner
+  moduleLabel="Module 13 · Core Engineering"
+  status="Implemented"
+  estimatedMinutes={190}
+  prerequisites={["Module 02 (FastAPI Backend)", "Module 09 (RAG Pipeline & SSE)"]}
+/>
+
+ប្រព័ន្ធ RAG ដែលមានតែ Python API គឺនៅពាក់កណ្តាលផ្លូវប៉ុណ្ណោះ។ នៅក្នុង Module នេះ អ្នកនឹងសាងសង់ Frontend ពេញលេញសម្រាប់ **Enterprise FAQ RAG (Project 2)**៖ រាប់បញ្ចូលទាំង Accessible Chat UI (`shadcn/ui` + Tailwind), **4-State UI Completeness** (Loading/Error/Empty/Success), Type-safe API client (**TanStack Query + React Hook Form + Zod**), Real-time **SSE Streaming Citations Drawer** និង **Admin Knowledge Base Draft/Publish + RBAC Console**។
+
+## មេរៀនក្នុង Module 13
+
+<Cards>
+  <Card
+    title="13.1 Next.js, Tailwind & shadcn/ui RAG Architecture"
+    description="ការរៀបចំ Next.js App Router Layers, 4-State UI Completeness និង Accessible Chat + Citation Layout។"
+    href="/docs/13-fullstack-rag-engineering/nextjs-shadcn-and-rag-ui"
+  />
+  <Card
+    title="13.2 TanStack Query, React Hook Form & Zod"
+    description="End-to-end Schema validation (Zod), Optimistic mutations, Query key factories និង Typed FastAPI client។"
+    href="/docs/13-fullstack-rag-engineering/tanstack-query-forms-and-zod"
+  />
+  <Card
+    title="13.3 SSE Streaming Citations & Chat History"
+    description="ការប្រើ ReadableStream Parse SSE events (sources/delta/done), Auto-scroll, AbortController និង Chat Persistence។"
+    href="/docs/13-fullstack-rag-engineering/streaming-citations-and-chat-history"
+  />
+  <Card
+    title="13.4 Admin KB Workflow & RBAC Console"
+    description="Document Upload/Ingestion Status Polling, Draft-to-Publish Approval UI, Feedback Analytics និង Role Guards។"
+    href="/docs/13-fullstack-rag-engineering/admin-kb-workflow-and-rbac"
+  />
+</Cards>
+
+## លំហាត់ប្រតិបត្តិ (Lab 13)
+
+- Lab folder: `labs/13-fullstack-rag-engineering/`
+- សាងសង់ Typed Zod schemas, TanStack Query hooks និង SSE Stream Parser TypeScript module ជាមួយ automated `tsx --test` verification។

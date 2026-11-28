@@ -1,0 +1,345 @@
+---
+title: 7.4 pgvector, Qdrant & Vector Stores
+description: ការប្រៀបធៀបស្ថាបត្យកម្មរវាង PostgreSQL + pgvector និង Dedicated Vector DBs (Qdrant), Repository Protocol, Transactional Outbox Pattern និង VectorSearchPlayground។
+---
+
+<LessonProgress
+  lessonId="07-vector-database-search/pgvector-qdrant-and-vector-stores"
+  lessonTitle="Module 07 · Lesson 4: pgvector, Qdrant & Vector Stores"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+- សម្រេចចិត្តដោយផ្អែកលើ Data Size, Latency SLA និង Ops Complexity រវាង **PostgreSQL + pgvector** និង **Qdrant**។
+- ប្រើប្រាស់ `VectorSearchPlayground` ដើម្បីប្រៀបធៀប Metric Cosine vs Dot Product vs Euclidean លើកំណត់ត្រាពិត។
+- អនុវត្ត Clean **Repository Protocol (`VectorStore`)** ដើម្បីកុំឱ្យ Business Logic ជាប់ស្អិតជាមួយ Vector DB vendor តែមួយ។
+- រចនា **Transactional Outbox Pattern** ដើម្បីលុបបំបាត់បញ្ហា Dual-Write Inconsistency នៅពេលប្រើ PostgreSQL រួមជាមួយ Qdrant។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ក្រុមហ៊ុនមួយបានប្រើ Vector DB ដាច់ដោយឡែកពី PostgreSQL ដែលផ្ទុក `documents` និង `users`។ ថ្ងៃមួយ Admin លុបឯកសារគោលការណ៍ចាស់ចេញពី PostgreSQL ប៉ុន្តែ Request ទៅ Vector DB បរាជ័យដោយសារ Network timeout។ លទ្ធផលគឺ **Ghost Chunks** នៅតែលេចឡើងក្នុងចម្លើយ AI ទាំងដែលឯកសារដើមលុបបាត់ហើយ! ការជ្រើសរើស Vector Store មិនមែនគ្រាន់តែរឿង Benchmark ms ប៉ុណ្ណោះទេ ប៉ុន្តែជារឿង **Data Consistency** និង **Operational Simplicity**។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m07-pgvector-vs-qdrant"
+  title="ស្ថាបត្យកម្ម Single Store (pgvector) vs Dual Store Outbox (Qdrant)"
+  objective="ប្រៀបធៀប ACID Single Source of Truth ទល់នឹង Transactional Outbox Pattern សម្រាប់ Dual-DB Consistency។"
+  origin="STORAGE ARCHITECTURE"
+  nodes={[
+    { id: "api", label: "FastAPI Service", sublabel: "Write / Delete Doc", x: 48, y: 116, width: 168, treatment: "input", tag: "API" },
+    { id: "pg", label: "PostgreSQL ACID", sublabel: "Docs + Chunks + Outbox", x: 328, y: 116, width: 168, treatment: "focal", tag: "ACID" },
+    { id: "pgvec", label: "pgvector Native", sublabel: "<= 5M Chunks (1 DB)", x: 608, y: 48, width: 168, treatment: "store", tag: "OPT A" },
+    { id: "relay", label: "Celery Outbox", sublabel: "Idempotent UUIDv5", x: 608, y: 184, width: 168, treatment: "backend", tag: "OPT B" },
+    { id: "qdrant", label: "Qdrant Cluster", sublabel: "Sharded > 10M Docs", x: 880, y: 184, width: 160, treatment: "external", tag: "QDRANT" }
+  ]}
+  edges={[
+    { id: "e1", from: "api", to: "pg", label: "1 ACID TX", kind: "primary" },
+    { id: "e2", from: "pg", to: "pgvec", label: "SAME TABLES", kind: "primary" },
+    { id: "e3", from: "pg", to: "relay", label: "OUTBOX EVENT", kind: "dashed" },
+    { id: "e4", from: "relay", to: "qdrant", label: "UPSERT/DELETE", kind: "link" }
+  ]}
+  steps={[
+    {
+      id: "s1",
+      title: "Option A: PostgreSQL + pgvector (<= 5M Chunks)",
+      explanation: "ឯកសារ Chunks, Vectors និង ACLs ស្ថិតក្នុង Database តែមួយ — ការលុប ឬ Update កើតឡើងក្នុង 1 ACID Transaction គ្មាន Ghost Chunks។",
+      activeNodeIds: ["api", "pg", "pgvec"],
+      activeEdgeIds: ["e1", "e2"],
+      formula: "Default Primary Stack (Low Ops Overhead)"
+    },
+    {
+      id: "s2",
+      title: "Option B: Transactional Outbox សម្រាប់ Dual Store (Qdrant)",
+      explanation: "ពេលត្រូវការ Dedicated Qdrant Cluster (> 10M chunks), API កត់ត្រា outbox_events ក្នុង Transaction តែមួយ ហើយ Celery Worker Relay ធ្វើ Sync Idempotent ទៅ Qdrant។",
+      activeNodeIds: ["api", "pg", "relay", "qdrant"],
+      activeEdgeIds: ["e1", "e3", "e4"],
+      formula: "Zero Ghost Chunks via Outbox Relay + UUIDv5"
+    }
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+### តារាងប្រៀបធៀប PostgreSQL + `pgvector` ទល់នឹង `Qdrant`
+
+| កត្តាវិស្វកម្ម | PostgreSQL + `pgvector` | Dedicated `Qdrant` Cluster |
+|---|---|---|
+| **Primary Stack Role** | **Default Primary Store** ($\le 5\text{M}$ chunks) | High-scale / Dedicated Search ($\gt 5\text{M}$–$100\text{M}$) |
+| **ACID & Joins** | **Native ACID** (JOIN `users`, `acls`, `versions`) | Eventual consistency (ត្រូវការ Outbox sync) |
+| **Hybrid Search** | `pgvector` + PostgreSQL `tsvector` FTS | Native Sparse + Dense + RRF Fusion |
+| **Quantization** | `halfvec` (FP16), `bit` (BQ) | SQ8, PQ, Binary Quantization + On-disk memmap |
+| **Multi-Tenancy** | Partial indexes / Table Partitioning | Native `tenant_id` (`m=0, payload_m=16`) & Sharding |
+| **Ops Overhead** | ទាប (Database តែ ១ គ្រាប់សម្រាប់ Backup/Monitor) | ខ្ពស់ជាង (ត្រូវ Monitor & Sync DB ទី ២) |
+
+---
+
+## 5. Interactive Metric Playground
+
+សាកល្បង `VectorSearchPlayground` ខាងក្រោមដើម្បីសង្កេតផលប៉ះពាល់នៃ Metric `Cosine` vs `Dot Product` vs `Euclidean` (ឧ. Doc ដែលមិនទាន់ Normalize នឹងលំអៀងពេលប្រើ Dot Product)៖
+
+<VectorSearchPlayground />
+
+---
+
+## 6. ការដំឡើង និងបរិស្ថានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+uv init vector-store-repo --python 3.12
+cd vector-store-repo
+uv add numpy pydantic pytest
+# Optional សម្រាប់ Qdrant local docker & client:
+# uv add qdrant-client psycopg[binary] pgvector
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+កូដខាងក្រោមបង្កើត **Repository Pattern (`VectorStoreProtocol`)** រួមជាមួយ **Idempotent Point ID (`uuid5`)** និង File-backed store (ដែលដំណើរការជា Reference template សម្រាប់ Swap ទៅ `PgVectorStore` ឬ `QdrantStore` ដោយមិនប៉ះ RAG Service)៖
+
+```python
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Protocol, Sequence
+import uuid
+import numpy as np
+from pydantic import BaseModel, Field
+
+
+class ChunkRecord(BaseModel):
+    doc_id: str = Field(min_length=1)
+    chunk_index: int = Field(ge=0)
+    tenant_id: str = Field(min_length=1)
+    text: str = Field(min_length=1)
+    vector: list[float]
+
+    @property
+    def point_id(self) -> str:
+        """Deterministic UUIDv5 prevents duplicate ghost records across retries."""
+        key = f"{self.tenant_id}:{self.doc_id}:{self.chunk_index}"
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, key))
+
+
+class SearchResult(BaseModel):
+    point_id: str
+    doc_id: str
+    text: str
+    score: float
+
+
+class VectorStoreProtocol(Protocol):
+    def upsert(self, records: Sequence[ChunkRecord]) -> int: ...
+    def search(self, query_vec: Sequence[float], tenant_id: str, top_k: int = 5) -> list[SearchResult]: ...
+    def delete_by_doc(self, tenant_id: str, doc_id: str) -> int: ...
+
+
+class LocalJSONVectorStore:
+    """Deterministic file-backed VectorStore implementing the same contract as pgvector/Qdrant."""
+
+    def __init__(self, filepath: Path) -> None:
+        self.filepath = filepath
+        self._items: dict[str, dict] = {}
+        if filepath.exists():
+            self._items = json.loads(filepath.read_text(encoding="utf-8"))
+
+    def _flush(self) -> None:
+        self.filepath.parent.mkdir(parents=True, exist_ok=True)
+        self.filepath.write_text(json.dumps(self._items, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    @staticmethod
+    def _normalize(vec: Sequence[float]) -> list[float]:
+        arr = np.asarray(vec, dtype=np.float32)
+        norm = float(np.linalg.norm(arr))
+        return (arr / norm).tolist() if norm > 0 else arr.tolist()
+
+    def upsert(self, records: Sequence[ChunkRecord]) -> int:
+        for r in records:
+            self._items[r.point_id] = {
+                "point_id": r.point_id,
+                "doc_id": r.doc_id,
+                "tenant_id": r.tenant_id,
+                "text": r.text,
+                "vector": self._normalize(r.vector),
+            }
+        self._flush()
+        return len(records)
+
+    def search(self, query_vec: Sequence[float], tenant_id: str, top_k: int = 5) -> list[SearchResult]:
+        q = np.asarray(self._normalize(query_vec), dtype=np.float32)
+        scored: list[SearchResult] = []
+        for item in self._items.values():
+            if item["tenant_id"] != tenant_id:
+                continue
+            v = np.asarray(item["vector"], dtype=np.float32)
+            scored.append(
+                SearchResult(
+                    point_id=item["point_id"],
+                    doc_id=item["doc_id"],
+                    text=item["text"],
+                    score=round(float(np.dot(q, v)), 4),
+                )
+            )
+        scored.sort(key=lambda r: r.score, reverse=True)
+        return scored[:top_k]
+
+    def delete_by_doc(self, tenant_id: str, doc_id: str) -> int:
+        to_remove = [
+            pid for pid, item in self._items.items()
+            if item["tenant_id"] == tenant_id and item["doc_id"] == doc_id
+        ]
+        for pid in to_remove:
+            del self._items[pid]
+        if to_remove:
+            self._flush()
+        return len(to_remove)
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```python
+from pathlib import Path
+from vector_store_repo import ChunkRecord, LocalJSONVectorStore
+
+store = LocalJSONVectorStore(Path("data/store.json"))
+store.upsert([
+    ChunkRecord(doc_id="hr.pdf", chunk_index=0, tenant_id="acme", text="Annual leave policy (18 days).", vector=[0.9, 0.1, 0.0]),
+    ChunkRecord(doc_id="it.pdf", chunk_index=0, tenant_id="acme", text="VPN setup guide for staff.", vector=[0.1, 0.9, 0.0]),
+])
+print(store.search([0.95, 0.05, 0.0], tenant_id="acme", top_k=1))
+```
+
+*Expected Output (Illustrative):*
+`[SearchResult(point_id='...', doc_id='hr.pdf', text='Annual leave policy (18 days).', score=0.9985)]`
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+# test_vector_store_repo.py
+from pathlib import Path
+from vector_store_repo import ChunkRecord, LocalJSONVectorStore
+
+
+def test_idempotent_upsert_and_delete_removes_ghost_chunks(tmp_path: Path) -> None:
+    store = LocalJSONVectorStore(tmp_path / "vec.json")
+    rec1 = ChunkRecord(doc_id="hr.pdf", chunk_index=0, tenant_id="acme", text="Leave v1", vector=[1.0, 0.0])
+    rec1_updated = ChunkRecord(doc_id="hr.pdf", chunk_index=0, tenant_id="acme", text="Leave v2", vector=[1.0, 0.0])
+    rec_it = ChunkRecord(doc_id="it.pdf", chunk_index=0, tenant_id="acme", text="VPN", vector=[0.0, 1.0])
+
+    store.upsert([rec1, rec_it])
+    store.upsert([rec1_updated])  # Same deterministic UUIDv5 -> overwrites v1
+
+    hits = store.search([1.0, 0.0], tenant_id="acme", top_k=5)
+    assert hits[0].text == "Leave v2"
+    assert len(hits) == 2
+
+    deleted = store.delete_by_doc("acme", "hr.pdf")
+    assert deleted == 1
+    remaining = store.search([1.0, 0.0], tenant_id="acme", top_k=5)
+    assert [h.doc_id for h in remaining] == ["it.pdf"]
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **Random UUID4 ពេល Re-ingesting Document**: បើបង្កើត `uuid4()` រាល់ពេល Run script, Chunk ដដែលនឹងមាន 2–3 copies ក្នុង Vector DB ធ្វើឱ្យ Search ត្រឡប់ Duplicate chunks! ត្រូវប្រើ Deterministic `uuid5(NAMESPACE_URL, f"{tenant}:{doc}:{chunk_idx}")`។
+2. **Dual-Write គ្មាន Outbox**: Postgres commit ជោគជ័យ តែ Qdrant fail នាំឱ្យ Index បាត់ទិន្នន័យរហូត។
+3. **Mixing Dot Product ជាមួយ Unnormalized Vectors**: ដូចឃើញក្នុង `VectorSearchPlayground`, `Doc #2` ដែលមាន vector norm ធំនឹងឈ្នះគ្រប់ Query បើមិន Normalize។
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- **Default Choice**: ចាប់ផ្តើមពី **PostgreSQL + pgvector** សម្រាប់ Project 1 និង Project 2 របស់យើង (`<= 5M` chunks) ព្រោះវាកាត់បន្ថយ Infra 50% និងផ្តល់ ACID Transactions ជាមួយ User RBAC និង Draft/Publish tables។
+- **Migration Path**: ដោយសារ Service layer ហៅតែ `VectorStoreProtocol`, ការផ្លាស់ប្តូរទៅ `Qdrant` នៅពេល Scale មិនប៉ះពាល់ API Routes ឬ LangChain pipeline ឡើយ។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+1. ក្រុមហ៊ុន Startup មាន PostgreSQL server 16 GB RAM និងឯកសារ 120,000 chunks (1536 dims) ភ្ជាប់ជាមួយ `users` និង `subscriptions`។ តើជ្រើសរើស `pgvector` ឬ Qdrant cluster? ចូរគណនា Memory ជាក់ស្តែង។
+2. សាកល្បងប្តូរ Metric ក្នុង `VectorSearchPlayground` ទៅ `Dot Product` រួចពន្យល់មូលហេតុដែល Doc #2 ឈ្នះ។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    - **Startup 120,000 chunks**: គួរប្រើ **`PostgreSQL + pgvector (halfvec)`**! $120,000 \times 1536 \times 2\text{ bytes} \approx 351.6\text{ MiB}$ (+ ~15 MiB HNSW graph) ស្ថិតក្នុង 16 GB RAM យ៉ាងងាយស្រួល ហើយទទួលបាន ACID transactions ដោយគ្មាន Sync service។
+    - **Dot Product លើ Doc #2**: Doc #2 មាន Norm $\approx 14.14$ (មិន Normalize) ធ្វើឱ្យ $\mathbf{a} \cdot \mathbf{b} = \|\mathbf{a}\|\|\mathbf{b}\|\cos\theta$ ឡើងដល់ `12.40` ខ្ពស់ជាង Doc #1 (`1.31`) ទោះបីមុំរបស់ Doc #1 ជិត 1.0 ជាងក៏ដោយ។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="07-vector-database-search/pgvector-qdrant-and-vector-stores"
+  questions={[
+    {
+      id: "q1",
+      prompt: "តើអត្ថប្រយោជន៍ស្ថាបត្យកម្មធំបំផុតនៃការប្រើ PostgreSQL + pgvector ធៀបនឹង Dedicated Vector DB ដាច់ដោយឡែកសម្រាប់ប្រព័ន្ធខ្នាតតូច-មធ្យម (< 5M chunks) គឺជាអ្វី?",
+      options: [
+        "pgvector លឿនជាង Qdrant 100 ដងនៅលើ 100 លានវ៉ិចទ័រ",
+        "រក្សាទុក Relational data, User permissions និង Vectors ក្នុង Database តែមួយជាមួយ ACID Transactions ដោយគ្មានបញ្ហា Dual-Write Sync",
+        "pgvector មិនត្រូវការ RAM ដើម្បីប្រើ HNSW Index ទេ",
+        "pgvector បង្កើត Embeddings ដោយស្វ័យប្រវត្តិដោយមិនប្រើ Model"
+      ],
+      correctIndex: 1,
+      explanation: "Single Source of Truth ក្នុង PostgreSQL លុបបំបាត់បញ្ហា Dual-write inconsistency និងកាត់បន្ថយបន្ទុក Ops។"
+    },
+    {
+      id: "q2",
+      prompt: "ក្នុង SQL របស់ pgvector ហេតុអ្វីបានជា Operator `<#>` គណនា 'Negative Inner Product' (តម្លៃដក)?",
+      options: [
+        "ដោយសារ PostgreSQL Indexes តម្រៀប ASC (តូចទៅធំ) ដូច្នេះសញ្ញាដកធ្វើឱ្យ Inner Product ធំបំផុតក្លាយជាតម្លៃតូចបំផុតសម្រាប់ Index Scan",
+        "ដើម្បីការពារ SQL Injection",
+        "ព្រោះ Dot product តែងតែអវិជ្ជមានជានិច្ច",
+        "ដើម្បីបម្លែង cosine ទៅជា radians"
+      ],
+      correctIndex: 0,
+      explanation: "ANN indexes ក្នុង pgvector ត្រូវបានរចនាសម្រាប់ Distance minimization (ORDER BY col <op> query ASC)។"
+    },
+    {
+      id: "q3",
+      prompt: "តើពេលណាដែលវិស្វករគួរផ្លាស់ប្តូរពី pgvector ទៅប្រើ Dedicated Vector DB ដូចជា Qdrant?",
+      options: [
+        "នៅពេលទើបតែមានឯកសារ 500 PDFs",
+        "នៅពេលទំហំ Vectors + HNSW លើស RAM របស់ Postgres server, ត្រូវការ Distributed Sharding ឬ Native SQ8/PQ/Hybrid Search ខ្នាតធំ",
+        "នៅពេលចង់សរសេរ SQL JOIN ជាមួយតារាង Users",
+        "នៅពេលប្រើ Python 3.12"
+      ],
+      correctIndex: 1,
+      explanation: "Qdrant ផ្តល់ Distributed Sharding, Native SQ8/PQ/BQ Quantization និង On-disk memmap សម្រាប់ Dataset រាប់សិបលាន vectors។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. ប្រសិនបើប្រើ Qdrant ជាមួយ PostgreSQL តើអ្នកដោះស្រាយបញ្ហា Dual-Write Consistency យ៉ាងដូចម្តេច?">
+    ប្រើ **Transactional Outbox Pattern**: សរសេរ Document metadata + Outbox event (`UPSERT_CHUNKS` / `DELETE_DOC`) ចូលក្នុង PostgreSQL Transaction តែមួយ រួចឱ្យ Celery Worker អាន Outbox ទៅ Sync ជាមួយ Qdrant ដោយប្រើ Idempotent UUIDv5 Point IDs។
+  </Accordion>
+  <Accordion title="២. តើ `Repository Protocol` ជួយសម្រួល Testing និង Refactoring យ៉ាងដូចម្តេច?">
+    នៅពេល Pipeline ពឹងផ្អែកលើ `VectorStoreProtocol` ជាជាង `QdrantClient` ផ្ទាល់, Unit tests អាចដំណើរការភ្លាមៗជាមួយ In-memory/Local mock ក្រោម 100 ms ហើយ Integration tests អាចរត់ទល់នឹង `pgvector` Docker container ដោយគ្មានការផ្លាស់ប្តូរ Business logic។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- **`PostgreSQL + pgvector`** គឺជាជម្រើសល្អបំផុតសម្រាប់ Production RAG ខ្នាតតូច-មធ្យម ($\le 5\text{M}$ chunks) ព្រោះវាមាន ACID Transactions និង Single Source of Truth។
+- **Repository Pattern (`VectorStoreProtocol`) + Deterministic `uuid5`** ការពារ Ghost chunks និង Vendor lock-in។
+- ឯកសារយោង៖ [pgvector Official Repository](https://github.com/pgvector/pgvector), [Qdrant Documentation](https://qdrant.tech/documentation/)

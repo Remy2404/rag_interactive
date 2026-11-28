@@ -1,10 +1,9 @@
 {
-  "title": "04. Document Engineering",
-  "collapsible": true,
-  "defaultOpen": false,
+  "title": "04 · Document Engineering",
   "pages": [
-    "document-parsing-and-ocr",
-    "chunking-strategies-and-overlap",
+    "index",
+    "docling-parsing-and-ocr",
+    "docling-tables-and-layout-serialization",
     "metadata-extraction-and-enrichment",
     "incremental-ingestion-pipelines"
   ]

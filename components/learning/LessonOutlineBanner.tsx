@@ -3,7 +3,7 @@ import Link from "next/link";
 
 interface LessonOutlineBannerProps {
   moduleLabel: string;
-  status?: "Planned" | "In Progress";
+  status?: "Planned" | "In Progress" | "Implemented";
   estimatedMinutes: number;
   prerequisites: readonly string[];
 }
@@ -40,7 +40,7 @@ export function LessonOutlineBanner({
           មេរៀននេះស្ថិតក្នុងស្ថានភាព <strong>{status}</strong> (គ្រោងមេរៀន និងគោលគំនិតស្នូល)។
         </span>
         <Link
-          href="/docs/02-mathematics/embeddings-and-cosine-similarity"
+          href="/docs/06-embedding-engineering/embeddings-and-cosine-similarity"
           className="inline-flex items-center gap-1 font-medium text-[var(--rag-accent)] no-underline hover:underline"
         >
           <span>សិក្សាមេរៀន Flagship ពេញលេញ</span>

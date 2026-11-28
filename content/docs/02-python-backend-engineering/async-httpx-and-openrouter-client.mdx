@@ -1,0 +1,271 @@
+---
+title: Async HTTPX & OpenRouter LLM Gateway Client
+description: សាងសង់ Production-Grade Async HTTPX Client សម្រាប់ OpenRouter API ជាមួយ Timeouts, Exponential Backoff Retries និង SSE Streaming
+---
+
+<LessonProgress
+  lessonId="02-python-backend-engineering/async-httpx-and-openrouter-client"
+  lessonTitle="Module 02 · Lesson 3: Async HTTPX & OpenRouter LLM Gateway Client"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- សរសេរ **`httpx.AsyncClient`** ជាមួយ Connection Pooling និង Explicit Connect/Read Timeouts។
+- អនុវត្ត **Retry with Exponential Backoff + Jitter** សម្រាប់ `429 Rate Limit` និង `5xx` Errors។
+- តភ្ជាប់ **OpenRouter API** តាម Unified OpenAI-Compatible Format ដោយប្រើ Pydantic DTOs។
+- Parse **Server-Sent Events (SSE)** Stream ដើម្បីបញ្ជូន Tokens ទៅ Frontend ភ្លាមៗ។
+
+---
+
+## 2. បញ្ហាអាជីវកម្មជាក់ស្តែង (Real-World Business Problem)
+
+ក្នុង Production RAG ការហៅ LLM Provider តាមអ៊ីនធឺណិតតែងជួប `429 Too Many Requests`, Transient `502/503`, ឬ Hanging Connections។ ប្រសិនបើ Client គ្មាន Timeout និង Backoff Retry ឬបង្កើត `httpx.AsyncClient()` ថ្មីរាល់ Request ប្រព័ន្ធនឹងអស់ File Descriptors និងធ្លាក់ Availability។
+
+---
+
+## 3. ស្ថាបត្យកម្ម និងលំហូរការងារ (Architecture & Workflow)
+
+<StepDiagram
+  slug="m02-openrouter-httpx"
+  title="Resilient Async OpenRouter Gateway Client"
+  objective="បង្ហាញលំហូរ Request Lifecycle ពី Connection Pool, Retry Policy រហូតដល់ SSE Token Streaming។"
+  origin="HTTPX CLIENT"
+  nodes={[
+    { id: "pool", label: "AsyncClient Pool", sublabel: "Lifespan Shared", x: 48, y: 56, treatment: "input", tag: "POOL" },
+    { id: "retry", label: "Retry + Backoff", sublabel: "429 / 502 / 503", x: 304, y: 56, treatment: "focal", tag: "RETRY" },
+    { id: "openrouter", label: "OpenRouter API", sublabel: "Unified LLM Gateway", x: 560, y: 56, treatment: "external", tag: "EXT" },
+    { id: "sse", label: "SSE Token Stream", sublabel: "AsyncGenerator", x: 816, y: 56, treatment: "backend", tag: "STREAM" },
+  ]}
+  edges={[
+    { id: "e1", from: "pool", to: "retry", label: "REQUEST" },
+    { id: "e2", from: "retry", to: "openrouter", label: "POST + TIMEOUT", kind: "link" },
+    { id: "e3", from: "openrouter", to: "sse", label: "DATA: CHUNK", kind: "primary" },
+  ]}
+  steps={[
+    { id: "s1", title: "Reuse Connection Pool", explanation: "បង្កើត httpx.AsyncClient តែ ១ ដងក្នុង FastAPI Lifespan ដើម្បី Reuse TLS Connections។", activeNodeIds: ["pool"], activeEdgeIds: [], formula: "AsyncClient(timeout=Timeout(5.0, read=30.0))" },
+    { id: "s2", title: "Retry on Transient Failures", explanation: "Retry តែលើ 429/502/503/504 ជាមួយ Exponential Backoff; ហាម Retry លើ 400/401!", activeNodeIds: ["pool", "retry"], activeEdgeIds: ["e1"], formula: "wait = base * (2 ** attempt) + jitter" },
+    { id: "s3", title: "OpenRouter Unified Endpoint", explanation: "ផ្ញើទៅ https://openrouter.ai/api/v1/chat/completions ជាមួយ Model ID តាម Config។", activeNodeIds: ["retry", "openrouter"], activeEdgeIds: ["e2"], formula: "model = 'openai/gpt-4o-mini'" },
+    { id: "s4", title: "Parse SSE Stream", explanation: "អាន line by line (`data: ...`) រហូតដល់ `[DONE]` និង Yield delta content។", activeNodeIds: ["openrouter", "sse"], activeEdgeIds: ["e3"], formula: "yield delta.content" },
+  ]}
+/>
+
+---
+
+## 4. ការពន្យល់បច្ចេកទេសស្នូល (Essential Technical Explanation)
+
+- **កុំបង្កើត `AsyncClient` ថ្មីរាល់ Request**: ការធ្វើ TLS handshake ថ្មីរាល់ពេលបន្ថែម Latency 50–150ms។
+- **Idempotency & Non-Retryable Codes**: 400 (Bad Request), 401 (Invalid Key), 422 មិនត្រូវ Retry ឡើយ; Retry តែ Network Timeout, `429`, និង `5xx`។
+- **Streaming Read Timeout**: កំណត់ `read=30.0` (ពេលរវាង Chunks) ដើម្បីកុំឱ្យ Stream ជាប់គាំងរហូត។
+
+---
+
+## 5. បច្ចេកវិទ្យា និង Framework (Technology & Framework)
+
+- **`httpx` (`AsyncClient`)**: Modern async HTTP/1.1 & HTTP/2 client មាន `MockTransport` សម្រាប់ Pytest។
+- **OpenRouter API**: Unified OpenAI-compatible gateway សម្រាប់ Gemini, Claude, GPT និង Open-Weights Models។
+
+---
+
+## 6. ការដំឡើង និងបរិស្ថានអនុវត្ត (Installation & Environment Setup)
+
+```bash
+cd labs/02-python-backend-engineering
+uv sync
+```
+
+---
+
+## 7. ការអនុវត្តជាជំហានៗ (Step-by-Step Runnable Implementation)
+
+```python
+import asyncio
+import json
+from collections.abc import AsyncIterator
+import httpx
+from pydantic import BaseModel
+
+
+class ChatMessage(BaseModel):
+    role: str
+    content: str
+
+
+class OpenRouterGateway:
+    RETRYABLE_STATUS = {429, 502, 503, 504}
+
+    def __init__(self, client: httpx.AsyncClient, api_key: str, model: str = "openai/gpt-4o-mini") -> None:
+        self.client = client
+        self.api_key = api_key
+        self.model = model
+        self.url = "https://openrouter.ai/api/v1/chat/completions"
+
+    def _headers(self) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://rag-academy.local",
+        }
+
+    async def complete(self, messages: list[ChatMessage], max_retries: int = 2) -> str:
+        payload = {
+            "model": self.model,
+            "temperature": 0.0,
+            "messages": [m.model_dump() for m in messages],
+        }
+        for attempt in range(max_retries + 1):
+            resp = await self.client.post(self.url, headers=self._headers(), json=payload)
+            if resp.status_code == 200:
+                data = resp.json()
+                return data["choices"][0]["message"]["content"]
+            if resp.status_code in self.RETRYABLE_STATUS and attempt < max_retries:
+                await asyncio.sleep(0.2 * (2**attempt))
+                continue
+            resp.raise_for_status()
+        raise RuntimeError("Unreachable retry loop exit")
+
+    async def stream_tokens(self, messages: list[ChatMessage]) -> AsyncIterator[str]:
+        payload = {
+            "model": self.model,
+            "temperature": 0.0,
+            "stream": True,
+            "messages": [m.model_dump() for m in messages],
+        }
+        async with self.client.stream("POST", self.url, headers=self._headers(), json=payload) as resp:
+            resp.raise_for_status()
+            async for line in resp.aiter_lines():
+                if not line.startswith("data: "):
+                    continue
+                raw = line[len("data: ") :].strip()
+                if raw == "[DONE]":
+                    break
+                chunk = json.loads(raw)
+                delta = chunk["choices"][0].get("delta", {}).get("content")
+                if delta:
+                    yield delta
+```
+
+---
+
+## 8. ការដំណើរការ និងលទ្ធផលរំពឹងទុក (Execution & Expected Output)
+
+```bash
+uv run pytest
+```
+
+*Illustrative Output (via `MockTransport` in Lab 02):*
+
+```text
+Attempt 1 -> 429 Rate Limit -> backoff 0.2s -> Attempt 2 -> 200 OK
+Streamed tokens: ['RAG ', 'uses ', 'pgvector.']
+```
+
+---
+
+## 9. ការធ្វើតេស្តស្វ័យប្រវត្តិ (Automated Testing)
+
+```python
+import pytest
+
+@pytest.mark.asyncio
+async def test_gateway_retries_on_429_and_succeeds():
+    calls = 0
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(429, json={"error": "rate_limited"})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "OK [c1]"}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        gw = OpenRouterGateway(client, api_key="test-key")
+        ans = await gw.complete([ChatMessage(role="user", content="Hi")])
+        assert ans == "OK [c1]"
+        assert calls == 2
+```
+
+---
+
+## 10. កំហុសញឹកញាប់ និងការ Debug (Common Errors & Debugging)
+
+1. **`401 Unauthorized` ពី OpenRouter**: ពិនិត្យ `Authorization: Bearer ...` និងកុំ Retry 401។
+2. **Streaming JSONDecodeError**: ពេលខ្លះ OpenRouter បញ្ជូន SSE Comment line (`: OPENROUTER PROCESSING`) ដែលមិនមែន `data: ` — ដូច្នេះត្រូវ Filter `if not line.startswith("data: "): continue`!
+
+---
+
+## 11. ដំណើរការ សុវត្ថិភាព និង Production (Performance, Security & Production)
+
+- បើក **Connection Limits** (`httpx.Limits(max_connections=100, max_keepalive_connections=20)`) ក្នុង FastAPI Lifespan។
+- ភ្ជាប់ **Fallback Model** ក្នុង OpenRouter (`models: ["openai/gpt-4o-mini", "anthropic/claude-3.5-haiku"]`) សម្រាប់ High Availability។
+
+---
+
+## 12. លំហាត់វិស្វកម្មអនុវត្ត (Hands-On Engineering Challenge)
+
+បន្ថែម `httpx.TimeoutException` catch ទៅក្នុង Retry Loop របស់ `OpenRouterGateway.complete()` ដើម្បីឱ្យ Timeout ក៏ Retry បានដែរ។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    រុំ `await self.client.post(...)` ក្នុង `try ... except httpx.TimeoutException:` ហើយបើ `attempt < max_retries` ឱ្យ `await asyncio.sleep(...)` រួច `continue`, បើអស់ Retries ឱ្យ `raise`។
+  </Accordion>
+</Accordions>
+
+---
+
+## 13. សំណួរសម្ភាសន៍បច្ចេកទេស (Technical Interview Q&A)
+
+<InteractiveQuiz
+  lessonId="02-python-backend-engineering/async-httpx-and-openrouter-client"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីយើងមិនគួរ Retry HTTP Status 400 ឬ 401?",
+      options: [
+        "ព្រោះជា Client/Auth Error ថេរ — Retry ប៉ុន្មានដងក៏នៅតែបរាជ័យដដែល និងបង្កើន Latency ឥតប្រយោជន៍",
+        "ព្រោះ httpx មិនគាំទ្រ 400",
+        "ព្រោះ 401 មានន័យថាជោគជ័យ",
+        "ព្រោះ Python crash លើ 400"
+      ],
+      correctIndex: 0,
+      explanation: "គួរ Retry តែ Transient Errors (429, 502, 503, 504, Timeout) ប៉ុណ្ណោះ។"
+    },
+    {
+      id: "q2",
+      prompt: "ហេតុអ្វី SSE Parser ត្រូវពិនិត្យ `if not line.startswith('data: ')` មុន `json.loads()`?",
+      options: [
+        "ព្រោះ SSE អាចមាន Empty keep-alive lines ឬ comment lines (ដូចជា `: OPENROUTER PROCESSING`)",
+        "ព្រោះ JSON ប្រើ XML",
+        "ដើម្បីបង្កើន Temperature",
+        "ដើម្បីបិទ Connection"
+      ],
+      correctIndex: 0,
+      explanation: "SSE protocol មាន comment lines និង blank lines រវាង events។"
+    },
+    {
+      id: "q3",
+      prompt: "ហេតុអ្វីគួរចែករំលែក `httpx.AsyncClient` តែ ១ តាម FastAPI Lifespan?",
+      options: [
+        "ដើម្បី Reuse TCP/TLS Connection Pool និងការពារ Socket Exhaustion",
+        "ដើម្បីលុប Pydantic",
+        "ដើម្បីប្រើជា Database",
+        "ដើម្បីបន្ថយ RAM របស់ Postgres"
+      ],
+      correctIndex: 0,
+      explanation: "Connection pooling កាត់ TLS handshake latency និងការពារ Ephemeral port exhaustion។"
+    }
+  ]}
+/>
+
+<Accordions>
+  <Accordion title="១. តើ Jitter ក្នុង Exponential Backoff មានតួនាទីអ្វី?">
+    ការបន្ថែម Random Jitter ការពារ **Thundering Herd Problem** នៅពេល Clients រាប់រយទទួល `429` ព្រមគ្នា ហើយ Retry នៅវិនាទីដូចគ្នាបេះបិទ។
+  </Accordion>
+</Accordions>
+
+---
+
+## 14. សេចក្តីសង្ខេប និងឯកសារយោង (Summary & Official References)
+
+- ប្រើ **`httpx.AsyncClient`** ជាមួយ Lifespan pooling, Timeouts, Exponential Backoff លើ `429/5xx` និង SSE parsing ត្រឹមត្រូវ។
+- **Official References**: [HTTPX Async Support](https://www.python-httpx.org/async/) · [OpenRouter Streaming Docs](https://openrouter.ai/docs/api-reference/streaming)
