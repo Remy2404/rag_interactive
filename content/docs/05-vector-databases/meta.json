@@ -1,0 +1,11 @@
+{
+  "title": "05. Vector Databases & Information Retrieval",
+  "collapsible": true,
+  "defaultOpen": false,
+  "pages": [
+    "bm25-and-lexical-retrieval",
+    "ann-algorithms-hnsw-ivf",
+    "metadata-filtering-and-hybrid-storage",
+    "pgvector-qdrant-and-vector-stores"
+  ]
+}

@@ -96,6 +96,25 @@ export function setLessonCompleted(lessonId: string, completed: boolean): Lesson
   return updated;
 }
 
+export function getCompletedLessonIds(raw: string): Set<string> {
+  if (!raw) return new Set();
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return new Set();
+    }
+    const ids = new Set<string>();
+    for (const [id, entry] of Object.entries(parsed as Record<string, LessonProgress>)) {
+      if (entry?.completed) {
+        ids.add(id);
+      }
+    }
+    return ids;
+  } catch {
+    return new Set();
+  }
+}
+
 export function saveQuizScore(
   lessonId: string,
   score: number,

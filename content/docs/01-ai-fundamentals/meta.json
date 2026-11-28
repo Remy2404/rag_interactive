@@ -1,0 +1,11 @@
+{
+  "title": "01. AI & LLM Fundamentals",
+  "collapsible": true,
+  "defaultOpen": false,
+  "pages": [
+    "how-llms-work",
+    "tokenization-and-context-limits",
+    "prompting-and-hallucinations",
+    "why-rag-exists"
+  ]
+}

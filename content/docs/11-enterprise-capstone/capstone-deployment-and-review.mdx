@@ -1,0 +1,367 @@
+---
+title: "Capstone Part 4: Production Hardening & Review"
+description: "Observability, Load Testing, Incident Runbooks, Blue-Green Re-Indexing និង Production Readiness Checklist សម្រាប់គម្រោង Capstone"
+---
+
+<LessonProgress
+  lessonId="11-enterprise-capstone/capstone-deployment-and-review"
+  lessonTitle="Module 11 · Lesson 4: Capstone Part 4: Production Hardening & Review"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- រៀបចំ **Observability Dashboard (OpenTelemetry Traces, Retrieval Telemetry)** ដោយកត់ត្រា Latency, Scores និង Cost ដោយមិន Log PII។
+- សរសេរ **Incident Runbooks** និង **Circuit Breakers** សម្រាប់ដោះស្រាយករណី Vector DB យឺត, LLM Rate Limit (429) ឬ Prompt Injection Spike។
+- អនុវត្ត **Blue-Green Index Aliasing** សម្រាប់ Zero-Downtime Re-Indexing ពេលប្តូរ Embedding Model ឬ Chunking Config។
+- ការពារគម្រោង Capstone ឆ្លងកាត់ **Production Readiness Review (PRR) Checklist**។
+
+---
+
+## 2. បញ្ហា និងការប្រៀបធៀបក្នុងជីវិតពិត (Problem & Real-World Analogy)
+
+### បញ្ហា៖ ប្រព័ន្ធស្អាតក្នុង Test ប៉ុន្តែគាំងពេលបើកឱ្យប្រើថ្ងៃដំបូង
+
+ឧបមាថាប្រព័ន្ធ RAG Capstone របស់អ្នកទទួលបាន Recall@5 = 0.94 និង Faithfulness = 0.95 លើ Golden Set។ ប៉ុន្តែនៅម៉ោង ៩ ព្រឹកថ្ងៃច័ន្ទ៖
+- បុគ្គលិក ៤០០ នាក់ផ្ញើសំណួរព្រមគ្នា ធ្វើឱ្យ Embedding API ឆ្លើយ `429 Too Many Requests`។
+- គ្មាន Trace Logs ធ្វើឱ្យអ្នកមិនដឹងថាអ្នកប្រើម្នាក់រអ៊ូថា "ចម្លើយខុស" នោះខុសមកពី Retrieval រកមិនឃើញ ឬ LLM Hallucinate។
+- អ្នកចង់ Upgrade Embedding Model ថ្មី ប៉ុន្តែបើលុប Index ចាស់ចោល ប្រព័ន្ធនឹង Down អស់ ២ ម៉ោង។
+
+### ការប្រៀបធៀប៖ មន្ទីរត្រួតពិនិត្យជើងហោះហើរ និងផ្លូវរត់បម្រុង (Air Traffic Control & Parallel Runway)
+
+ក្រុមហ៊ុនអាកាសចរណ៍មិនបិទព្រលានយន្តហោះដើម្បីជួសជុលផ្លូវរត់ទេ៖ គេបើកផ្លូវរត់ថ្មី (**Blue-Green Index Alias**) រួចទើបបង្វែរយន្តហោះទៅចុះ ហើយក្នុងប៉មត្រួតពិនិត្យ (**Observability**) មានរ៉ាដាតាមដានគ្រប់ជំហាន និងសៀវភៅដោះស្រាយគ្រាអាសន្ន (**Runbook**) សម្រាប់គ្រប់សេណារីយ៉ូ។
+
+---
+
+## 3. ទ្រឹស្តី (Theory)
+
+### ១. Observability & PII-Safe Telemetry
+
+រាល់ Request ក្នុង Capstone Production ត្រូវបង្កើត `trace_id` តែមួយដែលភ្ជាប់ Spans ទាំង ៤៖
+1. `span.auth_acl`: User role hash (មិន Log raw email/name) + `acl_filter` latency។
+2. `span.retrieval`: `dense_ms`, `bm25_ms`, `rerank_ms`, `top1_score`, `retrieved_chunk_ids`។
+3. `span.generation`: `ttft_ms`, `total_ms`, `input_tokens`, `output_tokens`, `model_name`។
+4. `span.guardrail`: `citation_valid` (bool), `abstention_triggered` (bool)។
+
+### ២. Circuit Breakers & Graceful Degradation
+
+នៅពេល External LLM ឬ Reranker ជួប Latency Spike ឬ Error Rate លើស Threshold ($\gt 5\%$ ក្នុង 1 នាទី) Circuit Breaker ត្រូវបើក (Open State)៖
+- **Reranker Down** $\to$ Fallback ទៅប្រើ Top-5 ពី Hybrid RRF ដោយផ្ទាល់ (Degraded precision, 100% availability)។
+- **Primary LLM 429/5xx** $\to$ Failover ទៅ Secondary Model/Provider ឬត្រឡប់ Top-3 Retrieved Snippets ដោយសុវត្ថិភាព។
+
+### ៣. Zero-Downtime Blue-Green Re-Indexing
+
+កុំ Update Schema ឬ Embedding Model លើ Collection ដែលកំពុងបម្រើ Traffic ផ្ទាល់៖
+1. បង្កើត Collection ថ្មី `kb_v2` (Green) ខណៈ Traffic នៅអាន Alias `kb_live` $\to$ `kb_v1` (Blue)។
+2. រត់ Ingestion + Smoke Eval Suite លើ `kb_v2`។
+3. ប្តូរ Alias `kb_live` $\to$ `kb_v2` ជា Atomic Operation (Zero Downtime, Instant Rollback បើមានបញ្ហា)។
+
+<Callout type="warn" title="សុវត្ថិភាព Semantic Cache ក្នុង Multi-Tenant">
+  ប្រសិនបើអ្នកប្រើ Semantic Cache ដើម្បីកាត់ Latency និង Cost ត្រូវដាក់ `tenant_id` និង `sorted(user_roles)` ជាផ្នែកនៃ Cache Key ជានិច្ច ដើម្បីកុំឱ្យ Intern ទទួលបាន Cached Answer របស់ Executive!
+</Callout>
+
+---
+
+## 4. ការពន្យល់តាមជំហានជាមួយរូបភាព (Step-by-Step Visual Explanation)
+
+<StepDiagram
+  title="Production Hardening & Blue-Green Lifecycle"
+  objective="បង្ហាញលំហូរការពារ Request ដោយ Circuit Breaker, Telemetry, Load Verification និង Blue-Green Alias Swap។"
+  origin="simulated-toy"
+  nodes={[
+    { id: "guard", label: "1. Rate & Circuit", sublabel: "Quota + Failover", x: 16, y: 80, role: "query" },
+    { id: "alias", label: "2. Blue-Green Alias", sublabel: "kb_live → kb_v2", x: 204, y: 80, role: "process" },
+    { id: "trace", label: "3. OTel Telemetry", sublabel: "PII-Free Trace Spans", x: 392, y: 80, role: "data" },
+    { id: "prr", label: "4. PRR & Runbook", sublabel: "SLO Alert & Review", x: 580, y: 80, role: "output" },
+  ]}
+  edges={[
+    { id: "e1", from: "guard", to: "alias", label: "healthy flow" },
+    { id: "e2", from: "alias", to: "trace", label: "span metrics" },
+    { id: "e3", from: "trace", to: "prr", label: "slo check" },
+  ]}
+  steps={[
+    {
+      id: "s1",
+      title: "Rate Limiting & Circuit Breaker Protection",
+      explanation: "ការពារប្រព័ន្ធពី Burst Traffic ដោយ Per-User Rate Limit និង Circuit Breaker ដែលបង្វែរទៅ Fallback ភ្លាមៗពេល Reranker ឬ LLM ជាប់គាំង។",
+      activeNodeIds: ["guard"],
+      activeEdgeIds: [],
+      formula: "if err_rate > 5%: circuit = OPEN -> fallback(RRF_top5)",
+    },
+    {
+      id: "s2",
+      title: "Blue-Green Alias Routing",
+      explanation: "កម្មវិធីសួរទៅ Alias 'kb_live' ជានិច្ច។ ពេល Re-index កំណែថ្មីចប់ គ្រាន់តែប្តូរ Alias Pointer ក្នុង 1ms ដោយគ្មាន Downtime។",
+      activeNodeIds: ["guard", "alias"],
+      activeEdgeIds: ["e1"],
+      formula: "atomic_swap(alias='kb_live', target='kb_v2')",
+    },
+    {
+      id: "s3",
+      title: "ប្រមូល OpenTelemetry Traces ដោយគ្មាន PII",
+      explanation: "កត់ត្រា trace_id, chunk_ids, rerank_scores, TTFT និង token cost ប៉ុន្តែ Mask លេខទូរស័ព្ទ អ៊ីមែល និងឈ្មោះបុគ្គលិក។",
+      activeNodeIds: ["alias", "trace"],
+      activeEdgeIds: ["e2"],
+      formula: "span.set_attrs(ttft_ms=920, top1_score=0.88, pii_redacted=True)",
+    },
+    {
+      id: "s4",
+      title: "Production Readiness Review & Feedback Flywheel",
+      explanation: "ផ្ទៀងផ្ទាត់ Runbooks, Alert Thresholds និងបម្លែង User Thumbs-Down traces ទៅជា Test Cases ថ្មីក្នុង Golden Set។",
+      activeNodeIds: ["trace", "prr"],
+      activeEdgeIds: ["e3"],
+      formula: "Error Budget Remaining = 99.9% - Downtime_pct",
+    },
+  ]}
+/>
+
+---
+
+## 5. មន្ទីរពិសោធន៍អន្តរកម្ម (Interactive Playground)
+
+ប្រើប្រាស់ **RAGPipelineExplorer** ខាងក្រោមដើម្បីពិនិត្យ Trace នៃ Request ពេញលេញទាំង **Healthy Pipeline** និង **Failure Mode (No Context / Hallucination Risk)** ដែលជាមូលដ្ឋានសម្រាប់ការរៀបចំ Incident Runbook របស់អ្នក៖
+
+<RAGPipelineExplorer />
+
+<Callout type="info" title="ការអនុវត្ត Incident Triage លើ Explorer">
+  សាកល្បងប្តូរ Toggle ពី **Healthy** ទៅ **Failure Mode** ហើយតាមដាន Stage 3 (`Top-K Retrieval`) និង Stage 5 (`Response`)៖ អ្នកនឹងឃើញថាបើ Trace Logs រក្សា `top1_score` ទាប វិស្វករអាចបែងចែកបញ្ហា Retrieval Miss ពី Generator Hallucination បានក្នុងពេល ១០ វិនាទី។
+</Callout>
+
+---
+
+## 6. ការពន្យល់តាមគណិតវិទ្យា (Mathematical Explanation)
+
+### ១. Error Budget & SLA Availability
+
+ប្រសិនបើ Enterprise Capstone សន្យា Availability SLA = $99.9\%$ ក្នុងមួយខែ ($30 \text{ days} = 43,200 \text{ minutes}$) នោះ **Monthly Error Budget** (Downtime អតិបរមាដែលអនុញ្ញាត) គឺ៖
+
+$$
+\text{ErrorBudget} = (1 - 0.999) \times 43,200\text{ min} = 43.2\text{ minutes/month}
+$$
+
+### ២. Token Cost Modeling per 1,000 Queries
+
+ប្រសិនបើ Query មធ្យមប្រើ $T_{\text{in}}$ input tokens (System Prompt + 5 Chunks + Query) ក្នុងតម្លៃ $c_{\text{in}}$ ក្នុង 1M tokens និង $T_{\text{out}}$ output tokens ក្នុងតម្លៃ $c_{\text{out}}$ ហើយប្រព័ន្ធមាន Cache Hit Rate $h \in [0, 1]$ នោះថ្លៃដើមសម្រាប់ $N$ Queries គឺ៖
+
+$$
+\text{Cost}(N) = N \cdot (1 - h) \cdot \left(\frac{T_{\text{in}} \cdot c_{\text{in}} + T_{\text{out}} \cdot c_{\text{out}}}{10^6}\right)
+$$
+
+### ៣. ភាពស្មុគស្មាញ (Complexity)
+
+- **Circuit Breaker Check**: $O(1)$ តាម Sliding Window Counter ក្នុង Memory/Redis។
+- **Blue-Green Alias Swap**: $O(1)$ Metadata Pointer Update (ខណៈ Background Re-indexing ចំណាយ $O(N_{\text{chunks}})$ ដោយមិនរំខាន Live Traffic)។
+
+---
+
+## 7. ឧទាហរណ៍ Python ដំណើរការបាន (Runnable Python Example)
+
+ស្គ្រីបខាងក្រោមប្រើ **Python 3.10+ Standard Library (`re`, `time`, `dataclasses`)** ដើម្បីអនុវត្ត **Circuit Breaker + PII Redactor + Telemetry Trace Logger** សម្រាប់ Production Hardening៖
+
+- **តម្រូវការ (Requirements)**: Python 3.10+
+- **ពាក្យបញ្ជាដំណើរការ**: `python capstone_prod_hardening.py`
+
+```python
+import re
+from dataclasses import dataclass, field
+from typing import Callable, List
+
+
+EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+PHONE_RE = re.compile(r"\b0\d{8,9}\b")
+
+
+def redact_pii(text: str) -> str:
+    text = EMAIL_RE.sub("[EMAIL_REDACTED]", text)
+    return PHONE_RE.sub("[PHONE_REDACTED]", text)
+
+
+@dataclass
+class CircuitBreaker:
+    failure_threshold: int = 3
+    consecutive_failures: int = 0
+    is_open: bool = False
+
+    def execute(self, primary_fn: Callable[[], str], fallback_fn: Callable[[], str]) -> str:
+        if self.is_open:
+            return fallback_fn()
+        try:
+            result = primary_fn()
+            self.consecutive_failures = 0
+            return result
+        except RuntimeError:
+            self.consecutive_failures += 1
+            if self.consecutive_failures >= self.failure_threshold:
+                self.is_open = True
+            return fallback_fn()
+
+
+@dataclass
+class TraceEvent:
+    trace_id: str
+    query_sanitized: str
+    circuit_state: str
+    output_preview: str
+    alerts: List[str] = field(default_factory=list)
+
+
+if __name__ == "__main__":
+    cb = CircuitBreaker(failure_threshold=2)
+
+    def failing_reranker() -> str:
+        raise RuntimeError("Reranker GPU timeout")
+
+    def rrf_fallback() -> str:
+        return "Fallback: Top-3 RRF chunks used safely."
+
+    queries = [
+        "Contact sokha@acme.com or 012345678 about HR policy",
+        "Check leave days for 098765432",
+        "What is the remote work rule?",
+    ]
+
+    for idx, q in enumerate(queries, start=1):
+        out = cb.execute(failing_reranker, rrf_fallback)
+        event = TraceEvent(
+            trace_id=f"tr-{idx:03d}",
+            query_sanitized=redact_pii(q),
+            circuit_state="OPEN" if cb.is_open else "CLOSED",
+            output_preview=out,
+            alerts=["RERANKER_DEGRADED"] if cb.is_open else [],
+        )
+        print(
+            f"{event.trace_id} | circuit={event.circuit_state:<6} | "
+            f"q='{event.query_sanitized}' | alerts={event.alerts}"
+        )
+```
+
+**លទ្ធផលរំពឹងទុក (Expected Output)**៖
+
+```text
+tr-001 | circuit=CLOSED | q='Contact [EMAIL_REDACTED] or [PHONE_REDACTED] about HR policy' | alerts=[]
+tr-002 | circuit=OPEN   | q='Check leave days for [PHONE_REDACTED]' | alerts=['RERANKER_DEGRADED']
+tr-003 | circuit=OPEN   | q='What is the remote work rule?' | alerts=['RERANKER_DEGRADED']
+```
+
+---
+
+## 8. ការអនុវត្តជាមួយ Library ជាក់ស្តែង (Library Implementation)
+
+នៅក្នុង Production Python API យើងប្រើ **OpenTelemetry (`opentelemetry-api`)** ដើម្បីបញ្ជូន Trace Spans ទៅ Jaeger / Grafana Tempo / Langfuse និង **Tenacity** សម្រាប់ Bounded Exponential Backoff Retries (មាន `max_attempts` និង Jitter)។
+
+- **តម្រូវការ**: `pip install opentelemetry-api tenacity`
+- **ប្រភពផ្លូវការ**: [OpenTelemetry Python Docs](https://opentelemetry.io/docs/languages/python/) · [Tenacity Docs](https://tenacity.readthedocs.io/)
+
+```python
+from opentelemetry import trace
+from tenacity import retry, stop_after_attempt, wait_exponential_jitter
+
+tracer = trace.get_tracer("enterprise-rag-capstone")
+
+
+@retry(stop=stop_after_attempt(3), wait=wait_exponential_jitter(initial=0.2, max=2.0))
+def call_embedding_service(text: str) -> list[float]:
+    # Calls external/local embedding endpoint with bounded retries
+    ...
+
+
+def handle_rag_query(query: str, role_hash: str) -> dict:
+    with tracer.start_as_current_span("rag.request") as span:
+        span.set_attribute("acl.role_hash", role_hash)
+        span.set_attribute("query.length", len(query))
+        # Record retrieval + generation sub-spans without raw PII
+        return {"status": "ok"}
+```
+
+<Callout type="info" title="Troubleshooting Tips">
+  1. កុំដាក់ Infinite Retry លើ LLM/Embedding Calls — ត្រូវប្រើ `stop_after_attempt(3)` បូក Jitter ដើម្បីការពារ Retry Storm ពេល Downstream Service កំពុង Overload។
+  2. ត្រូវដាក់ **Production Readiness Checklist** ជា Final Sign-off មុន Launch: ACL Negative Tests Pass, Blue-Green Alias Tested, Runbook On-Call Ready, និង Budget Alert Configured។
+</Callout>
+
+---
+
+## 9. លំហាត់អនុវត្តផ្ទាល់ (Hands-on Exercises)
+
+1. **គណនា Monthly Cost**: ឧបមាប្រព័ន្ធទទួល `100,000` Queries ក្នុង ១ ខែ។ Query នីមួយៗប្រើ `2,500` Input Tokens (\$0.15 / 1M) និង `300` Output Tokens (\$0.60 / 1M)។ ប្រសិនបើអ្នកបន្ថែម ACL-Partitioned Semantic Cache ដែលសម្រេច Cache Hit Rate $h = 30\%$ តើថ្លៃដើមប្រចាំខែធ្លាក់ពីប៉ុន្មានមកប៉ុន្មាន?
+2. **សរសេរ Incident Runbook (P1 Alert)**: ប្រសិនបើ Dashboard រាយការណ៍ថា `Faithfulness Score` ធ្លាក់ពី `0.94` មក `0.78` ភ្លាមៗក្រោយ Deploy Index ថ្មី `kb_v2` តើជំហាន Triage និង Recovery ដំបូង ៣ យ៉ាងគឺជាអ្វី?
+3. **សាកល្បង RAGPipelineExplorer**: ប្រៀបធៀប Payload នៃ Stage 4 (`Prompt Augmentation`) រវាង Healthy និង Failure Mode ដើម្បីរកមើលថាហេតុអ្វី Guardrail Prompt មានសារៈសំខាន់។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    **១. ការគណនា Monthly Cost៖**
+    - ថ្លៃដើម ១ Query (គ្មាន Cache): $\frac{2500 \times 0.15 + 300 \times 0.60}{10^6} = \frac{375 + 180}{10^6} = \$0.000555$
+    - សម្រាប់ 100,000 Queries (គ្មាន Cache): $100,000 \times 0.000555 = \$55.50$
+    - ជាមួយ Cache Hit $30\%$ ($1 - h = 0.70$): $\$55.50 \times 0.70 = \$38.85$ (សន្សំបាន $\$16.65$/ខែ)។
+
+    **២. Incident Runbook (Faithfulness Drop ក្រោយ Index Swap)៖**
+    1. **Mitigate ភ្លាមៗ (MTTR $\lt 1\text{ min}$)**: Atomic Swap Alias `kb_live` ត្រឡប់ទៅ `kb_v1` (Blue) វិញ។
+    2. **Inspect Traces**: ពិនិត្យ OTel traces លើ `kb_v2` ថាតើ Chunking ថ្មីខូច Unicode ឬ `doc_embs` មិនត្រូវ Model ជាមួយ Query។
+    3. **Fix Forward & Gate**: បន្ថែម Regression Case ចូល Golden Set និងផ្ទៀងផ្ទាត់ Gate មុន Swap ទៅ `kb_v2` ម្តងទៀត។
+  </Accordion>
+</Accordions>
+
+---
+
+## 10. សំណួរវាយតម្លៃ និងសំណួរសម្ភាសន៍ (Quiz & Interview Questions)
+
+<InteractiveQuiz
+  lessonId="11-enterprise-capstone/capstone-deployment-and-review"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជា Semantic Cache ក្នុង Enterprise RAG ត្រូវតែដាក់បញ្ចូល `tenant_id` និង `user_roles` ក្នុង Cache Key ជានិច្ច?",
+      options: [
+        "ដើម្បីបង្កើនទំហំ RAM របស់ Redis Server",
+        "ដើម្បីការពារកុំឱ្យអ្នកប្រើគ្មានសិទ្ធិទទួលបានចម្លើយ Cache ដែលបង្កើតឡើងពីឯកសារសម្ងាត់សម្រាប់ Role ផ្សេង",
+        "ដើម្បីធ្វើឱ្យ Vector Embedding មាន 1536 វិមាត្រ",
+        "ដើម្បីលុប OpenTelemetry traces ចោលដោយស្វ័យប្រវត្តិ"
+      ],
+      correctIndex: 1,
+      explanation: "បើគ្មាន Role/Tenant scoping ក្នុង Cache Key ទេ ប្រព័ន្ធអាចបម្រើ Cached Answer ពីឯកសារ Executive ឱ្យទៅ Intern ដែលជា Cross-Tenant/ACL Cache Poisoning Vulnerability។"
+    },
+    {
+      id: "q2",
+      prompt: "តើអត្ថប្រយោជន៍ចម្បងនៃ Blue-Green Index Aliasing (kb_live -> kb_v1 / kb_v2) គឺជាអ្វី?",
+      options: [
+        "អាចផ្លាស់ប្តូរ Embedding Model ឬ Chunk Schema ដោយគ្មាន Downtime និងអាច Rollback ក្នុង 1 វិនាទី",
+        "កាត់បន្ថយទំហំឯកសារ PDF ដើមមកត្រឹម 10%",
+        "ជំនួសតម្រូវការ Golden Evaluation Dataset",
+        "លុបចោលតម្រូវការ Reranking Model"
+      ],
+      correctIndex: 0,
+      explanation: "ការបង្កើត Green Index នៅ Background រួចប្តូរ Alias ជា Atomic ធានា Zero-Downtime Re-Indexing និង Instant Rollback។"
+    },
+    {
+      id: "q3",
+      prompt: "នៅពេល Cross-Encoder Reranker ជាប់គាំង ឬ Timeout ក្នុង Production តើ Circuit Breaker គួរធ្វើដូចម្តេច?",
+      options: [
+        "បញ្ឈប់ API ទាំងមូលហើយត្រឡប់ 500 Internal Server Error",
+        "បើក Circuit ហើយ Fallback ទៅប្រើ Top-K ពី Stage 1 Hybrid RRF ជាបណ្តោះអាសន្នរួមជាមួយ Alert",
+        "Retry ជា Infinite Loop រហូតដល់ GPU រស់ឡើងវិញ",
+        "បិទ ACL Pre-Filter ដើម្បីឱ្យលឿនជាងមុន"
+      ],
+      correctIndex: 1,
+      explanation: "Graceful Degradation រក្សាប្រព័ន្ធឱ្យនៅបន្តឆ្លើយបាន (ប្រើ Hybrid RRF Top-K ដែលមាន ACL រួចស្រេច) ខណៈ Alert ជូនដំណឹងដល់ On-Call Engineer។"
+    }
+  ]}
+/>
+
+### សំណួរសម្ភាសន៍វិស្វករ RAG (Interview Questions)
+
+<Accordions>
+  <Accordion title="១. ក្នុង Production Readiness Review តើអ្នកបង្កើត Data Flywheel យ៉ាងដូចម្តេចពី Feedback របស់អ្នកប្រើប្រាស់?">
+    រាល់ចម្លើយដែលទទួលបាន Thumbs-Down ត្រូវភ្ជាប់ `trace_id` ទៅកាន់ Triage Queue (ដោយ Redact PII)។ វិស្វករពិនិត្យថាតើជា Retrieval Miss ឬ Generation Failure រួចបម្លែងសំណួរ+ភស្តុតាងត្រឹមត្រូវទៅជា Regression Test Case ថ្មីក្នុង Golden Set ដើម្បីកុំឱ្យកំហុសដដែលកើតឡើងវិញ។
+  </Accordion>
+  <Accordion title="២. តើអ្នកកំណត់ Alert លើ SLO Burn Rate ខុសពី Static Threshold (ឧ. Latency > 3.5s) ដូចម្តេច?">
+    Static Alert រោទ៍គ្រប់ពេលមាន Spike ខ្លី ១–២ វិនាទី (Alert Fatigue)។ ចំណែក **Multi-Window Burn Rate Alert** រោទ៍លុះត្រាតែអត្រា Error ឬ Slow Queries កំពុងដុតបំផ្លាញ Monthly Error Budget (43.2 នាទី) ក្នុងល្បឿនលឿន (ឧ. អស់ 2% នៃ Budget ក្នុង 1 ម៉ោង) ដែលបញ្ជាក់ថាជាបញ្ហាពិតប្រាកដ។
+  </Accordion>
+</Accordions>
+
+---
+
+## 11. សេចក្តីសង្ខេប (Summary)
+
+- **Observability** ជាមួយ OpenTelemetry Spans និង PII Redaction ជួយឱ្យអ្នកវិភាគបញ្ហា Retrieval vs Generation បានរហ័ស។
+- **Circuit Breakers និង Bounded Retries** ការពារប្រព័ន្ធពី Cascading Failures និង Downstream Rate Limits។
+- **Blue-Green Index Aliasing** និង **Production Readiness Checklist** បិទបញ្ចប់ Module 11 ដោយប្រែក្លាយ Prototype ទៅជាប្រព័ន្ធ Enterprise ដែលអាចដាក់ប្រើប្រាស់ និងការពារស្ថាបត្យកម្មបានពេញលេញ។

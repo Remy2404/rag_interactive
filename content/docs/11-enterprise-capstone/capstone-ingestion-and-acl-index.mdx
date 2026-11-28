@@ -1,0 +1,453 @@
+---
+title: "Capstone Part 2: Ingestion & ACL Vector Index"
+description: "ការសាងសង់ Idempotent Ingestion Pipeline, Unicode Normalization, Metadata Chunking និង Permissioned ACL Vector Index"
+---
+
+<LessonProgress
+  lessonId="11-enterprise-capstone/capstone-ingestion-and-acl-index"
+  lessonTitle="Module 11 · Lesson 2: Capstone Part 2: Ingestion & ACL Vector Index"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- សាងសង់ **Idempotent Incremental Ingestion Pipeline** ដោយប្រើ Content Hashing (`SHA-256`) និង Tombstone Deletion ដើម្បីការពារ Chunks ស្ទួន ឬ Orphaned Data។
+- អនុវត្ត **Khmer–English Unicode Normalization (NFC)**, Layout-Aware Chunking និង **Contextual Header Enrichment** មុនពេល Embed។
+- រចនា **Role-Based Metadata Schema (`acl_roles`, `tenant_id`, `doc_version`)** និងអនុវត្ត **Pre-Filtered ACL Search**។
+- ផ្ទៀងផ្ទាត់ដោយ Automated Adversarial Tests ថា Unauthorized Users ទទួលបាន `0` Chunks ពីឯកសារសម្ងាត់។
+
+---
+
+## 2. បញ្ហា និងការប្រៀបធៀបក្នុងជីវិតពិត (Problem & Real-World Analogy)
+
+### បញ្ហា៖ ទិន្នន័យចាស់ ស្ទួន និងគ្មានសោសុវត្ថិភាព
+
+ក្នុងសហគ្រាស ឯកសារ HR និង SOP ត្រូវបានកែប្រែ ឬលុបចោលរៀងរាល់សប្តាហ៍។ ប្រសិនបើ Ingestion Script របស់អ្នកគ្រាន់តែអាន Folder ហើយ Insert ចូល Vector DB រាល់យប់ នោះបញ្ហា ៣ នឹងកើតឡើង៖
+1. **Duplicate & Ghost Chunks**៖ គោលការណ៍ចាស់ឆ្នាំ ២០២៣ នៅតែលេចចេញជាមួយគោលការណ៍ថ្មីឆ្នាំ ២០២៦ ធ្វើឱ្យ LLM ឆ្លើយខុស។
+2. **Broken Khmer Text**៖ អត្ថបទខ្មែរពី PDF ជួនកាលមាន Zero-Width Space (`\u200b`) ឬលំដាប់ស្រៈខុស (Non-NFC) ដែលបំបែកពាក្យពេល Chunk និង Embed។
+3. **Flat Index Security Hole**៖ ឯកសារសាធារណៈ និងឯកសារហិរញ្ញវត្ថុសម្ងាត់នៅលាយឡំគ្នាដោយគ្មាន ACL Tags ត្រឹមត្រូវ។
+
+### ការប្រៀបធៀប៖ ឃ្លាំងសុវត្ថិភាពមានប្រព័ន្ធ Barcode និងសោបន្ទប់ (Vault Inventory System)
+
+ស្រមៃដល់ឃ្លាំងរក្សាឯកសាររបស់ធនាគារ៖ រាល់ឯកសារថ្មីដែលចូលឃ្លាំងត្រូវឆ្លងកាត់ការបិទ **Barcode (`doc_hash`)**, កត់ត្រា **លេខកំណែ (`version`)**, បិទស្លាក **កម្រិតសម្ងាត់ (`acl_roles`)** ហើយពេលមានឯកសារជំនួស ឯកសារចាស់ត្រូវដកចេញពីធ្នើរភ្លាម (Tombstone) មិនទុកឱ្យនៅច្រឡំគ្នាឡើយ។
+
+---
+
+## 3. ទ្រឹស្តី (Theory)
+
+### ១. Idempotent Ingestion និង Content-Addressed Sync
+
+Pipeline ត្រូវមានលក្ខណៈ **Idempotent** មានន័យថា ការរត់ Sync ២ ឬ ១០ ដងលើឯកសារដដែលត្រូវតែបង្កើត Vector Store State ដូចគ្នាបេះបិទ៖
+- **Unchanged (`hash == stored_hash`)**៖ រំលងចោល (Skip) — សន្សំថ្លៃដើម Embedding API 100%។
+- **Modified (`hash != stored_hash`)**៖ Delete chunks ចាស់ទាំងអស់របស់ `doc_id` ជា Atomic Transaction រួច Insert chunks ថ្មី។
+- **Deleted (បាត់ពី Source)**៖ លុប Chunks ដែលមាន `doc_id` នោះចេញ (Tombstone cleanup)។
+
+### ២. Multilingual Normalization & Contextual Enrichment
+
+សម្រាប់អត្ថបទខ្មែរ–អង់គ្លេស មុននឹងកាត់ Chunks យើងត្រូវ៖
+1. ធ្វើ `unicodedata.normalize("NFC", text)` និងសម្អាត Whitespace លើស។
+2. បន្ថែម **Contextual Prefix** ទៅលើ Chunk នីមួយៗ (ឧទាហរណ៍ `[Doc: HR Policy 2026 | Section: Annual Leave]`) ដើម្បីកុំឱ្យ Chunk បាត់បង់បរិបទពេលនៅដាច់ពីក្បាលឯកសារ។
+
+### ៣. ACL Metadata Schema និង Invariants
+
+រាល់ Chunk ក្នុង Index ត្រូវមាន Schema កាតព្វកិច្ច៖
+- `chunk_id`: Deterministic ID (ឧ. `{doc_id}::v{version}::c{idx}`)
+- `tenant_id`: លេខសម្គាល់ស្ថាប័ន/ផ្នែក
+- `acl_roles`: បញ្ជី Role ដែលមានសិទ្ធិអាន (ឧ. `["finance", "exec"]` ឬ `["all_staff"]`)
+- `doc_hash`: SHA-256 នៃអត្ថបទដើម
+
+<Callout type="warn" title="Default-Deny Rule">
+  ប្រសិនបើឯកសារណាមួយគ្មាន Field `acl_roles` ឬ `acl_roles` ទទេ ត្រូវកំណត់ Default ជា **Deny All** (ឬ `["admin_only"]`) ជានិច្ច មិនត្រូវកំណត់ជា Public ដោយស្វ័យប្រវត្តិទេ។
+</Callout>
+
+---
+
+## 4. ការពន្យល់តាមជំហានជាមួយរូបភាព (Step-by-Step Visual Explanation)
+
+ដ្យាក្រាមខាងក្រោមបង្ហាញពីលំហូរ ៤ ជំហាននៃ Capstone Ingestion Pipeline ចាប់ពីឯកសារដើមរហូតដល់ Permissioned Vector Index៖
+
+<StepDiagram
+  title="Idempotent Ingestion & ACL Indexing Pipeline"
+  objective="បង្ហាញរបៀបផ្ទៀងផ្ទាត់ Hash, សម្អាតអក្សរខ្មែរ-អង់គ្លេស, កាត់ Chunks និងបញ្ចូល ACL Metadata។"
+  origin="simulated-toy"
+  nodes={[
+    { id: "hash", label: "1. Hash & Diff", sublabel: "SHA-256 Check", x: 16, y: 80, role: "query" },
+    { id: "norm", label: "2. Clean & Chunk", sublabel: "NFC + Overlap", x: 204, y: 80, role: "process" },
+    { id: "acl", label: "3. ACL Enricher", sublabel: "Roles + Context Header", x: 392, y: 80, role: "data" },
+    { id: "upsert", label: "4. Atomic Upsert", sublabel: "Vector + BM25 Index", x: 580, y: 80, role: "output" },
+  ]}
+  edges={[
+    { id: "e1", from: "hash", to: "norm", label: "changed only" },
+    { id: "e2", from: "norm", to: "acl", label: "chunks[]" },
+    { id: "e3", from: "acl", to: "upsert", label: "safe payloads" },
+  ]}
+  steps={[
+    {
+      id: "s1",
+      title: "ពិនិត្យ Content Hash (Idempotency Check)",
+      explanation: "គណនា SHA-256 នៃឯកសារ។ បើ Hash ដូចនឹង Manifest ចាស់ ប្រព័ន្ធរំលងឯកសារនេះដើម្បីសន្សំពេលវេលា និងថ្លៃ Embedding។",
+      activeNodeIds: ["hash"],
+      activeEdgeIds: [],
+      formula: "sha256(raw_text) != manifest[doc_id].hash  ⇒  process",
+    },
+    {
+      id: "s2",
+      title: "Unicode NFC Normalization & Chunking",
+      explanation: "បម្លែងអក្សរខ្មែរទៅទម្រង់ NFC ស្តង់ដារ រួចកាត់ជា Chunks ដែលមាន Overlap ដើម្បីរក្សាប្រយោគកុំឱ្យដាច់ន័យ។",
+      activeNodeIds: ["hash", "norm"],
+      activeEdgeIds: ["e1"],
+      formula: "chunks = chunk_with_overlap(nfc(text), size=400, overlap=60)",
+    },
+    {
+      id: "s3",
+      title: "បន្ថែម Contextual Header & ACL Tags",
+      explanation: "ភ្ជាប់ចំណងជើងឯកសារ ប្រភព និង acl_roles ទៅក្នុង Chunk Metadata នីមួយៗ (Default-Deny បើគ្មាន Role)។",
+      activeNodeIds: ["norm", "acl"],
+      activeEdgeIds: ["e2"],
+      formula: "payload = {text, acl_roles, tenant_id, doc_hash}",
+    },
+    {
+      id: "s4",
+      title: "Atomic Delete-Old & Upsert-New",
+      explanation: "លុប Chunks ចាស់របស់ doc_id នោះចេញជាមុន រួចបញ្ចូល Chunks ថ្មីចូលទាំង Vector Index និង BM25 Index ព្រមគ្នា។",
+      activeNodeIds: ["acl", "upsert"],
+      activeEdgeIds: ["e3"],
+      formula: "tx: delete(doc_id) + upsert(new_vectors, new_bm25)",
+    },
+  ]}
+/>
+
+---
+
+## 5. មន្ទីរពិសោធន៍អន្តរកម្ម (Interactive Playground)
+
+សាកល្បងលៃតម្រូវ **Chunk Size**, **Overlap** និង **Strategy (`fixed` vs `sentence`)** នៅក្នុង **ChunkingPlayground** ខាងក្រោមដើម្បីមើលផ្ទាល់ភ្នែកពីរបៀបដែលអត្ថបទខ្មែរ និងអង់គ្លេសត្រូវបានកាត់ និងរក្សា Overlap សម្រាប់ Capstone Index៖
+
+<ChunkingPlayground />
+
+<Callout type="info" title="អ្វីដែលត្រូវសង្កេតក្នុង Playground">
+  សាកល្បងកាត់បន្ថយ **Overlap** មកត្រឹម `0` ជាមួយ Strategy `fixed` ហើយមើលប្រយោគខ្មែរចុងក្រោយ៖ អត្ថន័យនឹងដាច់កណ្តាលទី។ បន្ទាប់មកដំឡើង Overlap ទៅ `25–40` ឬប្តូរទៅ `sentence` ដើម្បីរក្សាប្រយោគពេញលេញ។
+</Callout>
+
+---
+
+## 6. ការពន្យល់តាមគណិតវិទ្យា (Mathematical Explanation)
+
+### ១. ចំនួន Chunks ក្នុង Sliding Window Chunking
+
+សម្រាប់ឯកសារប្រវែង $L$ តួអក្សរ (ឬ Tokens), ទំហំ Chunk $C$ និង Overlap $O$ (ដែល $0 \le O \lt C$) ចំនួន Chunks សរុប $N_{\text{chunks}}$ គឺ៖
+
+$$
+N_{\text{chunks}} = \begin{cases} 1 & \text{if } L \le C \\ 1 + \left\lceil \frac{L - C}{C - O} \right\rceil & \text{if } L \gt C \end{cases}
+$$
+
+សង្កេតឃើញ **Step Stride** គឺ $S = C - O$។ ប្រសិនបើអ្នកកំណត់ Overlap ខ្ពស់ពេក (ឧ. $O = 0.5 C$) ចំនួន Vectors និង Storage Index នឹងកើនឡើង **២ ដង** ($2\times$)។
+
+### ២. ACL Set Intersection Filtering
+
+តាង $A(d) \subseteq \mathcal{R}$ ជាសំណុំ Roles ដែលអនុញ្ញាតឱ្យអាន Chunk $d$ និង $U \subseteq \mathcal{R}$ ជាសំណុំ Roles របស់អ្នកប្រើប្រាស់។ Search Space សុវត្ថិភាព $\mathcal{D}_{\text{safe}}(U)$ ត្រូវកំណត់ជា៖
+
+$$
+\mathcal{D}_{\text{safe}}(U) = \{ d \in \mathcal{D} \mid d.\text{tenant\_id} = U.\text{tenant\_id} \;\land\; (A(d) \cap U.\text{roles} \neq \emptyset) \}
+$$
+
+### ៣. ភាពស្មុគស្មាញ (Complexity)
+
+- **Incremental Sync**: $O(N_{\text{docs}})$ សម្រាប់ Compute SHA-256 Hash Comparison និង $O(\Delta N_{\text{chunks}} \cdot d)$ សម្រាប់ Re-embedding តែឯកសារដែលបានកែប្រែប៉ុណ្ណោះ។
+- **Storage Overhead**: កើនឡើងតាមកត្តា $\frac{C}{C - O}$។
+
+---
+
+## 7. ឧទាហរណ៍ Python ដំណើរការបាន (Runnable Python Example)
+
+កូដខាងក្រោមប្រើ **Python 3.10+ Standard Library (`hashlib`, `unicodedata`, `dataclasses`)** ដើម្បីសាងសង់ Mini Idempotent ACL Ingestion & Pre-Filtered Retrieval Engine ព្រមទាំង Test ផ្ទៀងផ្ទាត់ថា Unauthorized User មិនអាចទាញឯកសារសម្ងាត់បាន៖
+
+- **តម្រូវការ (Requirements)**: Python 3.10+
+- **ពាក្យបញ្ជាដំណើរការ**: `python capstone_acl_ingestion.py`
+
+```python
+import hashlib
+import unicodedata
+from dataclasses import dataclass
+from typing import Dict, FrozenSet, List, Optional, Sequence
+
+
+@dataclass(frozen=True)
+class SourceDoc:
+    doc_id: str
+    title: str
+    tenant_id: str
+    acl_roles: FrozenSet[str]
+    content: str
+
+
+@dataclass(frozen=True)
+class IndexedChunk:
+    chunk_id: str
+    doc_id: str
+    tenant_id: str
+    acl_roles: FrozenSet[str]
+    doc_hash: str
+    text: str
+
+
+class InMemoryACLStore:
+    def __init__(self) -> None:
+        self.doc_hashes: Dict[str, str] = {}
+        self.chunks: List[IndexedChunk] = []
+
+    @staticmethod
+    def _normalize_text(text: str) -> str:
+        cleaned = unicodedata.normalize("NFC", text).replace("\u200b", "")
+        return " ".join(cleaned.split())
+
+    @staticmethod
+    def _chunk_text(text: str, size: int = 120, overlap: int = 30) -> List[str]:
+        if size <= overlap:
+            raise ValueError("chunk size must be greater than overlap")
+        if len(text) <= size:
+            return [text]
+        stride = size - overlap
+        result: List[str] = []
+        for start in range(0, len(text), stride):
+            piece = text[start : start + size]
+            result.append(piece)
+            if start + size >= len(text):
+                break
+        return result
+
+    def sync_documents(self, docs: Sequence[SourceDoc]) -> Dict[str, int]:
+        stats = {"skipped": 0, "upserted": 0, "deleted": 0}
+        active_ids = {d.doc_id for d in docs}
+
+        # Tombstone cleanup for deleted documents
+        before_count = len(self.chunks)
+        self.chunks = [c for c in self.chunks if c.doc_id in active_ids]
+        for old_id in list(self.doc_hashes):
+            if old_id not in active_ids:
+                del self.doc_hashes[old_id]
+                stats["deleted"] += 1
+        _ = before_count
+
+        for doc in docs:
+            if not doc.acl_roles:
+                raise ValueError(f"Default-Deny violated: {doc.doc_id} has empty acl_roles")
+            norm_content = self._normalize_text(doc.content)
+            doc_hash = hashlib.sha256(norm_content.encode("utf-8")).hexdigest()[:12]
+
+            if self.doc_hashes.get(doc.doc_id) == doc_hash:
+                stats["skipped"] += 1
+                continue
+
+            # Atomic replace for modified or new doc
+            self.chunks = [c for c in self.chunks if c.doc_id != doc.doc_id]
+            pieces = self._chunk_text(norm_content, size=100, overlap=20)
+            for idx, piece in enumerate(pieces):
+                enriched = f"[Doc: {doc.title}] {piece}"
+                self.chunks.append(
+                    IndexedChunk(
+                        chunk_id=f"{doc.doc_id}::c{idx}",
+                        doc_id=doc.doc_id,
+                        tenant_id=doc.tenant_id,
+                        acl_roles=doc.acl_roles,
+                        doc_hash=doc_hash,
+                        text=enriched,
+                    )
+                )
+            self.doc_hashes[doc.doc_id] = doc_hash
+            stats["upserted"] += 1
+        return stats
+
+    def search_with_acl(
+        self, query_keyword: str, tenant_id: str, user_roles: FrozenSet[str]
+    ) -> List[IndexedChunk]:
+        # Mandatory Pre-Filter before scoring
+        safe_pool = [
+            c
+            for c in self.chunks
+            if c.tenant_id == tenant_id and not c.acl_roles.isdisjoint(user_roles)
+        ]
+        q_lower = query_keyword.lower()
+        return [c for c in safe_pool if q_lower in c.text.lower()]
+
+
+if __name__ == "__main__":
+    store = InMemoryACLStore()
+    docs = [
+        SourceDoc(
+            doc_id="hr-leave-2026",
+            title="HR Leave Policy",
+            tenant_id="acme",
+            acl_roles=frozenset({"all_staff"}),
+            content="គោលការណ៍ឈប់សម្រាក៖ បុគ្គលិកពេញសិទ្ធិទទួលបាន 18 ថ្ងៃឈប់សម្រាកប្រចាំឆ្នាំ។",
+        ),
+        SourceDoc(
+            doc_id="exec-salary-2026",
+            title="Executive Compensation",
+            tenant_id="acme",
+            acl_roles=frozenset({"executive", "hr_director"}),
+            content="Confidential salary bonus pool for 2026 executives is $2.4M.",
+        ),
+    ]
+
+    print("Sync #1:", store.sync_documents(docs))
+    print("Sync #2 (idempotent):", store.sync_documents(docs))
+
+    intern_hits = store.search_with_acl("salary", "acme", frozenset({"all_staff"}))
+    exec_hits = store.search_with_acl("salary", "acme", frozenset({"executive"}))
+    print(f"Intern hits for 'salary': {len(intern_hits)}")
+    print(f"Exec hits for 'salary':   {len(exec_hits)} -> {exec_hits[0].chunk_id}")
+```
+
+**លទ្ធផលរំពឹងទុក (Expected Output)**៖
+
+```text
+Sync #1: {'skipped': 0, 'upserted': 2, 'deleted': 0}
+Sync #2 (idempotent): {'skipped': 2, 'upserted': 0, 'deleted': 0}
+Intern hits for 'salary': 0
+Exec hits for 'salary':   1 -> exec-salary-2026::c0
+```
+
+---
+
+## 8. ការអនុវត្តជាមួយ Library ជាក់ស្តែង (Library Implementation)
+
+នៅក្នុង Production យើងប្រើ **Qdrant** (ឬ `pgvector` + PostgreSQL RLS) ដើម្បីរក្សា Metadata Payload និងបង្កើត **Payload Index** លើ `tenant_id` និង `acl_roles` ដើម្បីឱ្យ Pre-Filtered HNSW Search ដំណើរការក្នុងល្បឿនលឿនជាប់លាប់។
+
+- **តម្រូវការ**: `pip install qdrant-client`
+- **ប្រភពផ្លូវការ**: [Qdrant Filtering & Payload Indexes](https://qdrant.tech/documentation/concepts/filtering/)
+
+```python
+from qdrant_client import QdrantClient, models
+
+client = QdrantClient(url="http://localhost:6333")
+COLLECTION = "enterprise_capstone"
+
+# Create payload indexes so ACL pre-filtering does not degrade HNSW speed
+client.create_payload_index(
+    collection_name=COLLECTION,
+    field_name="tenant_id",
+    field_schema=models.PayloadSchemaType.KEYWORD,
+)
+client.create_payload_index(
+    collection_name=COLLECTION,
+    field_name="acl_roles",
+    field_schema=models.PayloadSchemaType.KEYWORD,
+)
+
+def query_permissioned_vectors(
+    query_vector: list[float],
+    tenant_id: str,
+    user_roles: list[str],
+    limit: int = 20,
+):
+    acl_filter = models.Filter(
+        must=[
+            models.FieldCondition(
+                key="tenant_id",
+                match=models.MatchValue(value=tenant_id),
+            ),
+            models.FieldCondition(
+                key="acl_roles",
+                match=models.MatchAny(any=user_roles),
+            ),
+        ]
+    )
+    return client.query_points(
+        collection_name=COLLECTION,
+        query=query_vector,
+        query_filter=acl_filter,
+        limit=limit,
+    )
+```
+
+<Callout type="info" title="Troubleshooting Tips">
+  1. ប្រសិនបើ Filtered Query យឺតខុសធម្មតា សូមពិនិត្យថាអ្នកបានបង្កើត **Payload Index** លើ `tenant_id` និង `acl_roles` រួចរាល់ហើយ។
+  2. ត្រូវសរសេរ Integration Test ដែលបង្កើត Mock User គ្មានសិទ្ធិ (Negative ACL Test) រៀងរាល់ពេលមានការផ្លាស់ប្តូរ Schema ឬ Query Filter។
+</Callout>
+
+---
+
+## 9. លំហាត់អនុវត្តផ្ទាល់ (Hands-on Exercises)
+
+1. **គណនាចំនួន Chunks**: ឯកសារ SOP មួយមានប្រវែង $L = 1,000$ តួអក្សរ។ ប្រសិនបើអ្នកកំណត់ `chunk_size = 300` និង `overlap = 50` តើនឹងបង្កើត Chunks សរុបប៉ុន្មាន?
+2. **បន្ថែម Atomic Delete Test**: ក្នុងឧទាហរណ៍ Python ខាងលើ ប្រសិនបើអ្នកដក `exec-salary-2026` ចេញពីបញ្ជី `docs` ហើយហៅ `store.sync_documents(docs)` ម្តងទៀត តើ `stats` និងចំនួន `exec_hits` គួរត្រឡប់មកប៉ុន្មាន?
+3. **សាកល្បងក្នុង ChunkingPlayground**: ប្រើ Playground ខាងលើជាមួយ `Chunk Size = 90` និងប្រៀបធៀប `Overlap = 0` ទល់នឹង `Overlap = 30` លើអត្ថបទខ្មែរ។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    **១. ការគណនាចំនួន Chunks៖**
+    - Stride $S = C - O = 300 - 50 = 250$។
+    - $N_{\text{chunks}} = 1 + \left\lceil \frac{1000 - 300}{250} \right\rceil = 1 + \left\lceil \frac{700}{250} \right\rceil = 1 + \lceil 2.8 \rceil = 1 + 3 = 4$ Chunks (ជួរ `[0:300]`, `[250:550]`, `[500:800]`, `[750:1000]`)។
+
+    **២. ឥរិយាបថ Tombstone Cleanup៖**
+    - ពេលដក `exec-salary-2026` ចេញ `sync_documents` នឹងលុប Chunk របស់វាចេញពី `self.chunks` និងលុប Key ពី `self.doc_hashes`។
+    - លទ្ធផលគឺ `{'skipped': 1, 'upserted': 0, 'deleted': 1}` ហើយ `exec_hits` ត្រឡប់ `0` (គ្មាន Ghost Chunks នៅសេសសល់)។
+  </Accordion>
+</Accordions>
+
+---
+
+## 10. សំណួរវាយតម្លៃ និងសំណួរសម្ភាសន៍ (Quiz & Interview Questions)
+
+<InteractiveQuiz
+  lessonId="11-enterprise-capstone/capstone-ingestion-and-acl-index"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជា Incremental Ingestion Pipeline ត្រូវការ Content Hash (SHA-256) និង Tombstone Cleanup?",
+      options: [
+        "ដើម្បីរំលងឯកសារដែលមិនផ្លាស់ប្តូរ (Idempotency) និងលុប Chunks ចាស់នៃឯកសារដែលត្រូវបានកែឬលុបចោល",
+        "ដើម្បីបម្លែងអត្ថបទទៅជា Vector Embedding ដោយមិនចាំបាច់ប្រើ Neural Network",
+        "ដើម្បីបង្កើនទំហំ Chunk Size ឱ្យធំជាង Context Window",
+        "ដើម្បីលាក់ព័ត៌មាន Metadata ពីអ្នកគ្រប់គ្រងប្រព័ន្ធ"
+      ],
+      correctIndex: 0,
+      explanation: "Content Hash ការពារការ Re-embed ឯកសារដដែលៗដោយខ្ជះខ្ជាយថវិកា ខណៈ Tombstone Cleanup លុប Chunks ចាស់ចេញដើម្បីកុំឱ្យ LLM ទាញយកទិន្នន័យហួសសម័យ។"
+    },
+    {
+      id: "q2",
+      prompt: "ប្រសិនបើឯកសារមួយមានទំហំ L = 500 តួអក្សរ, chunk_size = 200, និង overlap = 50 តើនឹងបង្កើត Chunks ចំនួនប៉ុន្មាន?",
+      options: [
+        "2 chunks",
+        "3 chunks",
+        "4 chunks",
+        "5 chunks"
+      ],
+      correctIndex: 1,
+      explanation: "Stride = 200 - 50 = 150។ ចំនួន Chunks = 1 + ceil((500 - 200) / 150) = 1 + ceil(300 / 150) = 1 + 2 = 3 chunks ([0:200], [150:350], [300:500])។"
+    },
+    {
+      id: "q3",
+      prompt: "ប្រសិនបើឯកសារថ្មីមួយចូល Ingestion Pipeline ដោយខ្វះ Metadata `acl_roles` តើវិធានការ Poka-Yoke ត្រឹមត្រូវគឺជាអ្វី?",
+      options: [
+        "កំណត់ជា Public ('all_staff') ដោយស្វ័យប្រវត្តិដើម្បីកុំឱ្យ Pipeline ជាប់គាំង",
+        "បដិសេធការ Index ឬកំណត់ Default-Deny (សិទ្ធិតែ Admin) រួចលើក Alert",
+        "ទាយ Role ពីពាក្យក្នុងឯកសារដោយប្រើ Regex",
+        "រក្សាទុកក្នុង Index ដោយមិនដាក់ tenant_id"
+      ],
+      correctIndex: 1,
+      explanation: "គោលការណ៍ Default-Deny (Fail-Closed) ធានាថាឯកសារដែលមាន Metadata មិនពេញលេញមិនអាចលេចធ្លាយទៅអ្នកប្រើទូទៅដោយចៃដន្យឡើយ។"
+    }
+  ]}
+/>
+
+### សំណួរសម្ភាសន៍វិស្វករ RAG (Interview Questions)
+
+<Accordions>
+  <Accordion title="១. ប្រសិនបើសិទ្ធិប្រើប្រាស់ (ACL) របស់ឯកសារមួយផ្លាស់ប្តូរ (ឧ. ដកសិទ្ធិពី all_staff ទៅ finance_only) ប៉ុន្តែខ្លឹមសារឯកសារដដែល តើ SHA-256 នៃអត្ថបទតែមួយមុខគ្រប់គ្រាន់ទេ?">
+    **មិនគ្រប់គ្រាន់ទេ**! ប្រសិនបើ Hash គណនាតែលើ `content` នោះការប្តូរ `acl_roles` នឹងត្រូវ Pipeline រំលង (Skip) ដែលបង្កជា Security Bug ធ្ងន់ធ្ងរ។ ដំណោះស្រាយគឺត្រូវបែងចែក **Content Hash** (សម្រាប់សម្រេច Re-embed) ដាច់ពី **ACL/Metadata Hash** (សម្រាប់ Update Payload ភ្លាមៗដោយមិនបាច់ Re-embed Vector)។
+  </Accordion>
+  <Accordion title="២. ហេតុអ្វីបានជាការបន្ថែម Contextual Header ដូចជា [Doc: Title | Section] ជួយបង្កើន Recall សម្រាប់ Chunks ខ្លីៗ?">
+    Chunk ខ្លីៗនៅកណ្តាលឯកសារច្រើនតែប្រើសព្វនាមដូចជា *"វាត្រូវអនុវត្តក្នុងរយៈពេល ៧ ថ្ងៃ"* ដោយមិនរំលឹកឈ្មោះប្រធានបទឡើងវិញ។ ការបន្ថែម Contextual Header ជួយឱ្យទាំង Dense Embedding និង BM25 Index ភ្ជាប់ប្រយោគនោះទៅនឹងប្រធានបទដើមបានត្រឹមត្រូវ។
+  </Accordion>
+</Accordions>
+
+---
+
+## 11. សេចក្តីសង្ខេប (Summary)
+
+- **Idempotent Sync** ប្រើ Content Hash ដើម្បីរំលងឯកសារដដែល និង Tombstone Cleanup ដើម្បីលុប Ghost Chunks។
+- **Unicode NFC + Overlap Chunking + Contextual Headers** ជួយការពារអក្សរខ្មែរកុំឱ្យខូចទម្រង់ និងរក្សាបរិបទរវាងកំណាត់អត្ថបទ។
+- **Default-Deny ACL Metadata** ជាមួយ Pre-Filtered Payload Indexes គឺជាឆ្អឹងខ្នងធានាថាមិនមានការលេចធ្លាយទិន្នន័យឆ្លង Role ឬ Tenant ឡើយ។

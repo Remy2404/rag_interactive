@@ -1,0 +1,465 @@
+---
+title: "Latency Budgets, Semantic Caching & Cost"
+description: "ការបំបែក Latency Budget (TTFT, P95), ការរចនា Permission-Scoped Semantic Cache និងការគ្រប់គ្រងថ្លៃដើម Token ក្នុង Production RAG"
+---
+
+<LessonProgress
+  lessonId="10-production-rag/latency-caching-and-cost-optimization"
+  lessonTitle="Module 10 · Lesson 1: Latency Budgets, Semantic Caching & Cost"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- បំបែក **End-to-End Latency Budget** (`Embedding + Vector Search + Reranking + LLM TTFT + Generation`) និងវិភាគ Bottleneck នៅកម្រិត **P95**។
+- រចនា **Semantic Cache** ដែលប្រើ Similarity Threshold ត្រឹមត្រូវ និង **ការពារ Permission Boundaries (Tenant/Role Isolation)** ជាដាច់ខាត។
+- កាត់បន្ថយថ្លៃដើម API និង Latency តាមរយៈ **Prompt Caching**, **Embedding Batching**, **Streaming (SSE)** និង **Model Tier Routing**។
+- គណនា Effective Latency និង Monthly Cost Savings ផ្អែកលើ Cache Hit Rate ($h$)។
+
+---
+
+## 2. បញ្ហា និងការប្រៀបធៀបក្នុងជីវិតពិត (Problem & Real-World Analogy)
+
+### បញ្ហា៖ ត្រឹមត្រូវ ប៉ុន្តែយឺត និងថ្លៃពេក!
+
+ប្រព័ន្ធ RAG របស់អ្នកទទួលបាន `Recall@5 = 0.94` និង `Faithfulness = 0.96` នៅក្នុង Lab។ ប៉ុន្តែនៅពេលបើកឱ្យបុគ្គលិក ៥,០០០ នាក់ប្រើ៖
+- ការរង់ចាំចម្លើយដំបូង (**TTFT**) ចំណាយពេល `3.8 វិនាទី` និងចម្លើយពេញ `9 វិនាទី` ដោយសារហៅ Cross-Encoder Reranker លើ 50 chunks និងប្រើ Flagship Reasoning Model សម្រាប់សំណួរធម្មតា។
+- ៣៥% នៃសំណួរទាំងអស់គឺជាសំណួរដដែលៗ (ឧ. *"តើសុំច្បាប់ឈប់សម្រាកប្រចាំឆ្នាំយ៉ាងដូចម្តេច?"*) ប៉ុន្តែប្រព័ន្ធនៅតែបង់ថ្លៃ Embedding + Rerank + LLM ឡើងវិញរាល់ដង។
+
+### ការប្រៀបធៀប៖ ផ្ទះបាយភោជនីយដ្ឋានលំដាប់ខ្ពស់ (Kitchen Prep Station)
+
+ភោជនីយដ្ឋានដែលរហ័សមិនមែនចម្អិនគ្រប់យ៉ាងពីដំបូងរាល់ពេលភ្ញៀវកម្ម៉ង់ទេ៖
+1. **Streaming (បម្រើមុខម្ហូបតាមលំដាប់)**៖ បម្រើទឹក និងអាហារសម្រន់ភ្លាមៗ (**TTFT ទាប**) ខណៈម្ហូបធំកំពុងចម្អិន ជាជាងឱ្យភ្ញៀវអង្គុយចាំទទេ ៩ វិនាទី។
+2. **Semantic Cache (ទូររក្សាកម្ដៅសម្រាប់ម្ហូបពេញនិយម)**៖ ប្រសិនបើភ្ញៀវកម្ម៉ង់ម្ហូបដូចគ្នា (ឬន័យដូចគ្នា) អាចដួសចេញក្នុង `15 ms` ប៉ុន្តែ **ម្ហូបសម្រាប់តុ VIP មិនត្រូវយកទៅបម្រើតុធម្មតាឡើយ (ACL Scope)**!
+3. **Model Tiering**៖ សំណួរងាយៗប្រើចុងភៅរហ័ស (Small/Flash model) ទុកចុងភៅធំសម្រាប់ម្ហូបស្មុគស្មាញ។
+
+---
+
+## 3. ទ្រឹស្តី (Theory)
+
+### ១. ការបំបែក Latency Budget និង TTFT
+
+អ្នកប្រើប្រាស់វាស់ល្បឿនតាម **TTFT (Time To First Token)** — រយៈពេលពីពេលចុច Send រហូតដល់ឃើញពាក្យដំបូងលោតលើអេក្រង់៖
+
+- **Embedding Query**: `15–40 ms` (បើប្រើ Hosted API; `5–15 ms` បើ Self-hosted GPU / ONNX)។
+- **Vector + BM25 Hybrid Search**: `15–60 ms` (HNSW + Inverted Index)។
+- **Cross-Encoder Reranker**: `80–250 ms` (អាស្រ័យលើ `top_n` កុំបញ្ជូន 100 chunks បើ 20 chunks គ្រប់គ្រាន់)។
+- **LLM TTFT**: `250–700 ms` (Prefill latency អាស្រ័យលើចំនួន Context Tokens)។
+- **គោលដៅ Production**: រក្សា **P95 TTFT $\le 1.0\text{ s}$** ជាមួយ Streaming។
+
+### ២. Semantic Caching និងគ្រោះថ្នាក់នៃ Cache Poisoning / Data Leak
+
+ខុសពី Exact Key-Value Cache (Redis hash លើ String ដូចគ្នាបេះបិទ) **Semantic Cache** រក្សាទុក Query Embedding $e(q)$ ជាមួយចម្លើយ $A$ ហើយត្រឡប់ចម្លើយចាស់នៅពេល $\cos(e(q_{\text{new}}), e(q_{\text{cached}})) \ge \theta$ (ជាទូទៅ $\theta \in [0.92, 0.97]$)។
+
+<Callout type="warn" title="ច្បាប់សុវត្ថិភាពដាច់ខាតសម្រាប់ Semantic Cache">
+  1. **Permission Partitioning**: Cache Key **ត្រូវតែ** បែងចែកតាម `(tenant_id, permission_scope_hash)` ជាមុនសិន។ ហាមឱ្យសំណួររបស់ Guest មក Hit Cache ចម្លើយដែលបង្កើតសម្រាប់ HR Admin ជាដាច់ខាត!
+  2. **Threshold ខ្ពស់គ្រប់គ្រាន់**: សំណួរ *"តើប្រាក់ខែបុគ្គលិកឆ្នាំ 2024 ប៉ុន្មាន?"* និង *"ឆ្នាំ 2025 ប៉ុន្មាន?"* មាន Cosine Similarity ~`0.95`! ត្រូវប្រើ Lexical Entity Check (ឆ្នាំ លេខកូដ ឈ្មោះ) បន្ថែមលើ Cosine Threshold មុនអនុញ្ញាត Cache Hit។
+</Callout>
+
+### ៣. យុទ្ធសាស្ត្រកាត់បន្ថយថ្លៃដើម Token (Cost Optimization)
+
+1. **Prompt Prefix Caching**៖ ដាក់ System Prompt + Static Instructions + Few-shot examples នៅដើម Prompt ជានិច្ច ដើម្បីទទួលបាន Provider KV-Cache Discount (៥០–៩០% ថោកជាង Input Token ធម្មតា)។
+2. **Dynamic Top-K & Context Compression**៖ កាត់ Chunks ដែល Score ទាបជាង Threshold ចេញ មុនពេលបញ្ជូនទៅ LLM។
+3. **Model Routing**៖ ប្រើ Small Model (e.g. Haiku/Flash/Mini) សម្រាប់ Query Rewriting, Intent Routing និង Simple QA; ប្រើ Large Model សម្រាប់ Multi-hop Synthesis។
+4. **Embedding Batching**៖ ពេល Ingestion បញ្ជូន 64–256 chunks ក្នុង ១ API Request ជំនួសឱ្យ 1 chunk/request ដើម្បីលុប Network Overhead។
+
+---
+
+## 4. ការពន្យល់តាមជំហានជាមួយរូបភាព (Step-by-Step Visual Explanation)
+
+តាមដានផ្លូវរបស់ Query នៅពេលមាន **Permission-Scoped Semantic Cache**៖
+
+<StepDiagram
+  title="លំហូរ Permission-Scoped Semantic Cache"
+  objective="បង្ហាញការត្រួតពិនិត្យសិទ្ធិមុន Cache Lookup ដើម្បីបង្កើនល្បឿនដល់ ~25ms ដោយមិនលេចធ្លាយទិន្នន័យឆ្លង Tenant។"
+  origin="simulated-toy"
+  nodes={[
+    { id: "auth", label: "1. Auth & Scope", sublabel: "Extract Tenant + Roles", x: 16, y: 80, role: "query" },
+    { id: "cache", label: "2. Scoped Cache", sublabel: "Filter Scope → Cosine", x: 204, y: 80, role: "data" },
+    { id: "rag", label: "3. Full RAG Path", sublabel: "VDB + Rerank + LLM", x: 392, y: 80, role: "process" },
+    { id: "resp", label: "4. Stream & Store", sublabel: "SSE + Write Cache", x: 580, y: 80, role: "output" },
+  ]}
+  edges={[
+    { id: "e1", from: "auth", to: "cache", label: "scope_hash + q_vec" },
+    { id: "e2", from: "cache", to: "rag", label: "miss (cos < 0.95)" },
+    { id: "e3", from: "rag", to: "resp", label: "TTFT 750ms" },
+  ]}
+  steps={[
+    {
+      id: "s1",
+      title: "បង្កើត Scope Key ពី Server Auth Token",
+      explanation: "ប្រព័ន្ធទាញយក tenant_id និង sorted(roles) ពី JWT ហើយបម្លែង Query ទៅជា Embedding Vector។",
+      activeNodeIds: ["auth"],
+      activeEdgeIds: [],
+      formula: 'scope = sha256("acme:hr_staff")',
+    },
+    {
+      id: "s2",
+      title: "ស្វែងរកក្នុង Scoped Semantic Cache",
+      explanation: "ស្វែងរកតែក្នុង Partition នៃ scope ដូចគ្នា ហើយផ្ទៀងផ្ទាត់ cos(q, k) ≥ 0.95 និងលេខ/ឆ្នាំដូចគ្នា។",
+      activeNodeIds: ["auth", "cache"],
+      activeEdgeIds: ["e1"],
+      formula: "Hit ⇒ 25ms, Cost $0.00 | Miss ⇒ Full RAG",
+    },
+    {
+      id: "s3",
+      title: "Cache Miss: ដំណើរការ Hybrid Retrieval + Rerank + LLM",
+      explanation: "នៅពេល Cache Miss ប្រព័ន្ធរត់ Retrieval, Reranking និង LLM Streaming។ បង្ហាញ Token ដំបូងនៅ ~750ms។",
+      activeNodeIds: ["cache", "rag"],
+      activeEdgeIds: ["e2"],
+      formula: "30ms (embed) + 45ms (VDB) + 140ms (rerank) + 535ms (TTFT)",
+    },
+    {
+      id: "s4",
+      title: "បញ្ជូនចម្លើយ និងរក្សាទុកក្នុង Cache ដោយភ្ជាប់ TTL",
+      explanation: "រក្សាទុកចម្លើយថ្មីក្រោម scope_hash ដដែល ដោយកំណត់ TTL (ឧ. 24h) និង Invalidate ពេលឯកសារប្រភព Update។",
+      activeNodeIds: ["rag", "resp"],
+      activeEdgeIds: ["e3"],
+      formula: "SET cache:{scope}:{id} TTL=86400s",
+    },
+  ]}
+/>
+
+---
+
+## 5. មន្ទីរពិសោធន៍អន្តរកម្ម (Interactive Playground)
+
+សង្កេតមើលការចំណាយពេល (Latency Breakdown) និងការសន្សំសំចៃនៅកម្រិត Cache Hit Rate ខុសៗគ្នា៖
+
+<AnimatedExplainer
+  title="ការវិភាគ Latency Budget និងផលប៉ះពាល់នៃ Semantic Cache"
+  objective="ប្រៀបធៀបពេលវេលាសរុប និង Effective Latency នៅពេលប្រព័ន្ធមាន Cache Miss vs Rerank Tuning vs Cache Hit Rate 35%។"
+  origin="exact-math"
+  steps={[
+    {
+      id: "baseline",
+      title: "Baseline Cold Path (គ្មាន Cache, Rerank 50 chunks)",
+      explanation: "Reranker លើ 50 chunks ចំណាយ 420ms និង LLM Prefill/TTFT ចំណាយ 650ms ដែលធ្វើឱ្យ TTFT ឡើងដល់ 1,150ms (លើស Budget 1.0s)។",
+      formula: "TTFT = 30 + 50 + 420 + 650 = 1,150 ms",
+      inputPreview: "Embed: 30ms | VDB: 50ms\nRerank(50): 420ms | LLM TTFT: 650ms",
+      outputPreview: "Total TTFT = 1,150 ms (Over 1.0s SLA!)",
+      visualBars: [
+        { label: "Embed + VDB (80ms)", value: 0.07, highlight: false },
+        { label: "Rerank 50 chunks (420ms)", value: 0.365, highlight: true },
+        { label: "LLM TTFT (650ms)", value: 0.565, highlight: true },
+      ],
+    },
+    {
+      id: "tuned",
+      title: "Optimized Cold Path (Rerank Top-20 + Compact Context)",
+      explanation: "កាត់ Rerank candidates មកត្រឹម 20 chunks (160ms) និងកាត់ Context Noise មក 1,500 tokens (TTFT 420ms) ⇒ TTFT ធ្លាក់មក 660ms។",
+      formula: "TTFT = 30 + 50 + 160 + 420 = 660 ms (-42.6%)",
+      inputPreview: "Embed: 30ms | VDB: 50ms\nRerank(20): 160ms | LLM TTFT: 420ms",
+      outputPreview: "Total TTFT = 660 ms (Within SLA ✅)",
+      visualBars: [
+        { label: "Embed + VDB (80ms)", value: 0.121, highlight: false },
+        { label: "Rerank 20 chunks (160ms)", value: 0.242, highlight: false },
+        { label: "LLM TTFT (420ms)", value: 0.636, highlight: true },
+      ],
+    },
+    {
+      id: "cached",
+      title: "ជាមួយ Semantic Cache (Hit Rate h = 35%)",
+      explanation: "Cache Hit ចំណាយត្រឹម 35ms (Embed + Cache Lookup)។ Effective Average TTFT ធ្លាក់ចុះមក 0.35(35) + 0.65(660) = 441.25ms និងសន្សំថ្លៃ LLM 35%។",
+      formula: "L_eff = 0.35 × 35 + 0.65 × 660 = 441.25 ms",
+      inputPreview: "Hit (35%): 35ms, $0.0001\nMiss (65%): 660ms, $0.0040",
+      outputPreview: "Effective TTFT = 441 ms | Cost -34.1%",
+      visualBars: [
+        { label: "Cache Hit Latency Ratio (35/660)", value: 0.053, highlight: true },
+        { label: "Effective TTFT Ratio (441/660)", value: 0.668, highlight: true },
+        { label: "LLM Cost Savings", value: 0.35, highlight: false },
+      ],
+    },
+  ]}
+/>
+
+---
+
+## 6. ការពន្យល់តាមគណិតវិទ្យា (Mathematical Explanation)
+
+### ១. End-to-End TTFT និង Effective Latency
+
+តាង Latency នៃដំណាក់កាលនីមួយៗក្នុង Cache Miss Path គឺ $L_{\text{miss}} = L_{\text{embed}} + L_{\text{vdb}} + L_{\text{rerank}} + L_{\text{ttft}}$ និង Cache Hit Latency គឺ $L_{\text{hit}} = L_{\text{embed}} + L_{\text{cache\_lookup}}$។ ចំពោះ Cache Hit Rate $h \in [0, 1]$៖
+
+$$
+L_{\text{eff}} = h \cdot L_{\text{hit}} + (1 - h) \cdot L_{\text{miss}}
+$$
+
+### ២. Monthly Cost Model សម្រាប់ Production RAG
+
+សម្រាប់ $Q$ សំណួរក្នុង ១ ខែ ដែលសំណួរនីមួយៗមាន $\text{in\_tokens}$ និង $\text{out\_tokens}$ (ដោយតម្លៃ $p_{\text{in}}, p_{\text{out}}$ ក្នុង 1M tokens) និង Embedding/Rerank cost ក្នុង ១ សំណួរគឺ $c_{\text{ret}}$៖
+
+$$
+\text{Cost}_{\text{month}} = Q \cdot \left[ c_{\text{embed}} + (1 - h) \cdot \left( c_{\text{rerank}} + \frac{\text{in\_tokens} \cdot p_{\text{in}} + \text{out\_tokens} \cdot p_{\text{out}}}{10^6} \right) \right]
+$$
+
+ចំណាំថា ប្រសិនបើប្រើ **Prompt Prefix Caching** សម្រាប់ System Prompt ($T_{\text{sys}}$ tokens) ដែលមាន Discount Factor $\alpha \in (0, 1)$ (ឧ. $\alpha = 0.25$) នោះ $\text{in\_tokens} \cdot p_{\text{in}}$ ត្រូវបំបែកជា $(\alpha T_{\text{sys}} + T_{\text{ctx+q}}) \cdot p_{\text{in}}$។
+
+### ភាពស្មុគស្មាញ (Time & Memory Complexity)
+
+- **Scoped Cache Lookup**: ប្រសិនបើប្រើ Partitioned HNSW ឬ Redis Vector Index តាម `scope_hash` គឺ $O(\log M_s)$ ដែល $M_s$ ជាចំនួន Entries ក្នុង Scope នោះ (តូចជាង Global Cache ច្រើន និងការពារ Cross-tenant leaks)។
+
+---
+
+## 7. ឧទាហរណ៍ Python ដំណើរការបាន (Runnable Python Example)
+
+ស្គ្រីបខាងក្រោមប្រើ **Python Standard Library (`hashlib`, `math`, `re`, `time`)** ដើម្បីអនុវត្ត **Permission-Scoped Semantic Cache** ដែលការពារទាំង Cross-Tenant Leaks និង Number/Year Mismatch ព្រមទាំងគណនា Latency & Monthly Cost Projection។
+
+- **តម្រូវការ**: Python 3.10+
+- **ដំណើរការ**: `python semantic_cache_demo.py`
+
+```python
+import hashlib
+import math
+import re
+import time
+from dataclasses import dataclass
+from typing import Sequence
+
+
+def cosine_sim(a: Sequence[float], b: Sequence[float]) -> float:
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(y * y for y in b))
+    if na == 0.0 or nb == 0.0:
+        return 0.0
+    return sum(x * y for x, y in zip(a, b)) / (na * nb)
+
+
+def extract_numbers(text: str) -> set[str]:
+    """Guard against high-cosine collisions on different years/numbers (2024 vs 2025)."""
+    return set(re.findall(r"\d+(?:\.\d+)?", text))
+
+
+def make_scope_key(tenant_id: str, roles: Sequence[str]) -> str:
+    canonical = f"{tenant_id}:{','.join(sorted(set(roles)))}"
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+
+@dataclass
+class CacheEntry:
+    query_text: str
+    embedding: list[float]
+    answer: str
+    expires_at: float
+
+
+class ScopedSemanticCache:
+    def __init__(self, threshold: float = 0.95, ttl_seconds: float = 3600.0) -> None:
+        self.threshold = threshold
+        self.ttl_seconds = ttl_seconds
+        self._store: dict[str, list[CacheEntry]] = {}
+
+    def lookup(
+        self, tenant_id: str, roles: Sequence[str], query: str, q_vec: list[float]
+    ) -> str | None:
+        scope = make_scope_key(tenant_id, roles)
+        now = time.time()
+        q_nums = extract_numbers(query)
+        best_entry: CacheEntry | None = None
+        best_score = -1.0
+
+        for entry in self._store.get(scope, []):
+            if entry.expires_at < now:
+                continue
+            if extract_numbers(entry.query_text) != q_nums:
+                continue
+            score = cosine_sim(q_vec, entry.embedding)
+            if score >= self.threshold and score > best_score:
+                best_score = score
+                best_entry = entry
+
+        return best_entry.answer if best_entry else None
+
+    def put(
+        self, tenant_id: str, roles: Sequence[str], query: str, q_vec: list[float], answer: str
+    ) -> None:
+        scope = make_scope_key(tenant_id, roles)
+        self._store.setdefault(scope, []).append(
+            CacheEntry(query, q_vec, answer, time.time() + self.ttl_seconds)
+        )
+
+
+def estimate_monthly_metrics(
+    queries_per_month: int,
+    hit_rate: float,
+    l_hit_ms: float = 35.0,
+    l_miss_ms: float = 660.0,
+    llm_cost_per_miss: float = 0.004,
+) -> tuple[float, float]:
+    eff_latency = hit_rate * l_hit_ms + (1.0 - hit_rate) * l_miss_ms
+    total_cost = queries_per_month * (1.0 - hit_rate) * llm_cost_per_miss
+    return eff_latency, total_cost
+
+
+if __name__ == "__main__":
+    cache = ScopedSemanticCache(threshold=0.95)
+    v_2024 = [0.90, 0.42, 0.10]
+    v_2024_para = [0.91, 0.40, 0.10]  # Cosine ~ 0.999
+
+    cache.put(
+        "acme",
+        ["hr_admin"],
+        "What is the 2024 bonus budget?",
+        v_2024,
+        "Confidential 2024 HR bonus pool is $1.2M.",
+    )
+
+    print("1) Same tenant + role + paraphrase + same year:")
+    print("  ->", cache.lookup("acme", ["hr_admin"], "2024 bonus budget amount?", v_2024_para))
+
+    print("2) Same tenant + role + DIFFERENT year (2025):")
+    print("  ->", cache.lookup("acme", ["hr_admin"], "What is the 2025 bonus budget?", v_2024_para))
+
+    print("3) Different role (guest) asking exact same question:")
+    print("  ->", cache.lookup("acme", ["guest"], "What is the 2024 bonus budget?", v_2024))
+
+    for h in (0.0, 0.35):
+        lat, cost = estimate_monthly_metrics(100_000, hit_rate=h)
+        print(f"\n100k queries/mo at hit_rate={h:.0%}: Avg TTFT={lat:.1f}ms, Cost=${cost:.2f}")
+```
+
+**លទ្ធផលរំពឹងទុក (Expected Output)**៖
+
+```text
+1) Same tenant + role + paraphrase + same year:
+  -> Confidential 2024 HR bonus pool is $1.2M.
+2) Same tenant + role + DIFFERENT year (2025):
+  -> None
+3) Different role (guest) asking exact same question:
+  -> None
+
+100k queries/mo at hit_rate=0%: Avg TTFT=660.0ms, Cost=$400.00
+
+100k queries/mo at hit_rate=35%: Avg TTFT=441.2ms, Cost=$260.00
+```
+
+---
+
+## 8. ការអនុវត្តជាមួយ Library ជាក់ស្តែង (Library Implementation)
+
+ក្នុង Production គេប្រើ **Redis (`redisvl`)** សម្រាប់ Semantic Cache ដោយភ្ជាប់ជាមួយ `Tag` Filter លើ `scope_hash` ដើម្បីឱ្យ Lookup លឿនកម្រិត Sub-10ms និងមាន Built-in TTL។
+
+- **តម្រូវការ**: `pip install redisvl`
+- **ប្រភពផ្លូវការ**: [RedisVL Semantic Cache Docs](https://docs.redisvl.com/en/latest/user_guide/semantic_cache.html)
+
+```python
+from redisvl.extensions.cache.llm import SemanticCache
+from redisvl.query.filter import Tag
+
+# Separate Redis SemanticCache instance or tag filter per permission scope
+cache = SemanticCache(
+    name="rag_prod_cache",
+    redis_url="redis://localhost:6379",
+    distance_threshold=0.05,  # cosine distance <= 0.05  <=>  cosine similarity >= 0.95
+    ttl=86400,
+    filterable_fields=[{"name": "scope_hash", "type": "tag"}],
+)
+
+scope_hash = "acme_hr_admin_8f2a"
+hits = cache.check(
+    vector=query_embedding,
+    filter_expression=Tag("scope_hash") == scope_hash,
+)
+
+if not hits:
+    answer = run_full_rag_pipeline(query_text, tenant_id="acme", roles=["hr_admin"])
+    cache.store(
+        prompt=query_text,
+        response=answer,
+        vector=query_embedding,
+        filters={"scope_hash": scope_hash},
+    )
+```
+
+<Callout type="info" title="Troubleshooting Tips">
+  1. ប្រយ័ត្នការប្រើ **Distance vs Similarity**៖ `redisvl` ប្រើ `cosine_distance = 1 - cosine_similarity`។ ដូច្នេះ `distance_threshold=0.05` មានន័យថា `similarity >= 0.95`! កុំច្រឡំដាក់ `0.95` ជា distance។
+  2. ត្រូវភ្ជាប់ Event Hook ពេល Document ត្រូវបាន Update ឬ Delete ដើម្បី **Invalidate Cache Entries** នៃ Document នោះភ្លាម កុំឱ្យអ្នកប្រើប្រាស់ទទួលបានគោលការណ៍ចាស់ហួសសម័យ។
+</Callout>
+
+---
+
+## 9. លំហាត់អនុវត្តផ្ទាល់ (Hands-on Exercises)
+
+1. **គណនា Effective Latency**: ប្រព័ន្ធ RAG មួយមាន Cold TTFT `800 ms` និង Cache Hit `40 ms`។ ប្រសិនបើ Cache Hit Rate ឡើងដល់ `40%` តើ Effective Average TTFT ស្មើប៉ុន្មាន?
+2. **វិភាគហានិភ័យ Cache Key**: ហេតុអ្វីបានជាការដាក់តែ `user_id` ក្នុង Cache Key ល្អចំពោះសុវត្ថិភាព ប៉ុន្តែអន់ចំពោះ Hit Rate? តើគួរប្រើអ្វីជំនួស?
+3. **គណនា Budget**: ប្រសិនបើអ្នកចង់ឱ្យ P95 TTFT ស្ថិតក្រោម `900 ms` ហើយ Network + Embed + VDB ចំណាយ `120 ms` និង LLM Prefill ចំណាយ `550 ms` តើ Reranker មាន Latency Budget អតិបរមាប៉ុន្មានមិល្លីវិនាទី?
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    **១. Effective Latency៖**
+    - $L_{\text{eff}} = 0.40 \times 40 + 0.60 \times 800 = 16 + 480 = 496\text{ ms}$។
+
+    **២. `user_id` vs `permission_scope_hash`៖**
+    - ប្រសិនបើ Cache ដាក់តាម `user_id` នោះបុគ្គលិក A និង B ដែលមាន Role ដូចគ្នា (ឧ. ទាំងពីរជា `engineering_staff`) មិនអាចចែករំលែក Cache គ្នាបានទេ ធ្វើឱ្យ Hit Rate ទាបខ្លាំង។
+    - គួរប្រើ **Canonical Permission Scope Hash** (e.g. `sha256(tenant_id + sorted(roles))`) ដើម្បីឱ្យអ្នកប្រើដែលមានសិទ្ធិដូចគ្នាចែករំលែក Cache បានដោយសុវត្ថិភាព។
+
+    **៣. Latency Budget សម្រាប់ Reranker៖**
+    - $\text{Rerank Budget} \le 900 - (120 + 550) = 230\text{ ms}$។
+  </Accordion>
+</Accordions>
+
+---
+
+## 10. សំណួរវាយតម្លៃ និងសំណួរសម្ភាសន៍ (Quiz & Interview Questions)
+
+<InteractiveQuiz
+  lessonId="10-production-rag/latency-caching-and-cost-optimization"
+  questions={[
+    {
+      id: "q1",
+      prompt: "តើអ្វីជាហានិភ័យសុវត្ថិភាពធំបំផុតនៃការដាក់ Global Semantic Cache ដោយមិនបែងចែក Permission Scope?",
+      options: [
+        "Embedding dimension កើនឡើង ២ ដង",
+        "Cross-Tenant / Privilege Data Leak ដែលអ្នកប្រើប្រាស់ធម្មតាអាចទទួលបានចម្លើយសម្ងាត់ពី Cache របស់ Admin",
+        "LLM ឈប់បង្ហាញ Streaming",
+        "Vector Database មិនអាចប្រើ BM25 បាន"
+      ],
+      correctIndex: 1,
+      explanation: "Global Cache ដែលមិន Filter តាម tenant_id និង roles មុន Cosine Lookup នឹងធ្វើឱ្យ User គ្មានសិទ្ធិអាចទទួលបានចម្លើយសម្ងាត់ដែល Admin ទើបសួរមុននេះបន្តិច (Authorization Bypass)។"
+    },
+    {
+      id: "q2",
+      prompt: "ហេតុអ្វីបានជា Cosmetic Similarity >= 0.95 តែមួយមុខនៅតែអាចបង្កកំហុស Cache Hit?",
+      options: [
+        "ព្រោះប្រយោគដូច 'គោលការណ៍ឆ្នាំ 2024' និង 'គោលការណ៍ឆ្នាំ 2025' មាន Cosine Similarity ខ្ពស់ខ្លាំង តែត្រូវការចម្លើយខុសគ្នា",
+        "ព្រោះ Cosine Similarity មិនអាចលើស 0.5 បានទេ",
+        "ព្រោះ Redis មិនគាំទ្រភាសាអង់គ្លេស",
+        "ព្រោះ TTL មិនដំណើរការជាមួយ Cosine"
+      ],
+      correctIndex: 0,
+      explanation: "ការប្តូរលេខ ឆ្នាំ កូដផលិតផល ឬឈ្មោះទីក្រុងតែ ១ ពាក្យផ្លាស់ប្តូរ Cosine តិចតួចបំផុត ប៉ុន្តែផ្លាស់ប្តូរចម្លើយទាំងស្រុង ដូច្នេះត្រូវមាន Numeric/Entity Guard មុន Cache Hit។"
+    },
+    {
+      id: "q3",
+      prompt: "ដំណាក់កាលណាមួយដែលជារឿយៗកាត់បន្ថយថ្លៃដើម Token និង Input Latency ក្នុង LLM Call ដោយមិនប៉ះពាល់គុណភាពចម្លើយ?",
+      options: [
+        "បង្កើន Top-K ពី 5 ទៅ 50",
+        "ដាក់ Static System Instructions នៅដើម Prompt ដើម្បីទាញយក Prompt Prefix Caching + កាត់ Chunk ឥតប្រយោជន៍ចេញ",
+        "លុប Streaming ចោល",
+        "បំប្លែង Vector ពី float32 ទៅ string"
+      ],
+      correctIndex: 1,
+      explanation: "Prompt Prefix Caching រក្សាទុក KV cache នៃ System Instructions នៅខាង Provider និងការត្រង Chunks កាត់បន្ថយ Input Tokens យ៉ាងមានប្រសិទ្ធភាព។"
+    }
+  ]}
+/>
+
+### សំណួរសម្ភាសន៍វិស្វករ RAG (Interview Questions)
+
+<Accordions>
+  <Accordion title="១. ប្រសិនបើ P95 TTFT របស់ប្រព័ន្ធ RAG គឺ 2.4 វិនាទី តើអ្នកវិនិច្ឆ័យ និងកាត់បន្ថយវាមកក្រោម 1 វិនាទីយ៉ាងដូចម្តេច?">
+    ដំបូងត្រូវពិនិត្យ Trace Span ដើម្បីមើលថា Span ណាធំជាងគេ (ឧ. Rerank vs LLM Prefill vs Embedding)៖ (១) ប្តូរពី Synchronous full response មក **SSE Streaming**, (២) កាត់ Stage-1 candidate pool ដែលបញ្ជូនទៅ Reranker ពី 100 មក 20–30 ឬប្រើ Lightweight Reranker, (៣) ដាក់ Query Embedding + Keyword Search + ACL Lookup ឱ្យរត់ **Parallel (`asyncio.gather`)**, និង (៤) ប្រើ Scoped Semantic Cache + Prompt Prefix Caching។
+  </Accordion>
+  <Accordion title="២. តើអ្នកដោះស្រាយបញ្ហា Stale Cache យ៉ាងដូចម្តេចនៅពេលឯកសារគោលការណ៍ក្នុង Knowledge Base ត្រូវបានកែប្រែ?">
+    កុំពឹងលើ TTL តែមួយមុខសម្រាប់ឯកសារសំខាន់ៗ។ នៅពេល Cache ត្រូវបាន Store ត្រូវភ្ជាប់ `cited_doc_ids` ជាមួយវា (ឬរក្សា Reverse Index `doc_id -> cache_keys`)។ នៅពេល Ingestion Pipeline រកឃើញ `doc_id` មាន Content Hash ថ្មី ត្រូវ Delete/Invalidate រាល់ Cache Entries ដែលពឹងផ្អែកលើ `doc_id` នោះភ្លាមៗ។
+  </Accordion>
+</Accordions>
+
+---
+
+## 11. សេចក្តីសង្ខេប (Summary)
+
+- តាមដាន **TTFT** និង **P95 Latency** តាមដំណាក់កាលនីមួយៗ (Embed, VDB, Rerank, LLM Prefill) ជំនួសឱ្យការមើលតែមធ្យមភាគ។
+- **Semantic Cache** ជួយកាត់បន្ថយ Latency និង Cost យ៉ាងខ្លាំង ប៉ុន្តែ **ត្រូវតែ Partition តាម `(tenant_id, roles)`** និងពិនិត្យ **Entities/Numbers** ជានិច្ច។
+- ផ្សំ **Streaming**, **Prompt Prefix Caching**, **Embedding Batching** និង **Model Routing** ដើម្បីសម្រេចតុល្យភាព Cost–Latency–Quality ក្នុង Production។

@@ -1,0 +1,459 @@
+---
+title: "Pre-Filtering vs Post-Filtering in Vector Search"
+description: "Pre-Filtering ទល់នឹង Post-Filtering ក្នុង Vector DB"
+---
+
+<LessonProgress
+  lessonId="05-vector-databases/metadata-filtering-and-hybrid-storage"
+  lessonTitle="Module 5 · Lesson 3: Pre-Filtering ទល់នឹង Post-Filtering ក្នុង Vector DB"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- ពន្យល់ពីបញ្ហា **Top-K Collapse (លទ្ធផលទទេ)** ដែលកើតឡើងនៅពេលប្រើ **Post-Filtering** លើ Vector Search។
+- វិភាគពីហេតុផលដែល Naive **Pre-Filtering** ធ្វើឱ្យ HNSW Graph ខូចទ្រង់ទ្រាយ ឬបង្ខំឱ្យស្កេន Brute-Force យឺត។
+- អនុវត្ត **Single-Stage Filtered HNSW** និងជ្រើសរើសយុទ្ធសាស្ត្រ Filtering ដោយផ្អែកលើ **Filter Selectivity ($s$)**។
+- ការពារ Multi-tenant RAG ពីការលេចធ្លាយទិន្នន័យ (IDOR / Cross-Tenant Leak) តាមរយៈ Mandatory Tenant & ACL Metadata Filters។
+
+---
+
+## 2. បញ្ហា និងការប្រៀបធៀបក្នុងជីវិតពិត (Problem & Real-World Analogy)
+
+### បញ្ហា៖ ប្រព័ន្ធ RAG ត្រឡប់ 0 លទ្ធផល ទោះឯកសារមានក្នុង DB!
+
+ឧបមាថាក្រុមហ៊ុនអ្នកផ្ទុកឯកសារ ១,០០០,០០០ chunks របស់អតិថិជន ១០០ ក្រុមហ៊ុន (Multi-Tenant)។
+អតិថិជន `tenant_id = "acme"` (ដែលមានឯកសារតែ ៥,០០០ chunks ឬ $0.5\%$ នៃទិន្នន័យសរុប) សួរសំណួរអំពី *"នីតិវិធីស្នើសុំវិស្សមកាល"*។
+ប្រសិនបើ Vector DB ធ្វើ **Post-Filtering**:
+1. វាស្វែងរក Top-10 vectors ទូទាំងឯកសារ ១,០០០,០០០ ជាមុនសិន។
+2. Top-10 ទាំងអស់នោះចៃដន្យជារបស់ក្រុមហ៊ុនផ្សេង (ដូចជា `"globex"`, `"initech"`) ព្រោះពួកគេមានឯកសារ HR ច្រើនជាង។
+3. ជំហាន Filter `WHERE tenant_id = 'acme'` ទាត់ចោលទាំង ១០ ឯកសារ! លទ្ធផលចុងក្រោយគឺ **`[]` (ទទេស្អាត)**!
+
+### ការប្រៀបធៀប៖ ការស្វែងរកហាងកាហ្វេជាមួយលក្ខខណ្ឌតឹងរ៉ឹង
+
+ស្រមៃថាអ្នកប្រើ App ដើម្បីរក *"ហាងកាហ្វេបើក ២៤ ម៉ោង"* ក្នុងទីក្រុងដែលមានហាង ១,០០០ កន្លែង ប៉ុន្តែមានតែ ៥ កន្លែងប៉ុណ្ណោះដែលបើក ២៤ ម៉ោង ($s = 0.5\%$):
+- **Post-Filtering**: រកហាងជិតអ្នកបំផុត ១០ កន្លែង រួចទើបឆែកមើលថាតើមួយណាបើក ២៤ ម៉ោង។ ភាគច្រើនទាំង ១០ នោះបិទអស់ហើយ — អ្នកអត់កាហ្វេផឹក!
+- **Pre-Filtering**: ច្រោះយកតែបញ្ជីហាង ៥ កន្លែងដែលបើក ២៤ ម៉ោងជាមុនសិន (ប្រើ Payload Index) រួចវាស់ចម្ងាយរកហាងជិតបំផុតក្នុងចំណោម ៥ កន្លែងនោះ។ អ្នករកឃើញភ្លាមៗ!
+
+---
+
+## 3. ទ្រឹស្តី (Theory)
+
+ក្នុង Vector Database មានវិធីអនុវត្ត Metadata Filtering ៣ ប្រភេទធំៗ៖
+
+### ១. Post-Filtering (ANN មុន $\to$ Filter ក្រោយ)
+
+- **ដំណើរការ**: រត់ HNSW យក `top_k` សិន រួចទើប Apply `WHERE` filter។
+- **បញ្ហាធ្ងន់ធ្ងរ**:
+  1. **Recall Drop / Empty Results**: នៅពេល Selectivity $s$ តូច (ឧ. $s = 1\%$) លទ្ធផលជិតទាំងអស់ត្រូវច្រោះចោល។
+  2. **Over-fetching Cost**: ទោះព្យាយាមទាញ `top_k * 10` ក៏នៅតែមិនធានាថានឹងគ្រប់ `top_k` ដែរ ហើយបង្កើន Latency អត់ប្រយោជន៍។
+
+### ២. Naive Pre-Filtering (Filter មុន $\to$ Search ក្រោយ)
+
+- **ដំណើរការ**: ប្រើ Inverted/Bitmap Index លើ Metadata ដើម្បីរកបញ្ជី IDs ដែលត្រូវតាមលក្ខខណ្ឌជាមុន (`allowed_ids`)។
+- **អន្ទាក់ពេលប្រើជាមួយ HNSW**: អ្នកមិនអាចរត់ HNSW ធម្មតាដោយគ្រាន់តែលាក់ Nodes ដែលមិនស្ថិតក្នុង `allowed_ids` បានទេ! ហេតុអ្វី? ព្រោះ Nodes ដែលត្រូវលាក់នោះអាចជា **ស្ពានតភ្ជាប់ (Bridges)** ក្នុង Graph។ បើបិទស្ពានចោល HNSW នឹងជាប់គាំងនៅ Dead-end មិនអាចដើរទៅដល់ Node ល្អៗបានទេ។
+- **ករណីល្អរបស់ Pre-Filtering**: ប្រសិនបើ Selectivity ទាបខ្លាំង (ឧ. $s \lt 1\%$ ឬនៅសល់ $\lt 2,000$ vectors) **ការស្កេន Brute-Force ផ្ទាល់លើ `allowed_ids` លឿន និងផ្តល់ Recall 100%**!
+
+### ៣. Single-Stage Filtered HNSW (Filter-Aware Traversal / ACORN)
+
+Vector DB ទំនើប (ដូចជា Qdrant, Weaviate, pgvector 0.8+ `iterative_scan`) ដោះស្រាយបញ្ហាទាំងពីរដោយបញ្ចូល Metadata Filter ទៅក្នុង Graph Traversal តែម្តង៖
+1. **Payload Index Bitmap**: ប្រព័ន្ធបង្កើត Bitmap រហ័សនៃ IDs ដែលស្របតាម Filter។
+2. **Filtered Traversal (Skip-but-Traverse)**: ពេលដើរលើ HNSW Graph ក្បួនដោះស្រាយ **នៅតែអនុញ្ញាតឱ្យឆ្លងកាត់ (Traverse)** Node ដែលមិនត្រូវ Filter ដើម្បីកុំឱ្យដាច់ផ្លូវ Graph ប៉ុន្តែ **មិនបញ្ចូលវាទៅក្នុង Result List** ទេ។
+3. **Additional HNSW Payload Links**: Qdrant ថែមទាំងបង្កើត Sub-graph links បន្ថែមរវាង Nodes ដែលមាន Tenant/Category ដូចគ្នា ដើម្បីកុំឱ្យការរុករកឆ្លងកាត់ Nodes ត្រូវច្រោះចោលយូរពេក។
+4. **Adaptive Fallback**: ប្រសិនបើចំនួន `allowed_ids` តូចជាងកម្រិត Threshold (ឧ. $\lt 5,000$) Engine ប្តូរទៅ Exact Brute-Force ដោយស្វ័យប្រវត្តិ!
+
+<Callout type="warn" title="សុវត្ថិភាព Multi-Tenant និង Document ACLs">
+  កុំទុក `tenant_id` ឬ `user_role` សម្រាប់ Filter នៅ Application Layer បន្ទាប់ពីទាញ `top_k` ពី Vector DB ឱ្យសោះ! ក្រៅពីធ្វើឱ្យលទ្ធផលទទេ វាថែមទាំងងាយបង្កកំហុស IDOR ប្រសិនបើ Bug ណាមួយរំលងការច្រោះ។ ត្រូវបញ្ជូន `filter={"tenant_id": auth_user.tenant_id}` ចូលទៅក្នុង Vector Query ជានិច្ច។
+</Callout>
+
+---
+
+## 4. ការពន្យល់តាមជំហានជាមួយរូបភាព (Step-by-Step Visual Explanation)
+
+តាមដានដំណើរការ **Query Planner** ក្នុង Single-Stage Filtered Vector Search ដែលជ្រើសរើសផ្លូវឆ្លាតវៃតាម Selectivity។
+
+<StepDiagram
+  title="Single-Stage Filtered Vector Search & Selectivity Routing"
+  objective="បង្ហាញពីរបៀប Payload Index និង Filtered HNSW សហការគ្នាដើម្បីរក្សា Recall និង Latency។"
+  origin="simulated-toy"
+  nodes={[
+    { id: "req", label: "1. Query + Filter", sublabel: "vec q & tenant='acme'", x: 16, y: 80, role: "query" },
+    { id: "meta", label: "2. Payload Index", sublabel: "Estimate Selectivity s", x: 204, y: 80, role: "data" },
+    { id: "plan", label: "3. Execution Plan", sublabel: "Brute-Force vs HNSW", x: 392, y: 80, role: "process" },
+    { id: "res", label: "4. Guaranteed Top-K", sublabel: "100% Filter Compliant", x: 580, y: 80, role: "output" },
+  ]}
+  edges={[
+    { id: "e1", from: "req", to: "meta", label: "evaluate WHERE" },
+    { id: "e2", from: "meta", to: "plan", label: "bitmap & count" },
+    { id: "e3", from: "plan", to: "res", label: "top_k hits" },
+  ]}
+  steps={[
+    {
+      id: "s1",
+      title: "ទទួល Vector Query និង Metadata Predicate",
+      explanation: "កម្មវិធីបញ្ជូន Query Vector q រួមជាមួយ Metadata Filter ពី Auth Context (ឧ. tenant_id='acme' AND year >= 2024)។",
+      activeNodeIds: ["req"],
+      activeEdgeIds: [],
+      formula: "filter = (tenant == 'acme' AND year >= 2024)",
+    },
+    {
+      id: "s2",
+      title: "ឆែក Payload Index ដើម្បីរាប់ Selectivity",
+      explanation: "ជំនួសឱ្យការស្កេនឯកសារទាំងអស់ Database ប្រើ Inverted/B-Tree Payload Index ដើម្បីរាប់ចំនួនឯកសារដែលស្របតាម Filter យ៉ាងរហ័ស។",
+      activeNodeIds: ["req", "meta"],
+      activeEdgeIds: ["e1"],
+      formula: "matched_count = 3,200 / 1,000,000  ⇒  s = 0.0032 (0.32%)",
+    },
+    {
+      id: "s3",
+      title: "ជ្រើសរើសយុទ្ធសាស្ត្រតាម Selectivity",
+      explanation: "បើ matched_count តូច (ឧ. < 5,000) ប្រើ Exact Brute-Force លើ Bitmap។ បើ matched_count ធំ ប្រើ Filtered HNSW (Traverse all nodes, collect only matching)។",
+      activeNodeIds: ["meta", "plan"],
+      activeEdgeIds: ["e2"],
+      formula: "if |S| < threshold: ExactScan(S) else: FilteredHNSW(q, S)",
+    },
+    {
+      id: "s4",
+      title: "ត្រឡប់ Top-K ដែលគោរព Filter ១០០%",
+      explanation: "លទ្ធផលទាំង K ត្រូវធានាថាគោរពតាមលក្ខខណ្ឌ Filter និងមាន Recall ខ្ពស់ ដោយគ្មានបញ្ហា Top-K Collapse។",
+      activeNodeIds: ["plan", "res"],
+      activeEdgeIds: ["e3"],
+      formula: "Returned 5/5 valid 'acme' chunks in 2.4 ms",
+    },
+  ]}
+/>
+
+---
+
+## 5. មន្ទីរពិសោធន៍អន្តរកម្ម (Interactive Playground)
+
+ប្រៀបធៀប **Post-Filtering** ទល់នឹង **Adaptive Pre-Filtering / Filtered HNSW** លើឃ្លាំងទិន្នន័យ $N = 100,000$ chunks ដែលមាន Selectivity ផ្សេងៗគ្នា។
+
+<AnimatedExplainer
+  title="ការវិភាគ Post-Filtering Collapse ទល់នឹង Filtered HNSW"
+  objective="ឃើញជាក់ស្តែងថាហេតុអ្វី Post-Filtering បរាជ័យនៅពេល Selectivity s ទាប និងរបៀបជួសជុល។"
+  origin="exact-math"
+  steps={[
+    {
+      id: "high-sel",
+      title: "ករណីទី ១: Selectivity ខ្ពស់ (s = 0.60 ឬ 60%)",
+      explanation: "ឧបមា Filter គឺ language='en' ដែលមាន 60% នៃទិន្នន័យសរុប។ ប្រសិនបើទាញ Top-10 រួច Post-Filter គេរំពឹងថាបាន ~6 ឯកសារ ហើយប្រសិនបើ Over-fetch 20 នោះស្ទើរតែប្រាកដថាបាន 10 ឯកសារគ្រប់។",
+      formula: "E[valid in top-10] = 10 × 0.60 = 6.0  (Collapse risk low)",
+      inputPreview: "N = 100,000 | s = 0.60 | requested K = 10",
+      outputPreview: "Post-Filter (K=10): ~6 results | Filtered HNSW: 10/10 results",
+      visualBars: [
+        { label: "Post-Filter Expected Hits", value: 6, highlight: false },
+        { label: "Filtered HNSW Hits", value: 10, highlight: true },
+      ],
+    },
+    {
+      id: "low-sel",
+      title: "ករណីទី ២: Selectivity ទាប (s = 0.01 ឬ 1%) — Post-Filter Collapse!",
+      explanation: "ឧបមា Filter គឺ tenant_id='acme' (1% នៃ DB)។ ក្នុង Top-10 សរុប ឱកាសដែលគ្មានឯកសារ 'acme' សូម្បី ១ គឺ (0.99)^10 = 90.4%! ប្រព័ន្ធ RAG នឹងត្រឡប់ចម្លើយទទេញឹកញាប់បំផុត។",
+      formula: "P(0 hits in top-10) = (1 - 0.01)^10 = 0.9044 (90.4% failure!)",
+      inputPreview: "N = 100,000 | s = 0.01 (1,000 docs) | K = 10",
+      outputPreview: "Post-Filter ត្រឡប់ 0 ឯកសារ 90.4% នៃពេលវេលា!",
+      visualBars: [
+        { label: "Post-Filter E[hits]", value: 0.1, highlight: false },
+        { label: "Pre-Filter / Filtered HNSW Hits", value: 10, highlight: true },
+      ],
+    },
+    {
+      id: "broken-hnsw",
+      title: "ករណីទី ៣: Naive Pre-Filter លើ HNSW Graph (Graph Disconnection)",
+      explanation: "ប្រសិនបើគ្រាន់តែលុប Nodes 99% ចេញពី HNSW Graph ដដែល Node ដែលនៅសល់ 1% អាចគ្មាន Edges ភ្ជាប់គ្នាទេ (Isolated Islands) ធ្វើឱ្យ Recall ធ្លាក់ចុះមកក្រោម 30%។",
+      formula: "Expected remaining neighbors per node = M × s = 16 × 0.01 = 0.16 links!",
+      inputPreview: "M = 16 | s = 0.01",
+      outputPreview: "Average degree = 0.16 ⇒ Graph ដាច់ជាបំណែកៗ (Disconnected)",
+      visualBars: [
+        { label: "Naive Pre-Filter HNSW Recall (%)", value: 28, highlight: false },
+        { label: "Exact Scan on 1,000 Docs Recall (%)", value: 100, highlight: true },
+      ],
+    },
+    {
+      id: "adaptive",
+      title: "ករណីទី ៤: Adaptive Planner (Best of Both Worlds)",
+      explanation: "Payload Index រាប់ឃើញតែ 1,000 docs (s=1%) ដូច្នេះ Planner ប្តូរទៅ Exact Scan លើ 1,000 docs (Recall 100%, < 1 ms)។ បើ s=25% (25,000 docs) Planner ប្រើ Filtered HNSW (traverse all, collect valid)។",
+      formula: "1,000 × 1536 dims = 1.5M ops (< 0.5 ms SIMD, 100% Recall!)",
+      inputPreview: "Planner Threshold = 5,000 matching docs",
+      outputPreview: "s=1% ⇒ Exact Scan (100% Recall) | s=25% ⇒ Filtered HNSW (~98% Recall)",
+      visualBars: [
+        { label: "Adaptive Planner Recall (%)", value: 100, highlight: true },
+        { label: "Post-Filter Recall (%)", value: 1, highlight: false },
+      ],
+    },
+  ]}
+/>
+
+---
+
+## 6. ការពន្យល់តាមគណិតវិទ្យា (Mathematical Explanation)
+
+### ១. ប្រូបាប៊ីលីតេនៃ Post-Filtering Failure
+
+ឧបមាឯកសារដែលស្របតាម Filter មានសមាមាត្រ (Selectivity) $s \in (0, 1]$ ហើយនៅពេលស្វែងរក Top-$K$ ជាទូទៅ (ក្នុងករណីឯកសារ Filter មិនទាន់ផ្គុំជិត Query ខ្លាំង) ឯកសារនីមួយៗក្នុង Top-$K$ មានប្រូបាប៊ីលីតេប្រហែល $s$ ក្នុងការជាប់ Filter។
+
+- **ចំនួនលទ្ធផលរំពឹងទុក (Expected Matching Hits)**:
+
+$$
+\mathbb{E}[\text{hits}] = K \cdot s
+$$
+
+- **ប្រូបាប៊ីលីតេដែល Post-Filtering ត្រឡប់ 0 លទ្ធផល (Total Empty Failure)**:
+
+$$
+P(\text{hits} = 0) \approx (1 - s)^K
+$$
+
+ឧទាហរណ៍៖ ប្រសិនបើ $s = 0.02$ ($2\%$) និង $K = 10$ នោះ $P(\text{hits} = 0) = (0.98)^{10} \approx 0.817$ ($81.7\%$ ទទេ)។ ដើម្បីទទួលបានយ៉ាងតិច 10 hits ដោយប្រើ Over-fetching អ្នកត្រូវទាញ $K_{\text{fetch}} \gg \frac{K}{s} = 500$ ឯកសារ ដែលខាតបង់ Latency ខ្លាំង និងនៅតែអាចខុសបើ $s = 0.001$។
+
+### ២. លក្ខខណ្ឌសម្រេចចិត្ត Cost Model (Brute Force vs Filtered HNSW)
+
+តាង $N_f = s \cdot N$ ជាចំនួនឯកសារដែលស្របតាម Filter៖
+- **Cost នៃ Filtered Brute-Force**: $T_{\text{BF}} \approx c_1 \cdot N_f \cdot d$
+- **Cost នៃ Filtered HNSW**: $T_{\text{HNSW}} \approx c_2 \cdot \frac{\text{efSearch}}{s} \cdot \log N \cdot d$
+
+នៅពេល $s$ តូចខ្លាំង (ឧ. $s \cdot N \le 5,000$ ឬ $s \lt 0.01$) តម្លៃ $\frac{1}{s}$ ឡើងធំធ្វើឱ្យ Filtered HNSW ត្រូវដើរឆ្លងកាត់ Nodes ក្រៅ Filter ច្រើន ដូច្នេះ $T_{\text{BF}} \lt T_{\text{HNSW}}$ — Pre-filtered Brute-Force លឿនជាង និងត្រឹមត្រូវ $100\%$!
+
+---
+
+## 7. ឧទាហរណ៍ Python ដំណើរការបាន (Runnable Python Example)
+
+កូដខាងក្រោមបង្ហាញពីភាពខុសគ្នារវាង **Post-Filtering** (ដែលដួលរលំនៅ $s = 2\%$) និង **Adaptive Pre-Filtering / Filtered Scan** ដោយប្រើ Python Standard Library (`math`, `random`, `collections`)។
+
+- **តម្រូវការ**: Python 3.10+ (មិនត្រូវការ pip install)
+
+```python
+from collections import defaultdict
+from dataclasses import dataclass
+import math
+import random
+from typing import Sequence
+
+
+@dataclass(frozen=True)
+class ChunkRecord:
+    doc_id: str
+    tenant_id: str
+    vector: tuple[float, ...]
+
+
+def cosine_sim(a: Sequence[float], b: Sequence[float]) -> float:
+    dot = sum(x * y for x, y in zip(a, b))
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(y * y for y in b))
+    return dot / (na * nb) if na > 0 and nb > 0 else 0.0
+
+
+class HybridMetadataVectorStore:
+    def __init__(self) -> None:
+        self.records: dict[str, ChunkRecord] = {}
+        self.tenant_index: dict[str, set[str]] = defaultdict(set)
+
+    def upsert(self, record: ChunkRecord) -> None:
+        self.records[record.doc_id] = record
+        self.tenant_index[record.tenant_id].add(record.doc_id)
+
+    def search_post_filter(
+        self, query: Sequence[float], tenant_id: str, top_k: int = 5
+    ) -> list[tuple[str, float]]:
+        # Anti-pattern: get global top-k first, then filter
+        global_top = sorted(
+            ((r.doc_id, cosine_sim(query, r.vector), r.tenant_id) for r in self.records.values()),
+            key=lambda item: item[1],
+            reverse=True,
+        )[:top_k]
+        return [(doc_id, score) for doc_id, score, tid in global_top if tid == tenant_id]
+
+    def search_pre_filter(
+        self, query: Sequence[float], tenant_id: str, top_k: int = 5
+    ) -> list[tuple[str, float]]:
+        # Safe pattern: lookup allowed IDs via inverted metadata index first
+        allowed_ids = self.tenant_index.get(tenant_id, set())
+        if not allowed_ids:
+            return []
+        ranked = sorted(
+            ((doc_id, cosine_sim(query, self.records[doc_id].vector)) for doc_id in allowed_ids),
+            key=lambda item: item[1],
+            reverse=True,
+        )
+        return ranked[:top_k]
+
+
+if __name__ == "__main__":
+    rng = random.Random(123)
+    store = HybridMetadataVectorStore()
+
+    # 980 docs for big_corp (98%), only 20 docs for acme (2% selectivity)
+    for i in range(1000):
+        tenant = "acme" if i < 20 else "big_corp"
+        vec = tuple(rng.gauss(0, 1) for _ in range(16))
+        store.upsert(ChunkRecord(doc_id=f"chunk-{i}", tenant_id=tenant, vector=vec))
+
+    query = tuple(rng.gauss(0, 1) for _ in range(16))
+    post_hits = store.search_post_filter(query, tenant_id="acme", top_k=5)
+    pre_hits = store.search_pre_filter(query, tenant_id="acme", top_k=5)
+
+    print(f"Post-filter returned {len(post_hits)}/5 results: {post_hits}")
+    print(f"Pre-filter  returned {len(pre_hits)}/5 results:")
+    for doc_id, score in pre_hits:
+        print(f"  - {doc_id} (tenant=acme, cos={score:.4f})")
+```
+
+**លទ្ធផលរំពឹងទុក (Expected Output)**៖
+
+```text
+Post-filter returned 0/5 results: []
+Pre-filter  returned 5/5 results:
+  - chunk-15 (tenant=acme, cos=0.3150)
+  - chunk-3 (tenant=acme, cos=0.2288)
+  - chunk-2 (tenant=acme, cos=0.2247)
+  - chunk-0 (tenant=acme, cos=0.2202)
+  - chunk-6 (tenant=acme, cos=0.1940)
+```
+
+សង្កេតឃើញថា Post-filter ត្រឡប់ `0/5` ទទេស្អាត ខណៈ Pre-filter ត្រឡប់គ្រប់ `5/5`!
+
+---
+
+## 8. ការអនុវត្តជាមួយ Library ជាក់ស្តែង (Library Implementation)
+
+ខាងក្រោមនេះគឺជារបៀបបង្កើត **Payload Index** ក្នុង Qdrant (ដើម្បីបើក Single-Stage Filtered HNSW + Per-Tenant HNSW Links) និងការកំណត់ `hnsw.iterative_scan` ក្នុង **pgvector 0.8+**។
+
+- **តម្រូវការ**: `pip install qdrant-client`
+- **ប្រភពផ្លូវការ**: [Qdrant Filtering & Payload Index](https://qdrant.tech/documentation/concepts/filtering/) · [pgvector Iterative Index Scans](https://github.com/pgvector/pgvector#iterative-index-scans)
+
+```python
+from qdrant_client import QdrantClient, models
+
+client = QdrantClient(":memory:")
+client.create_collection(
+    collection_name="enterprise_docs",
+    vectors_config=models.VectorParams(size=1536, distance=models.Distance.COSINE),
+    # Set payload_m > 0 and m = 0 to build tenant-isolated HNSW sub-graphs!
+    hnsw_config=models.HnswConfigDiff(payload_m=16, m=0),
+)
+
+# Always create payload index for filtered fields (tenant_id, acl_roles, year)
+client.create_payload_index(
+    collection_name="enterprise_docs",
+    field_name="tenant_id",
+    field_schema=models.KeywordIndexParams(
+        type=models.KeywordIndexType.KEYWORD,
+        is_tenant=True,  # Co-locates tenant vectors on disk for faster reads
+    ),
+)
+
+hits = client.query_points(
+    collection_name="enterprise_docs",
+    query=[0.02] * 1536,
+    query_filter=models.Filter(
+        must=[
+            models.FieldCondition(
+                key="tenant_id", match=models.MatchValue(value="acme")
+            ),
+            models.FieldCondition(
+                key="year", range=models.Range(gte=2024)
+            ),
+        ]
+    ),
+    limit=5,
+)
+```
+
+<Callout type="info" title="Troubleshooting Tips សម្រាប់ pgvector និង Qdrant Filtering">
+  1. **pgvector `LIMIT 10` ត្រឡប់មិនគ្រប់ 10**: ក្នុង pgvector មុនជំនាន់ 0.8 ការប្រើ `WHERE` ជាមួយ HNSW គឺជា Post-Filtering (ស្កេនត្រឹម `hnsw.ef_search` លទ្ធផល)។ សូមអាប់ដេតទៅ **pgvector 0.8.0+** ហើយបើក `SET hnsw.iterative_scan = relaxed_order;` ដើម្បីឱ្យ Index បន្តស្វែងរករហូតគ្រប់ `LIMIT`។
+  2. **High-Cardinality Fields**: កុំបង្កើត Payload Index លើ Fields ដែលមិនដែល Filter (ដូចជា `chunk_text` ឬ `raw_uuid`) ព្រោះវាខ្ជះខ្ជាយ RAM និងធ្វើឱ្យ Write latency យឺត។
+</Callout>
+
+---
+
+## 9. លំហាត់អនុវត្តផ្ទាល់ (Hands-on Exercises)
+
+1. **គណនាប្រូបាប៊ីលីតេ Collapse**: ក្រុមហ៊ុនអ្នកមាន 500,000 chunks ហើយឯកសារប្រភេទ `type="compliance"` មានតែ 2,500 chunks។ ប្រសិនបើប្រើ Post-Filtering ជាមួយ $K = 8$ តើ Selectivity $s$ ស្មើប៉ុន្មាន និងប្រូបាប៊ីលីតេនៃការទទួលបាន 0 លទ្ធផល $P(\text{hits}=0)$ ស្មើប៉ុន្មាន?
+2. **បន្ថែម Adaptive Threshold**: កែប្រែ `HybridMetadataVectorStore` ក្នុងផ្នែកទី ៧ ឱ្យគាំទ្រ Filter ច្រើនលក្ខខណ្ឌ (`tenant_id` AND `department`) ដោយប្រើ Set Intersection (`allowed_a & allowed_b`)។
+3. **Tenant-Isolated HNSW**: ហេតុអ្វីបានជាការកំណត់ `m=0, payload_m=16` ក្នុង Qdrant ល្អជាង `m=16` ធម្មតាសម្រាប់ SaaS Multi-Tenant ដែល Tenant នីមួយៗស្វែងរកតែក្នុងទិន្នន័យខ្លួនឯង?
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    **១. ការគណនា Selectivity និង Empty Failure:**
+    - $s = \frac{2,500}{500,000} = 0.005$ ($0.5\%$)
+    - $P(\text{hits}=0) \approx (1 - 0.005)^8 = (0.995)^8 \approx 0.9607$ ($96.1\%$ ឱកាសត្រឡប់ទទេ!)។
+
+    **២. Multi-Condition Set Intersection ក្នុង Python:**
+    ```python
+    allowed = self.tenant_index.get(tenant_id, set()) & self.dept_index.get(dept, set())
+    if not allowed:
+        return []
+    ```
+
+    **៣. ហេតុអ្វី `m=0, payload_m=16` ល្អសម្រាប់ Multi-Tenant:**
+    ព្រោះរាល់ Query សុទ្ធតែ Filter តាម `tenant_id`។ ការកំណត់ `m=0` មិនសាងសង់ Global Graph ឆ្លង Tenant នោះទេ ប៉ុន្តែ `payload_m=16` សាងសង់ HNSW Graph ដាច់ដោយឡែកក្នុង Tenant នីមួយៗ ដែលការពារបញ្ហា Graph Disconnection ទាំងស្រុង និងជួយការពារ Performance ពី Noise របស់ Tenant ដទៃ។
+  </Accordion>
+</Accordions>
+
+---
+
+## 10. សំណួរវាយតម្លៃ និងសំណួរសម្ភាសន៍ (Quiz & Interview Questions)
+
+<InteractiveQuiz
+  lessonId="05-vector-databases/metadata-filtering-and-hybrid-storage"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជា Post-Filtering (រត់ ANN Top-K សិន រួចទើប Apply WHERE filter) បរាជ័យខ្លាំងនៅពេល Filter Selectivity ទាប (ឧ. 1%)?",
+      options: [
+        "Cosine Similarity មិនដំណើរការជាមួយ String metadata ទេ",
+        "បេក្ខជន Top-K ភាគច្រើនឬទាំងអស់អាចជាឯកសារក្រៅ Filter ធ្វើឱ្យលទ្ធផលក្រោយច្រោះសល់តិចជាង K ឬទទេស្អាត",
+        "Post-Filtering ត្រូវការ RAM ច្រើនជាង FP32 ១០ ដង",
+        "វាបំផ្លាញ Embedding vector ដើម"
+      ],
+      correctIndex: 1,
+      explanation: "ពេល Selectivity s = 0.01 ឱកាសដែល Top-10 មានឯកសារខាងក្រៅ Filter ទាំងអស់គឺ (0.99)^10 ≈ 90.4% ដែលបង្កជា Top-K Collapse។"
+    },
+    {
+      id: "q2",
+      prompt: "ហេតុអ្វីបានជា Naive Pre-Filtering (គ្រាន់តែបិទ/លាក់ Nodes ដែលមិនត្រូវ Filter ចោលក្នុង HNSW Graph ធម្មតា) អាចបំផ្លាញ Recall?",
+      options: [
+        "Nodes ដែលមិនត្រូវ Filter អាចដើរតួជាស្ពានតភ្ជាប់ (Graph Bridges) ដូច្នេះការលាក់វាធ្វើឱ្យផ្លូវដើរក្នុង HNSW ដាច់ជាបំណែកៗ",
+        "Inverted Index មិនអាចផ្ទុក Integer IDs បានទេ",
+        "HNSW ត្រូវការ Metadata Filter ដើម្បីគណនា Dot Product",
+        "Pre-Filtering តែងតែធ្វើឱ្យ Query ឆ្លើយជាភាសាខុស"
+      ],
+      correctIndex: 0,
+      explanation: "Single-Stage Filtered HNSW ដោះស្រាយដោយនៅតែ Traverse ឆ្លងកាត់ Nodes ក្រៅ Filter (Skip-but-traverse) ឬបង្កើត payload_m sub-graph links ហើយ Fallback ទៅ Brute-Force បើ allowed_ids តូច។"
+    },
+    {
+      id: "q3",
+      prompt: "ប្រសិនបើ Dataset មាន 2,000,000 chunks ហើយ Filter `user_id = 'u_99'` ច្រោះសល់តែ 450 chunks ប៉ុណ្ណោះ តើវិធីណាដែលលឿនបំផុត និងមាន Recall 100%?",
+      options: [
+        "រត់ HNSW លើ 2,000,000 chunks ជាមួយ Top-5000 រួច Post-Filter",
+        "ប្រើ Payload Index រក 450 chunk IDs ជាមុន រួចធ្វើ Exact Brute-Force Scan លើ 450 chunks នោះ",
+        "មិនប្រើ Filter ហើយឱ្យ LLM ច្រោះដោយខ្លួនឯង",
+        "Rebuild HNSW Index ថ្មីសម្រាប់រាល់ User request"
+      ],
+      correctIndex: 1,
+      explanation: "Exact Scan លើ 450 vectors ចំណាយពេលក្រោម 0.5 ms និងផ្តល់ Recall 100% ដោយគ្មានហានិភ័យ Graph disconnection ឡើយ។"
+    }
+  ]}
+/>
+
+### សំណួរសម្ភាសន៍វិស្វករ RAG (Interview Questions)
+
+<Accordions>
+  <Accordion title="១. តើអ្នករចនា Document-Level ACL (Access Control Lists) ក្នុង Enterprise RAG ដូចម្តេច?">
+    ឯកសារនីមួយៗត្រូវភ្ជាប់ Metadata `acl_principals: ["group:eng", "user:sopheak", "public"]` នៅពេល Ingestion និងបង្កើត Keyword Inverted Index លើ Field នេះ។ នៅពេល Query API ទទួល Request ពីអ្នកប្រើប្រាស់ Backend ត្រូវទាញបញ្ជី Group/Role ពិតរបស់គាត់ពី Identity Provider (JWT/OAuth) រួចបញ្ជូន Filter `acl_principals IN user_principals` ចូលទៅក្នុង Vector Query ជានិច្ច មិនទុកចិត្ត Client payload ទេ។ នៅពេលសិទ្ធិឯកសារផ្លាស់ប្តូរ (Revoked access) ត្រូវ Update payload metadata ភ្លាមៗ (មិនចាំបាច់ Re-embed vector ទេ)។
+  </Accordion>
+  <Accordion title="២. តើ Single-Stage Filtered HNSW ដោះស្រាយបញ្ហា Correlation រវាង Vector និង Metadata យ៉ាងដូចម្តេច?">
+    ឧបមា `year=2024` មានតែនៅលើឯកសារផ្នែកខ្លះនៃ Vector Space។ ក្បួនដោះស្រាយដូចជា **ACORN** ឬ **Qdrant Adaptive Filtered HNSW** ពង្រីកការស្វែងរកទៅ **2-hop neighbors** ពេលជួប Nodes ដែលមិនត្រូវ Filter និងបង្កើត Shortcuts ឬប្តូរទៅ Exact Bitmap Scan ដោយស្វ័យប្រវត្តិនៅពេល Bitmap cardinality តូចជាង Threshold។
+  </Accordion>
+</Accordions>
+
+---
+
+## 11. សេចក្តីសង្ខេប (Summary)
+
+- **Post-Filtering** បង្កគ្រោះថ្នាក់ **Top-K Collapse** (ត្រឡប់ទទេ) នៅពេល Filter Selectivity ទាប។
+- **Single-Stage Filtered HNSW** និង **Adaptive Query Planners** បញ្ចូល Payload Index Bitmaps ជាមួយ HNSW Traversal ហើយប្តូរទៅ Exact Brute-Force នៅពេល Subset តូច។
+- **Mandatory Pre-Filtering** លើ `tenant_id` និង `acl_principals` គឺជាខែលការពារសុវត្ថិភាពស្នូលនៃ Multi-Tenant Enterprise RAG។

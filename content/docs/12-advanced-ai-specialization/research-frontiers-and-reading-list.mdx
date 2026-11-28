@@ -1,0 +1,396 @@
+---
+title: "Research Frontiers & Engineering Reading List"
+description: "ការវិវត្តនៃ RAG ពី Lewis et al. (2020) ដល់ Active/Agentic Retrieval, GraphRAG, ColPali និងផែនទីសិក្សាស្រាវជ្រាវបន្ត"
+---
+
+<LessonProgress
+  lessonId="12-advanced-ai-specialization/research-frontiers-and-reading-list"
+  lessonTitle="Module 12 · Lesson 4: Research Frontiers & Engineering Reading List"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- សង្ខេបការវិវត្តនៃវិស័យ RAG ចាប់ពី **Lewis et al. (2020)**, **DPR / ColBERT**, ដល់ **Self-RAG / CRAG / GraphRAG / ColPali**។
+- ស្គាល់ស្តង់ដារ Benchmarks សំខាន់ៗក្នុងឧស្សាហកម្ម (**MTEB**, **BEIR**, **RAGAS / Frames**, **ViDoRe**) និងវិធីអានលទ្ធផល Benchmark ដោយប្រុងប្រយ័ត្ន (ជៀសវាង Contamination)។
+- វិភាគទិសដៅស្រាវជ្រាវថ្មីៗ៖ **Active / Speculative RAG**, **Memory-Augmented Agents**, និង **Domain-Adaptive Retrieval**។
+- រៀបចំផែនការសិក្សាបន្ត និងការចូលរួមចំណែកក្នុងប្រព័ន្ធ Open Source។
+
+---
+
+## 2. បញ្ហា និងការប្រៀបធៀបក្នុងជីវិតពិត (Problem & Real-World Analogy)
+
+### បញ្ហា៖ បច្ចេកវិទ្យា AI ផ្លាស់ប្តូររាល់ត្រីមាស
+
+ក្នុងវិស័យ AI និង RAG ក្របខ័ណ្ឌ (Frameworks) និង Model ថ្មីៗលេចឡើងរៀងរាល់សប្តាហ៍។ ប្រសិនបើវិស្វករចងខ្លួនឯងតែលើ Tool ឬ Wrapper មួយ ជំនាញនោះនឹងហួសសម័យក្នុងរយៈពេល ៦ ខែ។ ផ្ទុយទៅវិញ វិស្វករដែលយល់ **Primary Research Papers** និង **First Principles** អាចវាយតម្លៃបានភ្លាមថាបច្ចេកវិទ្យាថ្មីមួយជា "ការរីកចម្រើនពិត" ឬគ្រាន់តែជា "Hype"។
+
+### ការប្រៀបធៀប៖ ផែនទីផ្កាយ និងត្រីវិស័យ (Star Chart vs Temporary Roads)
+
+ផ្លូវថ្នល់ (Wrapper libraries) អាចកែប្រែរៀងរាល់ឆ្នាំ ប៉ុន្តែផ្កាយមេឃ (គណិតវិទ្យា Similarity, Information Retrieval Theory, Evaluation Rigor និង Primary Literature) នៅតែជាត្រីវិស័យដដែល។ មេរៀនចុងក្រោយនេះបំពាក់ឱ្យអ្នកនូវ **Reading Map** ដើម្បីដើរតាមការស្រាវជ្រាវពិភពលោកដោយឯករាជ្យ។
+
+---
+
+## 3. ទ្រឹស្តី (Theory)
+
+### ១. ប្រវត្តិសាស្ត្រ និង Papers ស្នូលទាំង ៤ ជំនាន់
+
+1. **Foundation Era (2020–2021)**:
+   - **Lewis et al. (2020) — *Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks***៖ បង្កើតពាក្យ "RAG" ដោយរួមបញ្ចូល DPR Retriever ជាមួយ BART Generator តាមរយៈ Marginalization Over Latent Documents។
+   - **Khattab & Zaharia (2020) — *ColBERT***៖ បង្កើត Late-Interaction MaxSim ដែលបំបែក Document Tokens ទុកមុន។
+2. **Retrieval & Hybrid Era (2022–2023)**:
+   - **BEIR Benchmark (Thakur et al., 2021)** & **MTEB (Muennighoff et al., 2023)**៖ បង្ហាញថា Zero-shot Dense Retrieval អាចចាញ់ BM25 លើ Domain ថ្មី ទើបជំរុញឱ្យមាន Hybrid RRF និង Reranking។
+   - **HyDE (Gao et al., 2022)**៖ ប្រើ Hypothetical Document ដើម្បីភ្ជាប់គម្លាត Vocabulary។
+3. **Self-Correcting & Agentic Era (2023–2024)**:
+   - **FLARE (Jiang et al., 2023)**៖ Active Retrieval ដែលផ្អាក Generation ពេល Model មាន Probability ទាប (Uncertain) ដើម្បីស្វែងរកបន្ថែម។
+   - **Self-RAG (Asai et al., 2023)** & **CRAG (Yan et al., 2024)**៖ បង្ហាត់/រចនា Critic ដើម្បីវាយតម្លៃ Relevance និង Grounding មុននឹងទទួលយកចម្លើយ។
+4. **Structured, Multimodal & Memory Era (2024–Present)**:
+   - **GraphRAG (Edge et al., 2024)**៖ Community Summaries សម្រាប់ Global Sensemaking Queries។
+   - **RAFT (Zhang et al., 2024)** & **ColPali (Faysse et al., 2024)**៖ Noise-robust Fine-Tuning និង Visual PDF Retrieval។
+
+### ២. វិធីវាយតម្លៃ Benchmarks ដោយមិនចាញ់បោក Leaderboard
+
+- **BEIR** (18 datasets ឆ្លង Domain) វាស់ Out-of-Distribution Generalization របស់ Retriever (NDCG@10)។
+- **MTEB** វាស់ Embedding លើ Tasks ច្រើន — ប៉ុន្តែត្រូវមើល **Retrieval Subset** និងភាសាខ្មែរ/ពហុភាសា (MMTEB) ជាជាងមើលតែ Average Score។
+- **ViDoRe** វាស់ Visual Document Retrieval (ColPali vs OCR)។
+
+<Callout type="warn" title="ប្រយ័ត្ន Leaderboard Overfitting (Data Contamination)">
+  Model ខ្លះទទួលបានពិន្ទុខ្ពស់លើ Public Benchmark ព្រោះអ្នកបង្កើតបានលាយ Public Test Corpus ចូលក្នុង Training Data។ ដូច្នេះ **In-House Golden Set** លើឯកសារផ្ទាល់ខ្លួនរបស់អ្នក តែងតែជាការសម្រេចចិត្តចុងក្រោយ!
+</Callout>
+
+---
+
+## 4. ការពន្យល់តាមជំហានជាមួយរូបភាព (Step-by-Step Visual Explanation)
+
+<StepDiagram
+  title="ការវិវត្តនៃស្ថាបត្យកម្ម RAG (2020 → Present)"
+  objective="តាមដានការផ្លាស់ប្តូរ Paradigm ចំនួន ៤ ជំនាន់ពី Naive One-Shot RAG រហូតដល់ Active, Multimodal & Agentic Memory។"
+  origin="simulated-toy"
+  nodes={[
+    { id: "gen1", label: "1. Naive RAG (2020)", sublabel: "DPR + One-Shot LLM", x: 16, y: 80, role: "query" },
+    { id: "gen2", label: "2. Modular Hybrid", sublabel: "BM25+RRF+Rerank", x: 204, y: 80, role: "process" },
+    { id: "gen3", label: "3. Agentic & CRAG", sublabel: "Self-Eval + Active Loop", x: 392, y: 80, role: "data" },
+    { id: "gen4", label: "4. Multimodal+Graph", sublabel: "ColPali + RAFT + Cache", x: 580, y: 80, role: "output" },
+  ]}
+  edges={[
+    { id: "e1", from: "gen1", to: "gen2", label: "fix recall" },
+    { id: "e2", from: "gen2", to: "gen3", label: "add reasoning" },
+    { id: "e3", from: "gen3", to: "gen4", label: "all modalities" },
+  ]}
+  steps={[
+    {
+      id: "s1",
+      title: "ជំនាន់ទី ១: Naive One-Shot RAG (Lewis et al., 2020)",
+      explanation: "គំនិតផ្តួចផ្តើមដំបូង៖ ទាញ Top-K Chunks តែម្តងដោយ Dense Encoder ហើយបញ្ជូនឱ្យ Generator ឆ្លើយ។ ងាយស្រួលប៉ុន្តែបរាជ័យលើ Exact Terms និង Multi-hop។",
+      activeNodeIds: ["gen1"],
+      activeEdgeIds: [],
+      formula: "p(y|x) ≈ ∑_{z ∈ Top-K} p(z|x) · p(y|x, z)",
+    },
+    {
+      id: "s2",
+      title: "ជំនាន់ទី ២: Modular Hybrid & Reranking",
+      explanation: "បំបែកដំណាក់កាលជា Modules៖ Query Rewriting + BM25/Dense RRF + Cross-Encoder Reranking + ACL Pre-Filter។ ជាស្តង់ដារ Production ភាគច្រើនបច្ចុប្បន្ន។",
+      activeNodeIds: ["gen1", "gen2"],
+      activeEdgeIds: ["e1"],
+      formula: "Query → Rewrite → RRF(Dense, BM25) → Rerank → Cite",
+    },
+    {
+      id: "s3",
+      title: "ជំនាន់ទី ៣: Agentic, Self-RAG & Active Retrieval (FLARE)",
+      explanation: "ប្រព័ន្ធចេះវាយតម្លៃថាតើ Context គ្រប់គ្រាន់ឬអត់ (CRAG), រកបន្ថែមពេល Uncertain (FLARE) និង Route ទៅ SQL/Graph Tools។",
+      activeNodeIds: ["gen2", "gen3"],
+      activeEdgeIds: ["e2"],
+      formula: "while uncertain and iter < max_budget: retrieve_more()",
+    },
+    {
+      id: "s4",
+      title: "ជំនាន់ទី ៤: Multimodal, RAFT & Context Engineering",
+      explanation: "បញ្ចូល Visual Retrieval (ColPali), Noise-Robust Generators (RAFT), Graph Communities និង Hybrid KV Caching សម្រាប់ប្រព័ន្ធ AI កម្រិតសហគ្រាស។",
+      activeNodeIds: ["gen3", "gen4"],
+      activeEdgeIds: ["e3"],
+      formula: "Unified Memory = KV_Cache + ColPali + ACL_Hybrid + Graph",
+    },
+  ]}
+/>
+
+---
+
+## 5. មន្ទីរពិសោធន៍អន្តរកម្ម (Interactive Playground)
+
+ប្រើប្រាស់ **AnimatedExplainer** ខាងក្រោមដើម្បីស្វែងយល់ពី **Active Retrieval (FLARE-style Uncertainty Trigger)** ដែលជាគោលគំនិតស្រាវជ្រាវសំខាន់មួយក្នុងការរកឯកសារបន្ថែមតែនៅពេល Model មិនប្រាកដចិត្ត៖
+
+<AnimatedExplainer
+  title="យន្តការ Active Retrieval (FLARE Uncertainty Trigger)"
+  objective="មើលរបៀបដែល Generator ត្រួតពិនិត្យ Token Probability អំឡុង Decoding ដើម្បីហៅ Retriever ម្តងទៀតដោយស្វ័យប្រវត្តិ។"
+  origin="simulated-toy"
+  steps={[
+    {
+      id: "a1",
+      title: "Step 1: Initial Draft Generation",
+      explanation: "Generator ចាប់ផ្តើមសរសេរប្រយោគដំបូងដោយទំនុកចិត្តខ្ពស់ពី Context ទី ១ (Probability ខ្ពស់ 0.92–0.96)។",
+      formula: "Draft: 'Angkor Wat was built in the early 12th century by...'",
+      inputPreview: "Token probs: ['early'=0.94, '12th'=0.96, 'century'=0.95]",
+      outputPreview: "Confidence >= θ (0.60) → Keep generating",
+      visualBars: [
+        { label: "Token '12th' prob", value: 0.96, highlight: true },
+        { label: "Threshold θ (0.60)", value: 0.60, highlight: false },
+      ],
+    },
+    {
+      id: "a2",
+      title: "Step 2: Low-Confidence Token Detected!",
+      explanation: "ដល់ឈ្មោះស្ថាបត្យកម្មលម្អិត ឬឆ្នាំជាក់លាក់ Token Probability ធ្លាក់មក 0.31 (ក្រោម Threshold 0.60) — សញ្ញាព្រមាននៃ Hallucination!",
+      formula: "min_prob(sentence) = 0.31 < θ (0.60)  ⇒  TRIGGER RETRIEVAL!",
+      inputPreview: "Tentative span: '...dedicated to [Vishnu: 0.31]'",
+      outputPreview: "Pause generation! Convert tentative span into search query.",
+      visualBars: [
+        { label: "Uncertain Token (0.31)", value: 0.31, highlight: true },
+        { label: "Threshold θ (0.60)", value: 0.60, highlight: false },
+      ],
+    },
+    {
+      id: "a3",
+      title: "Step 3: Targeted Re-Retrieval & Regeneration",
+      explanation: "ប្រើប្រយោគដែលមិនប្រាកដជា Query ទាញយក Chunk ថ្មី រួចបន្ត Generate ឡើងវិញដោយទំនុកចិត្ត 0.95 និងភស្តុតាងពិត។",
+      formula: "New Context retrieved → Regenerate span with p = 0.95",
+      inputPreview: "Retrieved Doc: 'Originally constructed as a Hindu temple dedicated to Vishnu...'",
+      outputPreview: "Verified Output: '...dedicated to Vishnu [Doc #4].'",
+      visualBars: [
+        { label: "Regenerated Token Prob", value: 0.95, highlight: true },
+        { label: "Threshold θ (0.60)", value: 0.60, highlight: false },
+      ],
+    },
+  ]}
+/>
+
+---
+
+## 6. ការពន្យល់តាមគណិតវិទ្យា (Mathematical Explanation)
+
+### ១. សមីការ Lewis et al. (2020) — RAG-Sequence Model
+
+ក្នុង Paper ដើមរបស់ RAG ប្រូបាប៊ីលីតេនៃការបង្កើតចម្លើយ $y$ ពីសំណួរ $x$ គឺជា **Marginalization** លើ Top-$K$ Latent Documents $z$៖
+
+$$
+p_{\text{RAG-Sequence}}(y \mid x) \approx \sum_{z \in \text{top-}k(p(\cdot \mid x))} p_\eta(z \mid x) \prod_{i=1}^{N} p_\theta(y_i \mid x, z, y_{1:i-1})
+$$
+
+ដែល $p_\eta(z \mid x)$ គឺជា Retriever Distribution និង $p_\theta$ គឺជា Generator Distribution។
+
+### ២. Active Retrieval Trigger (FLARE / Confidence Thresholding)
+
+សម្រាប់ Segment ដែលទើប Generate រួច $S = (y_a, \dots, y_b)$ គេកំណត់ Trigger Function ដោយប្រើ Minimum Token Probability៖
+
+$$
+\text{ShouldRetrieve}(S) = \mathbb{I}\left(\min_{t \in \{a,\dots,b\}} P_\theta(y_t \mid x, C, y_{\lt t}) \lt \tau\right)
+$$
+
+នៅពេល Token ណាមួយមានទំនុកចិត្តទាបជាង $\tau \in (0, 1)$ ប្រព័ន្ធផ្អាក Generation ដើម្បីស្វែងរកភស្តុតាងបន្ថែម មុននឹងបន្តសរសេរ។
+
+---
+
+## 7. ឧទាហរណ៍ Python ដំណើរការបាន (Runnable Python Example)
+
+ស្គ្រីបខាងក្រោមប្រើ **Python 3.10+ Standard Library (`dataclasses`, `typing`)** ដើម្បីសាកល្បង **Active Confidence-Triggered Retrieval Simulator (FLARE Pattern)** ដែលផ្អាក និងហៅ Retriever តែពេល Confidence ធ្លាក់ក្រោម Threshold $\tau$ (ជាមួយ Hard Loop Cap)៖
+
+- **តម្រូវការ (Requirements)**: Python 3.10+
+- **ពាក្យបញ្ជាដំណើរការ**: `python active_rag_simulator.py`
+
+```python
+from dataclasses import dataclass
+from typing import Dict, List, Tuple
+
+
+@dataclass(frozen=True)
+class DraftClause:
+    text: str
+    min_token_prob: float
+    followup_query: str
+
+
+def retrieve_evidence(query: str, corpus: Dict[str, str]) -> str:
+    q_words = set(query.lower().split())
+    best_doc = ""
+    best_overlap = 0
+    for doc_id, content in corpus.items():
+        overlap = len(q_words & set(content.lower().split()))
+        if overlap > best_overlap:
+            best_overlap = overlap
+            best_doc = f"[{doc_id}] {content}"
+    return best_doc
+
+
+def active_rag_generate(
+    clauses: List[DraftClause],
+    corpus: Dict[str, str],
+    confidence_threshold: float = 0.65,
+    max_retrievals: int = 2,
+) -> Tuple[List[str], int]:
+    final_output: List[str] = []
+    retrieval_calls = 0
+
+    for clause in clauses:
+        if clause.min_token_prob < confidence_threshold and retrieval_calls < max_retrievals:
+            retrieval_calls += 1
+            evidence = retrieve_evidence(clause.followup_query, corpus)
+            final_output.append(f"{clause.text} (verified via {evidence})")
+        else:
+            final_output.append(clause.text)
+
+    return final_output, retrieval_calls
+
+
+if __name__ == "__main__":
+    kb = {
+        "doc-mteb": "MTEB benchmark evaluates embeddings across 56 datasets and 8 task categories.",
+        "doc-colpali": "ColPali uses PaliGemma vision patches and MaxSim for PDF retrieval.",
+    }
+
+    draft_plan = [
+        DraftClause(
+            text="Modern embedding benchmarks measure retrieval generalization.",
+            min_token_prob=0.91,
+            followup_query="embedding benchmarks",
+        ),
+        DraftClause(
+            text="Specifically, MTEB covers 56 datasets across 8 categories.",
+            min_token_prob=0.42,
+            followup_query="MTEB benchmark 56 datasets categories",
+        ),
+        DraftClause(
+            text="For visual PDFs, ColPali applies MaxSim over vision patches.",
+            min_token_prob=0.38,
+            followup_query="ColPali vision patches MaxSim PDF",
+        ),
+    ]
+
+    sentences, calls = active_rag_generate(draft_plan, kb)
+    print(f"Total active retrieval calls triggered: {calls}")
+    for i, line in enumerate(sentences, start=1):
+        print(f"  {i}. {line}")
+```
+
+**លទ្ធផលរំពឹងទុក (Expected Output)**៖
+
+```text
+Total active retrieval calls triggered: 2
+  1. Modern embedding benchmarks measure retrieval generalization.
+  2. Specifically, MTEB covers 56 datasets across 8 categories. (verified via [doc-mteb] MTEB benchmark evaluates embeddings across 56 datasets and 8 task categories.)
+  3. For visual PDFs, ColPali applies MaxSim over vision patches. (verified via [doc-colpali] ColPali uses PaliGemma vision patches and MaxSim for PDF retrieval.)
+```
+
+---
+
+## 8. ការអនុវត្តជាមួយ Library ជាក់ស្តែង (Library Implementation)
+
+ខាងក្រោមជា **Curated Engineering Reading List** តាមលំដាប់អាទិភាព រួមជាមួយ Library Ecosystem សម្រាប់បន្តការសិក្សា និងការចូលរួម Open Source៖
+
+| ប្រភេទ (Track) | ឯកសារយោង / Paper ស្នូល | Open-Source Tools គួរតាមដាន |
+|---|---|---|
+| **Foundations** | Lewis et al. (2020) *RAG*; Karpukhin et al. (2020) *DPR* | `sentence-transformers`, `rank-bm25` |
+| **Late Interaction & Visual** | Khattab (2020) *ColBERT*; Faysse (2024) *ColPali* | `colpali-engine`, `qdrant-client`, `RAGatouille` |
+| **Agentic & Active RAG** | Asai (2023) *Self-RAG*; Yan (2024) *CRAG*; Jiang (2023) *FLARE* | `langgraph`, `llama-index` workflows |
+| **Fine-Tuning & Graphs** | Zhang (2024) *RAFT*; Edge (2024) *GraphRAG* | `trl`, `peft`, `microsoft/graphrag` |
+| **Evaluation Benchmarks** | Thakur (2021) *BEIR*; Muennighoff (2023) *MTEB* | `ragas`, `mteb`, `ir_datasets` |
+
+- **ប្រភពផ្លូវការ**: [MTEB Leaderboard on Hugging Face](https://huggingface.co/spaces/mteb/leaderboard) · [BEIR Benchmark](https://github.com/beir-cellar/beir)
+
+```python
+# Quick pattern: extracting logprobs from OpenAI-compatible APIs for Active RAG uncertainty checks
+def min_logprob_to_prob(token_logprobs: list[float]) -> float:
+    import math
+    if not token_logprobs:
+        return 1.0
+    return math.exp(min(token_logprobs))
+```
+
+<Callout type="info" title="Troubleshooting Tips & Continuous Learning Habit">
+  1. កុំរៀនតែតាម Blog Posts៖ អាន **Section 1 (Problem), Section 3 (Method), និង Section 5 (Ablations/Limitations)** របស់ Paper ដើម ដើម្បីដឹងថាបច្ចេកទេសនោះឈ្នះក្នុងលក្ខខណ្ឌណា និងបរាជ័យក្នុងលក្ខខណ្ឌណា។
+  2. វិធីល្អបំផុតដើម្បីចូលរួម Open Source៖ បង្កើត Multilingual / **Khmer Evaluation Benchmarks** ឬជួសជុល Bugs តូចៗក្នុង Parsers/Tokenizers របស់ `qdrant`, `langchain`, ឬ `mteb`។
+</Callout>
+
+---
+
+## 9. លំហាត់អនុវត្តផ្ទាល់ (Hands-on Exercises)
+
+1. **គណនា Active Retrieval Trigger**: ប្រសិនបើ Sentence មួយមាន Token Logprobs ស្មើ `[-0.05, -0.12, -0.85, -0.08]` ហើយ Threshold គឺ $\tau = 0.50$ តើ `exp(-0.85)` ស្មើប៉ុន្មាន? តើ Active Retrieval គួរ Trigger ឬទេ?
+2. **វិភាគ Benchmark Contamination**: ប្រសិនបើ Embedding Model ថ្មីមួយឈ្នះ #1 លើ MTEB Retrieval Average ប៉ុន្តែធ្លាក់ចុះលើ In-house Khmer–English Policy Benchmark របស់ក្រុមហ៊ុនអ្នក តើហេតុផល ២ យ៉ាងណាខ្លះដែលអាចពន្យល់រឿងនេះ?
+3. **រៀបចំ Personal 90-Day Roadmap**: ជ្រើសរើស ២ Papers ពីតារាងខាងលើដែលផ្ទាល់នឹងការងាររបស់អ្នក ហើយកំណត់ Deliverable ជាក់ស្តែងមួយ (ឧ. Reproduction Script + Benchmark Report)។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    **១. ការគណនា Active Retrieval Trigger៖**
+    - $\min(\text{logprobs}) = -0.85$។
+    - $P = e^{-0.85} \approx 0.4274$ (ឬ 42.7%)។
+    - ដោយសារ $0.4274 \lt 0.50$ ($\tau$), **`ShouldRetrieve` = True** — ប្រព័ន្ធត្រូវផ្អាក និងហៅ Retriever មកផ្ទៀងផ្ទាត់ឃ្លានេះ។
+
+    **២. ហេតុផលនៃការខុសគ្នារវាង MTEB និង In-House Khmer Eval៖**
+    1. **Language Coverage Bias**: MTEB Average ផ្តោតខ្លាំងលើភាសាអង់គ្លេស និងចិន ដូច្នេះ Model អាចខ្សោយលើ Tokenizer និង Cross-lingual alignment នៃអក្សរខ្មែរ។
+    2. **Benchmark Overfitting / Contamination**: Model អាចត្រូវបាន Train លើ Public Q&A datasets ដែលស្រដៀង MTEB ប៉ុន្តែមិនយល់ Domain Terminology ឬ Formatting របស់ក្រុមហ៊ុនអ្នក។
+  </Accordion>
+</Accordions>
+
+---
+
+## 10. សំណួរវាយតម្លៃ និងសំណួរសម្ភាសន៍ (Quiz & Interview Questions)
+
+<InteractiveQuiz
+  lessonId="12-advanced-ai-specialization/research-frontiers-and-reading-list"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ក្នុង Active Retrieval (ដូចជា FLARE) តើអ្វីជាសញ្ញាសម្គាល់ (Signal) ដែលប្រាប់ប្រព័ន្ធឱ្យផ្អាក Generation ដើម្បីស្វែងរកឯកសារបន្ថែម?",
+      options: [
+        "នៅពេល Token Probability នៃពាក្យដែលទើបបង្កើតធ្លាក់ចុះក្រោម Threshold (Low Confidence)",
+        "នៅពេលអ្នកប្រើប្រាស់ចុចប៊ូតុង Refresh លើ Browser",
+        "នៅពេល Vector Database អស់ RAM",
+        "នៅពេល Embedding Model មានវិមាត្រលើស 512"
+      ],
+      correctIndex: 0,
+      explanation: "Active Retrieval ត្រួតពិនិត្យ Token Logprobs អំឡុង Decoding។ ពេល Model មិនប្រាកដចិត្ត (Low probability) វាបម្លែង Draft span ទៅជា Query ស្វែងរកភស្តុតាងបន្ថែម។"
+    },
+    {
+      id: "q2",
+      prompt: "ហេតុអ្វីបានជាវិស្វករ RAG មិនគួរពឹងផ្អែក 100% លើ MTEB Leaderboard តែមួយមុខដើម្បីជ្រើសរើស Embedding Model សម្រាប់ Production?",
+      options: [
+        "ព្រោះ MTEB មិនគណនា Cosine Similarity ទេ",
+        "ព្រោះ MTEB អាចមិនឆ្លុះបញ្ចាំងពីភាសាខ្មែរ/Domain ជាក់លាក់របស់ក្រុមហ៊ុន និងអាចមាន Risk នៃ Leaderboard Overfitting",
+        "ព្រោះ MTEB ប្រើបានតែជាមួយ PostgreSQL",
+        "ព្រោះ Model #1 លើ MTEB តែងតែឥតគិតថ្លៃជានិច្ច"
+      ],
+      correctIndex: 1,
+      explanation: "Leaderboard គឺជាជំហាន Filter ដំបូងប៉ុណ្ណោះ។ ការសម្រេចចិត្តចុងក្រោយត្រូវផ្អែកលើ Golden Evaluation Set ផ្ទាល់របស់ Domain និងភាសាដែលអ្នកប្រើប្រាស់ពិត។"
+    },
+    {
+      id: "q3",
+      prompt: "តើគោលការណ៍ស្នូលនៃ Paper ដើមរបស់ Lewis et al. (2020) ដែលបង្កើតពាក្យ RAG គឺជាអ្វី?",
+      options: [
+        "ការបង្រួម Model Weights ទៅជា 4-bit",
+        "ការភ្ជាប់ Non-parametric Memory (Retrieved Documents) ជាមួយ Parametric Memory (Seq2Seq Generator)",
+        "ការលុប Tokenizers ចេញពី Transformer",
+        "ការប្រើរូបភាពជំនួសអក្សរទាំងស្រុង"
+      ],
+      correctIndex: 1,
+      explanation: "Lewis et al. (2020) បានបញ្ចូល Parametric Memory (Weights របស់ Model) ជាមួយ Non-parametric Memory (Dense Wikipedia Index) ដើម្បីឱ្យចំណេះដឹងអាច Update បានដោយមិនបាច់ Retrain Model ទាំងមូល។"
+    }
+  ]}
+/>
+
+### សំណួរសម្ភាសន៍វិស្វករ RAG (Interview Questions)
+
+<Accordions>
+  <Accordion title="១. ប្រសិនបើមាន Paper ថ្មីមួយអះអាងថាឈ្នះ Naive RAG +40% តើអ្នកមានវិធីសាស្ត្រអ្វីដើម្បីផ្ទៀងផ្ទាត់ថាវាស័ក្តិសមដាក់ចូលប្រព័ន្ធរបស់អ្នក?">
+    ទីមួយ ពិនិត្យថា Baseline របស់ Paper នោះជា Weak Naive RAG ឬជា Strong Hybrid+Rerank Baseline។ ទីពីរ ពិនិត្យ Cost & Latency Overhead (តើត្រូវការ LLM Calls ប៉ុន្មានដងក្នុង ១ Query)។ ទីបី សង់ Minimal PoC ដើម្បី A/B Test លើ In-house Golden Set ធៀបនឹង Hybrid+Rerank បច្ចុប្បន្ន។
+  </Accordion>
+  <Accordion title="២. បន្ទាប់ពីបញ្ចប់ Module 1–12 នេះ តើអ្វីជាចំណុចខុសគ្នាដ៏ធំបំផុតរវាង 'RAG Hobbyist' និង 'Production RAG Engineer'?">
+    RAG Hobbyist ផ្តោតលើ Framework Demo និង Prompt ស្អាតៗ។ Production RAG Engineer គិតជាប្រព័ន្ធ៖ **Data Quality & Idempotency**, **ACL Security (0 leaks)**, **Two-Stage Retrieval + Evaluation Gates**, **Cost/Latency Budgets (Prefix Caching & Circuit Breakers)** និង **Observability Feedback Loops**។
+  </Accordion>
+</Accordions>
+
+---
+
+## 11. សេចក្តីសង្ខេប (Summary)
+
+- វិស័យ RAG បានវិវត្តពី **Lewis et al. (2020)** មក **Hybrid RRF + Reranking**, **Agentic / Active Retrieval (CRAG, Self-RAG, FLARE)** និង **Multimodal / RAFT / Context Engineering**។
+- ប្រើ Public Benchmarks (**BEIR, MTEB, ViDoRe**) ជាត្រីវិស័យបឋម ប៉ុន្តែផ្ទៀងផ្ទាត់ចុងក្រោយលើ **In-House Golden Dataset** ជានិច្ច។
+- សូមអបអរសាទរ! អ្នកបានបញ្ចប់មេរៀនទ្រឹស្តី និងការអនុវត្តទាំង ១២ Modules នៃ **RAG Academy** — ជំហានបន្ទាប់គឺការកសាង និងការពារគម្រោងពិតរបស់អ្នកដោយប្រើ First Principles ទាំងនេះ។

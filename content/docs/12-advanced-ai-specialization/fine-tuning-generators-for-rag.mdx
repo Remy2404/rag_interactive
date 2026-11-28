@@ -1,0 +1,430 @@
+---
+title: "RAFT: Retrieval-Aware Fine-Tuning"
+description: "ការបង្កើត Training Dataset (Oracle + Distractor Documents) និងវិធីសាស្ត្រ RAFT ដើម្បីបង្រៀន LLM ឱ្យធន់នឹង Retrieval Noise"
+---
+
+<LessonProgress
+  lessonId="12-advanced-ai-specialization/fine-tuning-generators-for-rag"
+  lessonTitle="Module 12 · Lesson 2: RAFT: Retrieval-Aware Fine-Tuning"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- ពន្យល់មូលហេតុដែល Standard SFT (Fine-Tuning លើសំណួរ–ចម្លើយសុទ្ធ) បង្កើន Hallucination និងបរាជ័យពេលប្រើជាមួយ Distractor Chunks ក្នុង RAG។
+- រចនា **RAFT (Retrieval-Aware Fine-Tuning)** Training Dataset ដែលផ្សំរវាង **Oracle Documents ($D^*$)**, **Hard Distractor Documents ($D_k$)** និង **Chain-of-Thought (CoT) Grounded Citations**។
+- កំណត់អត្រា **Oracle Inclusion Ratio ($P$)** ដើម្បីបង្រៀន Model ឱ្យចេះទាំងដកស្រង់ភស្តុតាង និងបដិសេធពេលខ្វះភស្តុតាង (Abstention)។
+- អនុវត្ត LoRA / QLoRA Fine-Tuning លើ Open-Weights LLMs សម្រាប់ Domain-Specific RAG (ដូចជា ច្បាប់ សុខាភិបាល ឬ SOP ក្រុមហ៊ុន)។
+
+---
+
+## 2. បញ្ហា និងការប្រៀបធៀបក្នុងជីវិតពិត (Problem & Real-World Analogy)
+
+### បញ្ហា៖ Model ដែល Fine-Tune ធម្មតាចាញ់ Distractor Noise
+
+ឧបមាថាអ្នកយក Open-Weights LLM (ដូចជា Llama-3 8B) មក Fine-Tune លើឯកសារច្បាប់ ឬបច្ចេកទេសជាមួយគូ `(Question, Answer)` ធម្មតា។ ប៉ុន្តែពេលដាក់ចូល RAG Pipeline ពិតប្រាកដ Retriever តែងទាញមក **Top-5 Chunks** ដែលក្នុងនោះមាន ១–២ Chunks ជាចម្លើយពិត (**Oracle**) និង ៣–៤ Chunks ទៀតជាព័ត៌មានស្រដៀងគ្នាប៉ុន្តែខុសប្រធានបទ (**Distractors**)។ លទ្ធផលគឺ៖
+- Model ដែលមិនធ្លាប់ហ្វឹកហាត់ជាមួយ Noise ត្រូវច្រឡំយកលេខពី Distractor Chunk មកឆ្លើយ ឬបំភ្លេចចោល Context ហើយពឹងលើ Parametric Memory ចាស់របស់វា។
+
+### ការប្រៀបធៀប៖ ការប្រឡងបើកសៀវភៅ (Open-Book Exam with Decoy Pages)
+
+**Standard Fine-Tuning** ប្រៀបដូចជាឱ្យសិស្សទន្ទេញសៀវភៅទាំងមូលមុនចូលបន្ទប់ប្រឡង **បិទសៀវភៅ** (Closed-book memorization)។ ចំណែក **RAFT (Zhang et al., 2024)** ប្រៀបដូចជាការហ្វឹកហាត់សិស្សសម្រាប់ **ការប្រឡងបើកសៀវភៅ (Open-book exam)** ដែលគ្រូដាក់ទំព័រត្រូវ ១ សន្លឹកលាយជាមួយទំព័របំភាន់ ៤ សន្លឹក ហើយតម្រូវឱ្យសិស្ស **ដកស្រង់ឃ្លាពិត (`##begin_quote## ... ##end_quote##`)** មុនសន្និដ្ឋានចម្លើយ!
+
+---
+
+## 3. ទ្រឹស្តី (Theory)
+
+### ១. រចនាសម្ព័ន្ធ RAFT Sample នីមួយៗ
+
+ក្នុង RAFT រាល់ Training Sample មាន Context Set $C$ បង្កើតឡើងពី ២ សេណារីយ៉ូតាមប្រូបាប៊ីលីតេ $P \in (0, 1)$ (ឧទាហរណ៍ $P = 0.80$)៖
+
+- **ករណីទី ១ (ប្រូបាប៊ីលីតេ $P$ — មាន Oracle Document)**:
+  $$C = \{D^*\} \cup \{D_1, D_2, \dots, D_{k-1}\}$$
+  ដែល $D^*$ គឺជា Golden Chunk ដែលមានចម្លើយពិត ហើយ $D_1 \dots D_{k-1}$ គឺជា **Distractors** (ឯកសារស្រដៀងគ្នា ប៉ុន្តែមិនមានចម្លើយ)។ **លំដាប់ត្រូវ Shuffle ចៃដន្យ** ដើម្បីកុំឱ្យ Model ចាំថា Oracle នៅលំដាប់ទី ១ ជានិច្ច!
+- **ករណីទី ២ (ប្រូបាប៊ីលីតេ $1 - P$ — គ្មាន Oracle Document)**:
+  $$C = \{D_1, D_2, \dots, D_k\}$$
+  គ្មាន $D^*$ នៅក្នុង Context ទេ។ Target Answer បង្រៀន Model ឱ្យដឹងពីដែនកំណត់ (ឬបដិសេធដោយសុវត្ថិភាព) ជំនួសឱ្យការប្រឌិតចម្លើយ។
+
+### ២. Chain-of-Thought ជាមួយ Verbatim Quote Delimiters
+
+ចម្លើយគោលដៅ (Target Completion) ក្នុង RAFT មិនមែនត្រឹមតែចម្លើយខ្លីទេ ប៉ុន្តែមានទម្រង់៖
+1. **Reasoning + Exact Quote**: ពន្យល់ជំហានគិត ភ្ជាប់ឃ្លាដកស្រង់ពិតពី $D^*$ នៅចន្លោះ `##begin_quote##` និង `##end_quote##`។
+2. **Final Answer**: `##begin_answer##` ចម្លើយចុងក្រោយដែលស្របនឹងភស្តុតាង។
+
+ការដកស្រង់ពាក្យពិត (Verbatim Citation) បង្ខំ Gradient ពេល Training ឱ្យ Model រៀន **Attend ទៅលើ Golden Context** និងមិនអើពើ Distractors!
+
+<Callout type="warn" title="កុំភ្លេច Hard Negatives ពេលបង្កើត Distractors">
+  ប្រសិនបើ Distractors $D_j$ ជារឿងខុសគ្នាដាច់ស្រឡាង (Random Chunks ដូចជា រូបមន្តធ្វើម្ហូប លាយជាមួយច្បាប់ពន្ធដារ) Model នឹងរៀនដោយងាយជ្រុល ហើយនៅតែច្រឡំក្នុង Production។ ត្រូវជ្រើស **Hard Distractors** ដែលមាន Cosine Similarity ខ្ពស់ជាមួយ Query ប៉ុន្តែខ្វះចម្លើយពិត។
+</Callout>
+
+---
+
+## 4. ការពន្យល់តាមជំហានជាមួយរូបភាព (Step-by-Step Visual Explanation)
+
+<StepDiagram
+  title="RAFT Dataset Construction & Fine-Tuning Flow"
+  objective="បង្ហាញរបៀបបង្កើត Training Samples ពី Oracle + Hard Distractors និង CoT Grounding សម្រាប់ Fine-Tune Generator។"
+  origin="simulated-toy"
+  nodes={[
+    { id: "oracle", label: "1. Q + Oracle D*", sublabel: "Golden Evidence", x: 16, y: 80, role: "query" },
+    { id: "dist", label: "2. Hard Distractors", sublabel: "Mix & Shuffle (p=0.8)", x: 204, y: 80, role: "process" },
+    { id: "cot", label: "3. CoT + Quotes", sublabel: "##begin_quote##", x: 392, y: 80, role: "data" },
+    { id: "lora", label: "4. LoRA / SFT", sublabel: "Noise-Robust LLM", x: 580, y: 80, role: "output" },
+  ]}
+  edges={[
+    { id: "e1", from: "oracle", to: "dist", label: "sample D_k" },
+    { id: "e2", from: "dist", to: "cot", label: "teacher label" },
+    { id: "e3", from: "cot", to: "lora", label: "train weights" },
+  ]}
+  steps={[
+    {
+      id: "s1",
+      title: "ចាប់ផ្តើមពីគូ (Question, Oracle Chunk D*)",
+      explanation: "ស្រង់សំណួរ Domain-specific និង Chunk ពិត D* ចេញពីឯកសារសហគ្រាស ឬ Golden Set។",
+      activeNodeIds: ["oracle"],
+      activeEdgeIds: [],
+      formula: "sample = (Q, D*)",
+    },
+    {
+      id: "s2",
+      title: "បន្ថែម Hard Distractors & Shuffle ទីតាំង",
+      explanation: "ទាញយក Hard Distractors D₁..D₄ ពី Retriever។ ដោយប្រូបាប៊ីលីតេ P=0.8 រក្សា D* ហើយ Shuffle; ដោយ 1-P=0.2 ដក D* ចេញ។",
+      activeNodeIds: ["oracle", "dist"],
+      activeEdgeIds: ["e1"],
+      formula: "C = shuffle([D*, D₁, D₂, D₃, D₄]) with prob P=0.8",
+    },
+    {
+      id: "s3",
+      title: "បង្កើត CoT Reasoning + Verbatim Quotes",
+      explanation: "Teacher Model សរសេរ Chain-of-Thought ដែលចង្អុលបង្ហាញឃ្លាពិតក្នុង ##begin_quote##...##end_quote## មុនផ្តល់ចម្លើយ។",
+      activeNodeIds: ["dist", "cot"],
+      activeEdgeIds: ["e2"],
+      formula: "y = CoT(quote(D*)) + ##begin_answer## Answer",
+    },
+    {
+      id: "s4",
+      title: "Fine-Tune Open-Weights LLM ដោយ QLoRA",
+      explanation: "ហ្វឹកហាត់ Model (ឧ. Llama-3.1-8B ឬ Qwen2.5-7B) លើគូ (C + Q, y) ដើម្បីឱ្យ Model ធន់នឹង Distractors និងឈប់ Hallucinate។",
+      activeNodeIds: ["cot", "lora"],
+      activeEdgeIds: ["e3"],
+      formula: "min_θ Loss(LLM_θ(C, Q), y)",
+    },
+  ]}
+/>
+
+---
+
+## 5. មន្ទីរពិសោធន៍អន្តរកម្ម (Interactive Playground)
+
+សូមតាមដានជំហានបង្កើត Training Example មួយក្នុង **RAFT** ខាងក្រោមដើម្បីមើលភាពខុសគ្នារវាងករណីមាន Oracle ($P = 0.8$) និងករណីគ្មាន Oracle ($1 - P = 0.2$)៖
+
+<AnimatedExplainer
+  title="ការបង្កើត RAFT Training Example តាមជំហាន"
+  objective="យល់ច្បាស់ពីរបៀបផ្សំ Context Chunks ដែលមាន Noise និងទម្រង់ CoT Citation Output។"
+  origin="simulated-toy"
+  steps={[
+    {
+      id: "r1",
+      title: "Step 1: សំណួរ និង Oracle Document (D*)",
+      explanation: "យើងមានសំណួរអំពីកាលបរិច្ឆេទផុតកំណត់បង់ពន្ធសហគ្រាស និងឯកសារពិត D* ។",
+      formula: "Q: 'តើពន្ធលើប្រាក់ចំណូលប្រចាំឆ្នាំត្រូវដាក់លិខិតប្រកាសត្រឹមថ្ងៃណា?'",
+      inputPreview: "D* = 'Annual tax returns must be filed within 3 months after tax year-end (March 31).'",
+      outputPreview: "Oracle verified = True",
+    },
+    {
+      id: "r2",
+      title: "Step 2: បញ្ចូល Hard Distractors (D₁, D₂) & Shuffle",
+      explanation: "ទាញ Distractors ពីប្រធានបទពន្ធដារដូចគ្នា (ពន្ធប្រចាំខែ, ពន្ធប៉ាតង់) ហើយដាក់លាយ D* នៅទីតាំងចៃដន្យ (ឧ. Slot #2) ដើម្បីបង្ការ Position Bias។",
+      formula: "Context = [D₁ (Monthly VAT: 20th), D* (Annual: March 31), D₂ (Patent Tax)]",
+      inputPreview: "K = 3 chunks (1 Oracle + 2 Hard Distractors)",
+      outputPreview: "Oracle hidden at index 1 (middle position)",
+      visualBars: [
+        { label: "D₁ Distractor (Monthly)", value: 0.72, highlight: false },
+        { label: "D* Oracle (Annual)", value: 0.95, highlight: true },
+        { label: "D₂ Distractor (Patent)", value: 0.68, highlight: false },
+      ],
+    },
+    {
+      id: "r3",
+      title: "Step 3: Target CoT + Quote (ករណី P = 0.8)",
+      explanation: "Training Target បង្រៀន Model ឱ្យដកស្រង់ឃ្លាពិតពី Slot #2 មុនឆ្លើយ ដោយមិនច្រឡំយកថ្ងៃទី 20 (Monthly VAT) ពី Slot #1 ទេ។",
+      formula: "Reasoning -> ##begin_quote## within 3 months ... (March 31) ##end_quote## -> Answer",
+      inputPreview: "Prompt = System + [D₁, D*, D₂] + Q",
+      outputPreview: "Target: Quote D* verbatim, reject D₁/D₂, answer 'March 31'.",
+    },
+    {
+      id: "r4",
+      title: "Step 4: Distractor-Only Sample (ករណី 1 - P = 0.2)",
+      explanation: "ក្នុង 20% នៃ Samples យើងដក D* ចេញទាំងស្រុង ដើម្បីបង្រៀន Model ឱ្យឆ្លើយថាគ្មានព័ត៌មានគ្រប់គ្រាន់ពេល Retriever បរាជ័យ!",
+      formula: "Context = [D₁, D₂, D₃] (No D*)  ⇒  Target: Abstain safely",
+      inputPreview: "Prompt = System + [D₁, D₂, D₃] + Q",
+      outputPreview: "Target: 'ឯកសារផ្តល់ជូនមិនមានព័ត៌មានអំពីពន្ធប្រចាំឆ្នាំទេ។'",
+      visualBars: [
+        { label: "Oracle Included (P=0.8)", value: 0.8, highlight: true },
+        { label: "Distractor Only (1-P=0.2)", value: 0.2, highlight: false },
+      ],
+    },
+  ]}
+/>
+
+---
+
+## 6. ការពន្យល់តាមគណិតវិទ្យា (Mathematical Explanation)
+
+### ១. RAFT Objective Function
+
+តាង $(x_i, C_i, y_i)$ ជា Training Sample ទី $i$ ដែល $x_i$ ជាសំណួរ, $C_i$ ជា Context Chunks មាន Distractors និង $y_i = (r_i, a_i)$ ជា Chain-of-Thought + Answer ។ Autoregressive Cross-Entropy Loss លើ Target Tokens $y_i$ (Length $T_i$) គឺ៖
+
+$$
+\mathcal{L}_{\text{RAFT}}(\theta) = -\frac{1}{N} \sum_{i=1}^{N} \sum_{t=1}^{T_i} \log P_\theta\left(y_{i,t} \mid x_i, C_i, y_{i, \lt t}\right)
+$$
+
+សំខាន់បំផុត៖ Loss ត្រូវបានគណនា **តែលើ $y_i$ (Completion Masking)** ប៉ុណ្ណោះ មិនគណនាលើ Prompt Context $C_i$ ទេ។
+
+### ២. ឥទ្ធិពលនៃ Oracle Inclusion Ratio $P$
+
+ប្រសិនបើ $P = 1.0$ (មាន $D^*$ រាល់ដង) Model អាចបាត់បង់សមត្ថភាព Abstain ពេល Production Retriever រកមិនឃើញឯកសារ។ ប្រសិនបើ $P$ ទាបពេក (ឧ. $P = 0.2$) Model រៀនបដិសេធញឹកញាប់ជ្រុល។ ការពិសោធន៍បង្ហាញថា $P \in [0.60, 0.85]$ ផ្តល់តុល្យភាពល្អបំផុតរវាង **Grounded Accuracy** និង **Safe Abstention**។
+
+### ៣. ភាពស្មុគស្មាញ (Complexity & Memory with LoRA)
+
+- **Parameter Efficiency**: ជំនួសឱ្យការ Update $W \in \mathbb{R}^{d \times d}$ ពេញ វិធី LoRA បំបែក $\Delta W = B A$ ($B \in \mathbb{R}^{d \times r}, A \in \mathbb{R}^{r \times d}$ ដែល Rank $r \ll d$, ឧ. $r = 16$) កាត់បន្ថយ Trainable Parameters មកត្រឹម $\approx 0.2\%\text{–}1\%$ នៃ Model ដើម។
+
+---
+
+## 7. ឧទាហរណ៍ Python ដំណើរការបាន (Runnable Python Example)
+
+ស្គ្រីបខាងក្រោមប្រើ **Python 3.10+ Standard Library (`json`, `random`, `dataclasses`)** ដើម្បីបង្កើត **RAFT JSONL Training Dataset** មានទាំង Oracle Inclusion Ratio $P$, Shuffled Hard Distractors និង `##begin_quote##` Formatting៖
+
+- **តម្រូវការ (Requirements)**: Python 3.10+
+- **ពាក្យបញ្ជាដំណើរការ**: `python raft_dataset_builder.py`
+
+```python
+import json
+import random
+from dataclasses import dataclass
+from typing import List, Sequence
+
+
+@dataclass(frozen=True)
+class RawQA:
+    qid: str
+    question: str
+    oracle_doc: str
+    oracle_quote: str
+    answer: str
+    hard_distractors: Sequence[str]
+
+
+def build_raft_sample(
+    item: RawQA,
+    rng: random.Random,
+    oracle_prob: float = 0.8,
+    num_docs: int = 3,
+) -> dict:
+    include_oracle = rng.random() < oracle_prob
+    distractor_count = num_docs - 1 if include_oracle else num_docs
+    chosen_distractors = list(item.hard_distractors[:distractor_count])
+
+    docs: List[str] = chosen_distractors + ([item.oracle_doc] if include_oracle else [])
+    rng.shuffle(docs)
+
+    formatted_ctx = "\n".join(f"[Doc {i+1}] {d}" for i, d in enumerate(docs))
+    prompt = f"Context:\n{formatted_ctx}\n\nQuestion: {item.question}"
+
+    if include_oracle:
+        completion = (
+            f"Reasoning: Found supporting evidence in the provided context: "
+            f"##begin_quote## {item.oracle_quote} ##end_quote##\n"
+            f"##begin_answer## {item.answer}"
+        )
+    else:
+        completion = (
+            "Reasoning: None of the retrieved documents contain evidence answering this question.\n"
+            "##begin_answer## I cannot answer based on the provided documents."
+        )
+
+    return {
+        "qid": item.qid,
+        "has_oracle": include_oracle,
+        "messages": [
+            {"role": "user", "content": prompt},
+            {"role": "assistant", "content": completion},
+        ],
+    }
+
+
+if __name__ == "__main__":
+    rng = random.Random(42)
+    items = [
+        RawQA(
+            qid="tax-01",
+            question="When is the annual corporate tax return due?",
+            oracle_doc="Corporate annual tax returns are due by March 31 each year.",
+            oracle_quote="annual tax returns are due by March 31",
+            answer="March 31 each year.",
+            hard_distractors=[
+                "Monthly VAT returns are due by the 20th of the following month.",
+                "Patent tax registration must be renewed before March 31 for new branches.",
+                "Payroll withholding tax is filed monthly by employers.",
+            ],
+        ),
+        RawQA(
+            qid="hr-02",
+            question="How many days of paternity leave are granted?",
+            oracle_doc="Full-time employees receive 7 paid days of paternity leave.",
+            oracle_quote="receive 7 paid days of paternity leave",
+            answer="7 paid days.",
+            hard_distractors=[
+                "Maternity leave provides 90 days at 50% wage under labor law.",
+                "Annual vacation leave accrues at 1.5 days per month.",
+                "Sick leave beyond 3 days requires a medical certificate.",
+            ],
+        ),
+    ]
+
+    for item in items:
+        sample = build_raft_sample(item, rng=rng, oracle_prob=0.5, num_docs=3)
+        print(f"--- {sample['qid']} (has_oracle={sample['has_oracle']}) ---")
+        print(json.dumps(sample["messages"][1], ensure_ascii=False, indent=2))
+```
+
+**លទ្ធផលរំពឹងទុក (Expected Output)**៖
+
+```text
+--- tax-01 (has_oracle=False) ---
+{
+  "role": "assistant",
+  "content": "Reasoning: None of the retrieved documents contain evidence answering this question.\n##begin_answer## I cannot answer based on the provided documents."
+}
+--- hr-02 (has_oracle=True) ---
+{
+  "role": "assistant",
+  "content": "Reasoning: Found supporting evidence in the provided context: ##begin_quote## receive 7 paid days of paternity leave ##end_quote##\n##begin_answer## 7 paid days."
+}
+```
+
+---
+
+## 8. ការអនុវត្តជាមួយ Library ជាក់ស្តែង (Library Implementation)
+
+នៅក្នុង Production យើងប្រើ Hugging Face **`trl` (`SFTTrainer`) + `peft` (`LoraConfig`)** ដោយបើក `DataCollatorForCompletionOnlyLM` ដើម្បី Mask Loss ឱ្យ Train តែលើ Assistant Response (CoT + Quote + Answer) មិន Train លើ Context Prompts។
+
+- **តម្រូវការ**: `pip install transformers datasets peft trl`
+- **ប្រភពផ្លូវការ**: [RAFT Paper (Zhang et al., 2024)](https://arxiv.org/abs/2403.10131) · [Hugging Face TRL SFTTrainer](https://huggingface.co/docs/trl/sft_trainer)
+
+```python
+from peft import LoraConfig
+from trl import SFTConfig, SFTTrainer
+
+lora_cfg = LoraConfig(
+    r=16,
+    lora_alpha=32,
+    lora_dropout=0.05,
+    target_modules=["q_proj", "k_proj", "v_proj", "o_proj"],
+    task_type="CAUSAL_LM",
+)
+
+sft_cfg = SFTConfig(
+    output_dir="./raft-rag-generator",
+    max_seq_length=4096,
+    per_device_train_batch_size=4,
+    gradient_accumulation_steps=4,
+    learning_rate=2e-4,
+    num_train_epochs=2,
+    bf16=True,
+)
+# Pass dataset of {"messages": [...]} + lora_cfg into SFTTrainer
+```
+
+<Callout type="info" title="Troubleshooting Tips">
+  1. ប្រសិនបើ Model ក្រោយ Fine-Tune បាត់បង់សមត្ថភាពធ្វើតាម Instructions ទូទៅ (Catastrophic Forgetting) សូមលាយ General Instruction Data ចំនួន $10\text{–}15\%$ ឬបន្ថយ Learning Rate មក `1e-4`។
+  2. ត្រូវវាយតម្លៃ Model ក្រោយ RAFT លើ **ទាំង 2 ករណី** ក្នុង Eval Suite៖ ពេល Retriever ទាញបាន Oracle ត្រឹមត្រូវ (Faithfulness) និងពេល Retriever បរាជ័យ (Abstention Rate)។
+</Callout>
+
+---
+
+## 9. លំហាត់អនុវត្តផ្ទាល់ (Hands-on Exercises)
+
+1. **គណនា Trainable Parameters**: ប្រសិនបើ Linear Layer មួយមាន Matrix $W \in \mathbb{R}^{4096 \times 4096}$ តើមាន Parameters ប៉ុន្មាន? ប្រសិនបើប្រើ LoRA Rank $r = 16$ ($B \in \mathbb{R}^{4096 \times 16}, A \in \mathbb{R}^{16 \times 4096}$) តើ Trainable Parameters ថយចុះសល់ប៉ុន្មានភាគរយនៃ Layer ដើម?
+2. **វិភាគករណី $P = 1.0$**: តើនឹងមានគ្រោះថ្នាក់អ្វីកើតឡើងក្នុង Production ប្រសិនបើអ្នកកំណត់ `oracle_prob = 1.0` ក្នុង RAFT Training Dataset?
+3. **ពិនិត្យ Quality នៃ Distractors**: ហេតុអ្វីក្នុង `tax-01` ខាងលើ យើងជ្រើស *"Patent tax registration must be renewed before March 31"* ជា Hard Distractor?
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    **១. ការគណនា LoRA Parameters៖**
+    - Full matrix $W$: $4096 \times 4096 = 16,777,216$ parameters។
+    - LoRA $B + A$: $(4096 \times 16) + (16 \times 4096) = 65,536 + 65,536 = 131,072$ parameters។
+    - សមាមាត្រ: $\frac{131,072}{16,777,216} = \frac{1}{128} \approx 0.781\%$។
+
+    **២. គ្រោះថ្នាក់នៃ $P = 1.0$៖**
+    - Model នឹងសន្មតថា *ត្រូវតែមានចម្លើយជានិច្ចនៅក្នុង Context* ដូច្នេះពេល Production Retriever ទាញឯកសារខុសមក Model នឹងបង្ខំខ្លួនទាយ ឬយក Distractor មកឆ្លើយ (Hallucination) ជំនួសឱ្យការ Abstain។
+
+    **៣. ហេតុផលនៃ Hard Distractor៖**
+    - វាមានកាលបរិច្ឆេទ *"March 31"* និងពាក្យ *"tax"* ដូច Oracle បេះបិទ ប៉ុន្តែនិយាយអំពី *Patent tax* មិនមែន *Corporate annual tax return* ទេ — វាបង្ខំឱ្យ Model អានសេចក្តីលម្អិតជាជាងការផ្គូផ្គងពាក្យស្រពិចស្រពិល។
+  </Accordion>
+</Accordions>
+
+---
+
+## 10. សំណួរវាយតម្លៃ និងសំណួរសម្ភាសន៍ (Quiz & Interview Questions)
+
+<InteractiveQuiz
+  lessonId="12-advanced-ai-specialization/fine-tuning-generators-for-rag"
+  questions={[
+    {
+      id: "q1",
+      prompt: "តើអ្វីជាគោលបំណងសំខាន់បំផុតនៃការដាក់បញ្ចូល Hard Distractors និងការ Shuffle ទីតាំង Oracle Document (D*) ក្នុង RAFT?",
+      options: [
+        "ដើម្បីបង្រៀន Generator ឱ្យចេះញែកភស្តុតាងពិតចេញពី Noise និងមិនពឹងផ្អែកលើទីតាំងថេរ (Position Bias)",
+        "ដើម្បីកាត់បន្ថយទំហំ Context Window មក 512 tokens",
+        "ដើម្បីលុបតម្រូវការ Vector Database ក្នុង Production",
+        "ដើម្បីឱ្យ Model ឆ្លើយលឿនជាងមុន ១០ ដងដោយគ្មាន GPU"
+      ],
+      correctIndex: 0,
+      explanation: "ក្នុង RAG ពិត Top-K តែងមាន Distractor chunks ហើយ Oracle អាចនៅទីតាំងណាមួយក៏បាន។ ការហ្វឹកហាត់ជាមួយ Shuffled Distractors ធ្វើឱ្យ Model ធន់នឹង Noise និងបន្ថយ Lost-in-the-Middle bias។"
+    },
+    {
+      id: "q2",
+      prompt: "ហេតុអ្វីបានជា RAFT បង្ហាត់ Model ឱ្យសរសេរ ##begin_quote## ... ##end_quote## មុននឹងផ្តល់ចម្លើយចុងក្រោយ?",
+      options: [
+        "ដើម្បីបំប្លែងអត្ថបទទៅជា JSON schema",
+        "ដើម្បីបង្ខំឱ្យ Model ភ្ជាប់ Chain-of-Thought ទៅនឹងឃ្លាភស្តុតាងពិតក្នុង Context និងកាត់បន្ថយ Hallucination",
+        "ដើម្បីលាក់ចម្លើយពីអ្នកប្រើប្រាស់",
+        "ដើម្បីបង្កើនល្បឿន Tokenization"
+      ],
+      correctIndex: 1,
+      explanation: "Verbatim quoting ក្នុង CoT ជួយតម្រង់ Attention របស់ Generator ឱ្យស្រង់ទិន្នន័យពី Oracle chunk ផ្ទាល់មុនសន្និដ្ឋាន។"
+    },
+    {
+      id: "q3",
+      prompt: "ហេតុអ្វីបានជា RAFT Training Dataset ត្រូវមាន Samples ដែលគ្មាន Oracle Document ($1 - P$, ឧ. 20%)?",
+      options: [
+        "ព្រោះ Dataset ដើមខ្វះឯកសារ",
+        "ដើម្បីបង្រៀន Model ឱ្យចេះ Abstain ដោយសុវត្ថិភាពនៅពេល Retriever រកមិនឃើញឯកសារពាក់ព័ន្ធ",
+        "ដើម្បីបង្កើន Temperature ពេល Inference",
+        "ដើម្បីលុប LoRA adapters ចោល"
+      ],
+      correctIndex: 1,
+      explanation: "បើគ្មាន Negative samples ទេ Model នឹងមិនចេះនិយាយថា 'គ្មានព័ត៌មានគ្រប់គ្រាន់' ហើយអាច Hallucinate ពេល Retriever បរាជ័យ។"
+    }
+  ]}
+/>
+
+### សំណួរសម្ភាសន៍វិស្វករ RAG (Interview Questions)
+
+<Accordions>
+  <Accordion title="១. តើនៅពេលណាអ្នកគួរសម្រេចចិត្តវិនិយោគលើ RAFT Fine-Tuning ជំនួសឱ្យការកែ Prompting ឬប្រើ Frontier LLM ធំៗ?">
+    នៅពេល៖ (១) អ្នកត្រូវ Run Model ទំហំតូច/មធ្យម On-Premise ឬ VPC ដោយហេតុផល Privacy/Cost (ដូចជា 7B–8B model), (២) Prompt Engineering + Reranking ឈានដល់ Ceiling លើ Domain ស្មុគស្មាញ (ច្បាប់, វេជ្ជសាស្ត្រ, Internal DSLs), និង (៣) អ្នកមាន Golden QA + Evidence Dataset គ្រប់គ្រាន់ (ឧ. 1,000+ curated examples)។
+  </Accordion>
+  <Accordion title="២. តើអ្នកអាចប្រើ RAFT Training ដោយគ្មាន Teacher Model (ដូចជា GPT-4) បង្កើត CoT បានទេ?">
+    ពិបាក ប៉ុន្តែអាចប្រើ **Self-Taught / Rejection Sampling**: ឱ្យ Model ធំ Open-weights បង្កើត CoT + Quotes ច្រើនដង រួច Filter យកតែ Samples ដែល Quote ត្រឹមត្រូវ (Exact Substring Match ក្នុង $D^*$) និង Answer ត្រូវនឹង Ground Truth។
+  </Accordion>
+</Accordions>
+
+---
+
+## 11. សេចក្តីសង្ខេប (Summary)
+
+- **RAFT** បំពេញគម្លាតរវាង Pre-trained LLM និង RAG ដោយបង្រៀន Model ឱ្យដកស្រង់ភស្តុតាងពី **Oracle ($D^*$)** ចំពេលមាន **Hard Distractors**។
+- ការប្រើ **Verbatim Quote CoT (`##begin_quote##`)** និង **Abstention Samples ($1 - P$)** ជួយកាត់បន្ថយ Hallucination យ៉ាងមានប្រសិទ្ធភាព។
+- ផ្គួបជាមួយ **QLoRA + Completion Masking** អ្នកអាចដំឡើងសមត្ថភាព Open-Weights Models 7B–8B ឱ្យជិតស្មើ Frontier Models លើ Domain ជាក់លាក់។

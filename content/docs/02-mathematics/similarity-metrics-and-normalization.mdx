@@ -1,0 +1,367 @@
+---
+title: Cosine vs Dot Product vs Euclidean Distance
+description: បង្ហាញសមភាពគណិតវិទ្យាលើ Unit-Normalized Vectors និងវិធីជ្រើសរើស Distance Metric ត្រឹមត្រូវតាម Embedding Model
+---
+
+<LessonProgress
+  lessonId="02-mathematics/similarity-metrics-and-normalization"
+  lessonTitle="Module 2 · Lesson 3: ការប្រៀបធៀប Cosine, Dot Product និង Euclidean"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- ប្រៀបធៀបភាពខុសគ្នារវាង **Cosine Similarity**, **Dot Product (Inner Product)** និង **Euclidean Distance ($L_2$)** លើវ៉ិចទ័រដែលមិនទាន់ Normalize។
+- ស្រាយបញ្ជាក់សមភាពគណិតវិទ្យា $\|\hat{\mathbf{a}} - \hat{\mathbf{b}}\|_2^2 = 2(1 - \cos\theta)$ នៅពេលវ៉ិចទ័រត្រូវបាន **L2-Normalized**។
+- ពន្យល់មូលហេតុដែល Vector Databases (Qdrant, Pinecone, FAISS) ចូលចិត្តប្រើ **Dot Product លើ Unit Vectors**។
+- ជ្រើសរើស Metric ត្រឹមត្រូវតាមការបណ្តុះបណ្តាលរបស់ Embedding Model នីមួយៗ (Scale-invariant vs Magnitude-sensitive)។
+
+---
+
+## 2. បញ្ហា និងការប្រៀបធៀបក្នុងជីវិតពិត (Problem & Real-World Analogy)
+
+### បញ្ហា៖ ប្រើ Distance Metric ខុសពី Embedding Model បណ្តាលឱ្យ Retrieval ធ្លាក់គុណភាព!
+
+ឧបមាថាអ្នក Embed ឯកសារដោយ Model ដែល Train ជាមួយ Cosine Similarity ហើយរក្សាទុកវ៉ិចទ័រ **មិនទាន់ Normalize** ចូល Vector Database ដែលកំណត់ Default metric ជា **Euclidean Distance ($L_2$)** ឬ **Unnormalized Dot Product**។ លទ្ធផលគឺ៖
+- ឯកសារដែលមានប្រវែងវ៉ិចទ័រវែងខ្លាំង ឬខ្លីខ្លាំង នឹងឡើង-ចុះលំដាប់ខុសការពិត។
+- Threshold filtering (ឧ. `score >= 0.75`) ក្លាយជាអត់ន័យ ព្រោះ Dot Product អាចឡើងដល់ `12.4` ឬ Euclidean អាចជា `0.45`។
+
+### ការប្រៀបធៀប៖ ពន្លឺភ្លើងពិល និងគន្លងរង្វង់
+
+ស្រមៃថាអ្នកកំពុងឈរនៅចំណុចកណ្តាលវាលមួយ ហើយបញ្ចាំងភ្លើងពិលទៅទិសផ្សេងៗគ្នា៖
+- **ចម្ងាយ Euclidean** គឺជាចម្ងាយរវាង **ចុងកាំរស្មី** ទាំងពីរ — បើពិលមួយបញ្ចាំងដល់ 100 ម៉ែត្រ ហើយពិលមួយទៀតបញ្ចាំងដល់ 10 ម៉ែត្រក្នុង **ទិសដៅតែមួយ** ចម្ងាយរវាងចុងកាំរស្មីគឺ 90 ម៉ែត្រ (ឆ្ងាយណាស់!)។
+- **L2 Normalization** គឺជាការ **កាត់ប្រវែងកាំរស្មីទាំងអស់ឱ្យស្មើ 1 ម៉ែត្រ** (ស្ថិតលើ Unit Sphere)។ នៅពេលនោះ ទោះអ្នកវាស់ **មុំ (Cosine)**, **Dot Product** ឬ **ចម្ងាយត្រង់ (Euclidean)** ក៏ដោយ **លំដាប់លេខរៀង (Ranking Order)** របស់ទិសដៅទាំងអស់គឺ **ដូចគ្នា 100%**!
+
+---
+
+## 3. ទ្រឹស្តី (Theory)
+
+### ១. ការប្រៀបធៀប Metrics ទាំង ៣ លើវ៉ិចទ័រទូទៅ (Unnormalized)
+
+| Metric | រូបមន្ត | ជួរតម្លៃ (Range) | រងឥទ្ធិពលពី Magnitude? |
+|---|---|---|---|
+| **Cosine Similarity** | $\frac{\mathbf{a}\cdot\mathbf{b}}{\|\mathbf{a}\|_2\|\mathbf{b}\|_2}$ | $[-1, 1]$ (ធំ=ស្រដៀង) | **ទេ** (Scale-invariant) |
+| **Dot Product** | $\mathbf{a}\cdot\mathbf{b} = \|\mathbf{a}\|\|\mathbf{b}\|\cos\theta$ | $(-\infty, +\infty)$ (ធំ=ស្រដៀង) | **បាទ/ចាស** (លំអៀងទៅ Norm ធំ) |
+| **Euclidean ($L_2$)** | $\|\mathbf{a} - \mathbf{b}\|_2$ | $[0, +\infty)$ (តូច=ស្រដៀង) | **បាទ/ចាស** (រងឥទ្ធិពល Norm + Angle) |
+
+### ២. អព្ភូតហេតុនៃ L2 Normalization ($\|\hat{\mathbf{a}}\|_2 = \|\hat{\mathbf{b}}\|_2 = 1$)
+
+នៅពេលយើង Normalize គ្រប់វ៉ិចទ័រឱ្យមានប្រវែង $1$ ($\hat{\mathbf{v}} = \mathbf{v} / \|\mathbf{v}\|_2$) នោះ៖
+1. **$\cos(\hat{\mathbf{a}}, \hat{\mathbf{b}}) = \hat{\mathbf{a}} \cdot \hat{\mathbf{b}}$** (Cosine ស្មើ Dot Product ពិតប្រាកដ! មិនចាំបាច់គណនា `sqrt` និងចែកភាគបែងពេល Query ឡើយ)។
+2. **$\|\hat{\mathbf{a}} - \hat{\mathbf{b}}\|_2^2 = 2(1 - \hat{\mathbf{a}} \cdot \hat{\mathbf{b}})$** (ការតម្រៀបតាម Euclidean តូចបំផុត គឺដូចគ្នាបេះបិទនឹងការតម្រៀបតាម Cosine ធំបំផុត!)។
+
+### ៣. តើគួរប្រើ Metric មួយណាជាមួយ Model ណា?
+
+- **OpenAI (`text-embedding-3-*`) / BGE (`BAAI/bge-m3`) / E5**: Model ទាំងនេះបង្កើត Unit Vectors (ឬណែនាំឱ្យ Normalize) $\implies$ ប្រើ **Cosine** ឬ **Dot Product** (លឿនជាង)។
+- **Models Train ជាមួយ Maximum Inner Product Search (MIPS)**: Model ខ្លះបង្កប់ Popularity ឬ Document importance ក្នុង Norm $\|\mathbf{v}\|$ — ក្នុងករណីនោះ **ហាម Normalize** និងត្រូវប្រើ **Dot Product** ផ្ទាល់។
+- **Clustering / Spatial Data**: បើទំហំពិតនៃ Feature សំខាន់ (ឧ. អាយុ ប្រាក់ចំណូល) ប្រើ **Euclidean ($L_2$)**។
+
+<Callout type="warn" title="ប្រយ័ត្នការបំប្លែង Cosine ទៅ Euclidean">
+  សមភាព $\|\hat{\mathbf{a}} - \hat{\mathbf{b}}\|_2^2 = 2(1 - \cos\theta)$ ពិត **លុះត្រាតែ** វ៉ិចទ័រទាំងពីរត្រូវបាន L2-normalize រួចហើយប៉ុណ្ណោះ។ បើភ្លេច Normalize តែ Query vector ឬ Document vectors លំដាប់ Ranking នឹងខុសគ្នាភ្លាម!
+</Callout>
+
+---
+
+## 4. ការពន្យល់តាមជំហានជាមួយរូបភាព (Step-by-Step Visual Explanation)
+
+តាមដានដំណើរការ ៤ ជំហាននៃការធ្វើ L2 Normalization ដើម្បីបង្រួបបង្រួម Metrics ទាំង ៣។
+
+<StepDiagram
+  title="ការបង្រួបបង្រួម Metrics ដោយ L2 Normalization"
+  objective="បង្ហាញពីរបៀបដែល Normalization ធ្វើឱ្យ Cosine, Dot Product និង L2 ផ្តល់ Ranking ដូចគ្នា។"
+  origin="simulated-toy"
+  nodes={[
+    { id: "raw", label: "1. Raw Vectors", sublabel: "a=[3,4], b=[6,8]", x: 16, y: 80, role: "query" },
+    { id: "norm", label: "2. L2 Normalize", sublabel: "v̂ = v / ‖v‖₂", x: 204, y: 80, role: "process" },
+    { id: "dot", label: "3. Fast Dot Prod", sublabel: "â · b̂ = cos(θ)", x: 392, y: 80, role: "data" },
+    { id: "equiv", label: "4. Identical Rank", sublabel: "Cos ≡ Dot ≡ -L2", x: 580, y: 80, role: "output" },
+  ]}
+  edges={[
+    { id: "e1", from: "raw", to: "norm", label: "divide norm" },
+    { id: "e2", from: "norm", to: "dot", label: "‖v̂‖ = 1" },
+    { id: "e3", from: "dot", to: "equiv", label: "rank preserve" },
+  ]}
+  steps={[
+    {
+      id: "s1",
+      title: "វ៉ិចទ័រដើមមានប្រវែងខុសគ្នា",
+      explanation: "a=[3, 4] (norm=5) និង b=[6, 8] (norm=10) មានទិសដៅដូចគ្នា ប៉ុន្តែ L2 distance រវាងពួកវាគឺ 5.0 មិនមែន 0 ទេ។",
+      activeNodeIds: ["raw"],
+      activeEdgeIds: [],
+      formula: "‖a - b‖₂ = √(3² + 4²) = 5.0",
+    },
+    {
+      id: "s2",
+      title: "បំប្លែងទៅជា Unit Vectors (កាំ = 1)",
+      explanation: "ចែកវ៉ិចទ័រនីមួយៗនឹងប្រវែងរបស់វា។ ឥឡូវទាំង â និង b̂ ស្ថិតនៅចំណុច [0.6, 0.8] លើ Unit Circle។",
+      activeNodeIds: ["raw", "norm"],
+      activeEdgeIds: ["e1"],
+      formula: "â = [0.6, 0.8],  b̂ = [0.6, 0.8]",
+    },
+    {
+      id: "s3",
+      title: "គណនាតែ Dot Product ជំនួស Cosine",
+      explanation: "Vector DB មិនបាច់គណនា Norms ទៀតទេនៅពេល Query — គ្រាន់តែគណនា â · b̂ គឺស្មើ cos(θ) = 1.000 ភ្លាម។",
+      activeNodeIds: ["norm", "dot"],
+      activeEdgeIds: ["e2"],
+      formula: "â · b̂ = 0.36 + 0.64 = 1.000",
+    },
+    {
+      id: "s4",
+      title: "ផ្ទៀងផ្ទាត់សមភាព L2² = 2(1 - cos θ)",
+      explanation: "ចម្ងាយ Euclidean រវាង â និង b̂ គឺ 0.000 ដែលតម្រៀប Ranking ដូចគ្នាបេះបិទទៅនឹង Cosine និង Dot Product។",
+      activeNodeIds: ["dot", "equiv"],
+      activeEdgeIds: ["e3"],
+      formula: "‖â - b̂‖₂² = 2(1 - 1.000) = 0.000",
+    },
+  ]}
+/>
+
+---
+
+## 5. មន្ទីរពិសោធន៍អន្តរកម្ម (Interactive Lab)
+
+ប្រើ Presets និងអូសចំណុច **A** និង **B** ខាងក្រោមដើម្បីសង្កេតមើល **Cosine Similarity**, **Dot Product**, **Euclidean Distance**, និង Unit Vectors លើ Unit Circle ក្នុងពេលជាក់ស្តែង។
+
+<CosineSimilarityLab />
+
+---
+
+## 6. ការពន្យល់តាមគណិតវិទ្យា (Mathematical Explanation)
+
+### ១. សម្រាយបញ្ជាក់សមភាព Cosine និង Euclidean លើ Unit Sphere
+
+សម្រាប់វ៉ិចទ័រ $\hat{\mathbf{a}}, \hat{\mathbf{b}} \in \mathbb{R}^d$ ដែល $\|\hat{\mathbf{a}}\|_2 = \|\hat{\mathbf{b}}\|_2 = 1$៖
+
+$$
+\|\hat{\mathbf{a}} - \hat{\mathbf{b}}\|_2^2 = (\hat{\mathbf{a}} - \hat{\mathbf{b}}) \cdot (\hat{\mathbf{a}} - \hat{\mathbf{b}}) = \|\hat{\mathbf{a}}\|_2^2 + \|\hat{\mathbf{b}}\|_2^2 - 2(\hat{\mathbf{a}} \cdot \hat{\mathbf{b}})
+$$
+
+ដោយជំនួស $\|\hat{\mathbf{a}}\|_2^2 = 1$, $\|\hat{\mathbf{b}}\|_2^2 = 1$ និង $\hat{\mathbf{a}} \cdot \hat{\mathbf{b}} = \cos\theta$៖
+
+$$
+\|\hat{\mathbf{a}} - \hat{\mathbf{b}}\|_2^2 = 1 + 1 - 2\cos\theta = 2(1 - \cos\theta) = 2 \cdot \text{cosine\_distance}(\hat{\mathbf{a}}, \hat{\mathbf{b}})
+$$
+
+ដូច្នេះ៖
+
+$$
+\arg\min_{\hat{\mathbf{b}}} \|\hat{\mathbf{a}} - \hat{\mathbf{b}}\|_2 = \arg\max_{\hat{\mathbf{b}}} (\hat{\mathbf{a}} \cdot \hat{\mathbf{b}}) = \arg\max_{\hat{\mathbf{b}}} \cos(\hat{\mathbf{a}}, \hat{\mathbf{b}})
+$$
+
+### ២. អត្ថប្រយោជន៍នៃភាពស្មុគស្មាញ (Computational Savings)
+
+- **Unnormalized Cosine**: ត្រូវគណនា `dot(a, b)`, `norm(a)`, `norm(b)`, `sqrt`, និង `divide` រាល់ពេល Query។
+- **Pre-Normalized Dot Product**: Norm ឯកសារត្រូវបានគណនាម្តងគត់ពេល **Indexing**។ ពេល **Query** គ្រាន់តែ Normalize `q` ម្តង ($O(d)$) រួចប្រើ Dot Product ($\hat{\mathbf{D}}\hat{\mathbf{q}}$) — សន្សំពេលគណនា និង Hardware instructions បានយ៉ាងច្រើននៅមាត្រដ្ឋានលានវ៉ិចទ័រ។
+
+---
+
+## 7. ឧទាហរណ៍ Python ដំណើរការបាន (Runnable Python Example)
+
+ស្គ្រីបខាងក្រោមប្រើ Python Standard Library (`math`) ដើម្បីប្រៀបធៀប Ranking មុន និងក្រោយពេល **L2-Normalize** និងផ្ទៀងផ្ទាត់សមភាព $\|\hat{\mathbf{a}} - \hat{\mathbf{b}}\|_2^2 = 2(1 - \cos\theta)$។
+
+- **តម្រូវការ**: Python 3.10+ (មិនត្រូវការ pip install)
+
+```python
+import math
+from typing import Sequence
+
+
+def dot(a: Sequence[float], b: Sequence[float]) -> float:
+    return sum(x * y for x, y in zip(a, b))
+
+
+def norm2(v: Sequence[float]) -> float:
+    return math.sqrt(sum(x * x for x in v))
+
+
+def normalize(v: Sequence[float]) -> list[float]:
+    n = norm2(v)
+    if n == 0.0:
+        raise ValueError("Cannot normalize zero vector.")
+    return [x / n for x in v]
+
+
+def euclidean(a: Sequence[float], b: Sequence[float]) -> float:
+    return math.sqrt(sum((x - y) ** 2 for x, y in zip(a, b)))
+
+
+def cosine(a: Sequence[float], b: Sequence[float]) -> float:
+    return dot(a, b) / (norm2(a) * norm2(b))
+
+
+if __name__ == "__main__":
+    q = [1.0, 1.0]
+    docs = {
+        "D1_aligned_short": [0.5, 0.5],     # cos = 1.000, small norm
+        "D2_noisy_huge":    [5.0, 1.0],     # cos = 0.832, huge norm!
+        "D3_aligned_mid":   [2.0, 1.8],     # cos = 0.999
+    }
+
+    print("=== BEFORE Normalization (Raw Rankings Differ!) ===")
+    raw_by_dot = sorted(docs, key=lambda k: dot(q, docs[k]), reverse=True)
+    raw_by_l2 = sorted(docs, key=lambda k: euclidean(q, docs[k]))
+    raw_by_cos = sorted(docs, key=lambda k: cosine(q, docs[k]), reverse=True)
+    print("Raw Dot :", raw_by_dot)
+    print("Raw -L2 :", raw_by_l2)
+    print("Raw Cos :", raw_by_cos)
+
+    print("\n=== AFTER L2 Normalization (All Rankings Identical!) ===")
+    qn = normalize(q)
+    dn = {k: normalize(v) for k, v in docs.items()}
+    norm_by_dot = sorted(dn, key=lambda k: dot(qn, dn[k]), reverse=True)
+    norm_by_l2 = sorted(dn, key=lambda k: euclidean(qn, dn[k]))
+    norm_by_cos = sorted(dn, key=lambda k: cosine(qn, dn[k]), reverse=True)
+    print("Norm Dot:", norm_by_dot)
+    print("Norm -L2:", norm_by_l2)
+    print("Norm Cos:", norm_by_cos)
+
+    # Verify identity ||a - b||^2 == 2 * (1 - cos)
+    lhs = euclidean(qn, dn["D2_noisy_huge"]) ** 2
+    rhs = 2.0 * (1.0 - cosine(qn, dn["D2_noisy_huge"]))
+    print(f"\nIdentity check: ||q-d2||^2={lhs:.6f} vs 2(1-cos)={rhs:.6f}")
+```
+
+**លទ្ធផលរំពឹងទុក (Expected Output)**៖
+
+```text
+=== BEFORE Normalization (Raw Rankings Differ!) ===
+Raw Dot : ['D2_noisy_huge', 'D3_aligned_mid', 'D1_aligned_short']
+Raw -L2 : ['D1_aligned_short', 'D3_aligned_mid', 'D2_noisy_huge']
+Raw Cos : ['D1_aligned_short', 'D3_aligned_mid', 'D2_noisy_huge']
+
+=== AFTER L2 Normalization (All Rankings Identical!) ===
+Norm Dot: ['D1_aligned_short', 'D3_aligned_mid', 'D2_noisy_huge']
+Norm -L2: ['D1_aligned_short', 'D3_aligned_mid', 'D2_noisy_huge']
+Norm Cos: ['D1_aligned_short', 'D3_aligned_mid', 'D2_noisy_huge']
+
+Identity check: ||q-d2||^2=0.335899 vs 2(1-cos)=0.335899
+```
+
+សង្កេតឃើញថា មុនពេល Normalize ឯកសារ `D2_noisy_huge` (ដែលមានមុំខុសគ្នា) បានលោតឡើងលេខ #1 ក្រោម Raw Dot Product ដោយសារប្រវែងធំរបស់វា! ប៉ុន្តែក្រោយ Normalize Metrics ទាំង ៣ ផ្តល់លំដាប់ដូចគ្នាបេះបិទ។
+
+---
+
+## 8. ការអនុវត្តជាមួយ Library ជាក់ស្តែង (Library Implementation)
+
+ក្នុង Vector Database ដូចជា **FAISS** (`faiss-cpu`) គេប្រើ `faiss.normalize_L2()` រួច Index ក្នុង `IndexFlatIP` (Inner Product) ដើម្បីទទួលបាន Exact Cosine Search ក្នុងល្បឿនអតិបរមា។
+
+- **តម្រូវការ**: `pip install numpy faiss-cpu`
+- **ប្រភពផ្លូវការ**: [FAISS Metric Types Wiki](https://github.com/facebookresearch/faiss/wiki/MetricType-and-distances)
+
+```python
+import faiss
+import numpy as np
+
+# 1. Create float32 vectors (contiguous C array required by FAISS)
+docs = np.array(
+    [[0.5, 0.5, 0.0], [5.0, 1.0, 0.0], [2.0, 1.8, 0.0]],
+    dtype=np.float32,
+)
+query = np.array([[1.0, 1.0, 0.0]], dtype=np.float32)
+
+# 2. In-place L2 normalization before adding to Inner Product index
+faiss.normalize_L2(docs)
+faiss.normalize_L2(query)
+
+# 3. IndexFlatIP now computes exact Cosine Similarity
+index = faiss.IndexFlatIP(docs.shape[1])
+index.add(docs)
+scores, indices = index.search(query, k=3)
+print("Indices:", indices[0].tolist(), "Cosine scores:", np.round(scores[0], 4).tolist())
+```
+
+<Callout type="info" title="Troubleshooting Tips">
+  1. **ប្រយ័ត្ន `faiss.normalize_L2` កែប្រែ Array ដោយផ្ទាល់ (In-place)**: បើអ្នកត្រូវការរក្សា Raw vectors ទុក សូមធ្វើ `.copy()` ជាមុន និងប្រើ `dtype=np.float32` ជានិច្ច។
+  2. **Qdrant / Pinecone Distance Configuration**: ត្រូវផ្ទៀងផ្ទាត់ `Distance.COSINE` ឬ `Distance.DOT` នៅពេលបង្កើត Collection ឱ្យត្រូវតាម Embedding Model Card ជានិច្ច។
+</Callout>
+
+---
+
+## 9. លំហាត់អនុវត្តផ្ទាល់ (Hands-on Exercises)
+
+សូមសាកល្បងដោះស្រាយលំហាត់ទាំង ៣ ខាងក្រោមមុនបើកមើលចម្លើយ៖
+
+1. **បម្លែង Score**: ប្រសិនបើ Vector DB ប្រើ Unit Vectors និងត្រឡប់ **Squared Euclidean Distance** $d^2 = 0.20$ តើ **Cosine Similarity** ស្មើប៉ុន្មាន?
+2. **រក Bug ក្នុង Production**: វិស្វករម្នាក់ប្រើ `IndexFlatIP` ជាមួយ `bge-m3` ដោយបាន Normalize `docs` រួចហើយ ប៉ុន្តែភ្លេចហៅ `normalize_L2(query)`។ តើ Top-K ranking ផ្លាស់ប្តូរឬទេ? ហេតុអ្វី?
+3. **ពិសោធន៍ក្នុង CosineSimilarityLab**: ជ្រើសរើស Preset `មិនទាក់ទងគ្នា (90°)` ហើយផ្ទៀងផ្ទាត់ថាតម្លៃ $\cos\theta = 0$ ផ្តល់ Euclidean distance រវាង Unit Vectors $\hat{\mathbf{a}}$ និង $\hat{\mathbf{b}}$ ស្មើ $\sqrt{2} \approx 1.414$។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    **១. បម្លែង $d^2$ ទៅ Cosine Similarity៖**
+    ពីសមភាព $d^2 = 2(1 - \cos\theta)$៖
+    $$0.20 = 2(1 - \cos\theta) \implies 1 - \cos\theta = 0.10 \implies \cos\theta = 0.90$$
+
+    **២. ភ្លេច Normalize `query` តែម្នាក់ឯង៖**
+    សម្រាប់ Query តែមួយ $q$ គឺ $\hat{\mathbf{d}}_i \cdot \mathbf{q} = \|\mathbf{q}\|_2 (\hat{\mathbf{d}}_i \cdot \hat{\mathbf{q}})$។ ដោយសារ $\|\mathbf{q}\|_2$ ជាថេរវិជ្ជមានដូចគ្នាសម្រាប់គ្រប់ Document $i$ **លំដាប់ Ranking មិនប្តូរទេ** ប៉ុន្តែ **តម្លៃ Score threshold** (ឧ. `score > 0.75`) នឹងខូចព្រោះ Score ត្រូវគុណនឹង $\|\mathbf{q}\|_2$! (ផ្ទុយទៅវិញ បើភ្លេច Normalize `docs` លំដាប់ Ranking នឹងខូចភ្លាម)។
+
+    **៣. នៅ $90^\circ$ ($\cos\theta = 0$)៖**
+    $$\|\hat{\mathbf{a}} - \hat{\mathbf{b}}\|_2 = \sqrt{2(1 - 0)} = \sqrt{2} \approx 1.4142$$
+  </Accordion>
+</Accordions>
+
+---
+
+## 10. សំណួរវាយតម្លៃ និងសំណួរសម្ភាសន៍ (Quiz & Interview Questions)
+
+<InteractiveQuiz
+  lessonId="02-mathematics/similarity-metrics-and-normalization"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ប្រសិនបើ â និង b̂ ជា Unit-Normalized Vectors (‖â‖ = ‖b̂‖ = 1) ហើយមាន cos(θ) = 0.5 តើ Squared Euclidean Distance ‖â - b̂‖₂² ស្មើប៉ុន្មាន?",
+      options: [
+        "0.5",
+        "1.0",
+        "2.0",
+        "0.25"
+      ],
+      correctIndex: 1,
+      explanation: "តាមសមភាព ‖â - b̂‖₂² = 2(1 - cos θ) = 2(1 - 0.5) = 2(0.5) = 1.0។"
+    },
+    {
+      id: "q2",
+      prompt: "ហេតុអ្វីបានជា FAISS IndexFlatIP + L2 Normalization ត្រូវបានគេនិយមប្រើជំនួស Cosine ដោយផ្ទាល់?",
+      options: [
+        "ព្រោះ Dot Product លើ Unit Vectors ស្មើ Cosine Similarity បេះបិទ ហើយគណនាលឿនជាងព្រោះមិនបាច់គណនា Norm ពេល Query",
+        "ព្រោះ FAISS មិនគាំទ្រ Cosine Similarity លើ Unit Vectors ទេ",
+        "ព្រោះ Dot Product លុប維មាត្រ d ពាក់កណ្តាល",
+        "ព្រោះ Unit Vectors មានតែតម្លៃវិជ្ជមាន"
+      ],
+      correctIndex: 0,
+      explanation: "ការ Pre-normalize ឯកសារពេល Index ជួយឱ្យពេល Query គណនាតែ Inner Product ដោយគ្មាន Sqrt ឬ Division បន្ថែម។"
+    },
+    {
+      id: "q3",
+      prompt: "តើនៅពេលណាដែលអ្នកមិនគួរ L2-Normalize វ៉ិចទ័រមុននឹងគណនា Similarity?",
+      options: [
+        "នៅពេល Embedding Model ត្រូវបាន Train ដោយប្រើ Maximum Inner Product Search (MIPS) ដែលប្រវែង Norm ផ្ទុកព័ត៌មានសំខាន់",
+        "នៅពេលប្រើភាសាខ្មែរ",
+        "នៅពេលប្រើ NumPy float32",
+        "នៅពេលវិមាត្រ d = 384"
+      ],
+      correctIndex: 0,
+      explanation: "Model ខ្លះដាក់ព័ត៌មានអំពីភាពពេញនិយម ឬទម្ងន់ឯកសារក្នុង Magnitude ‖v‖ ដូច្នេះការ Normalize នឹងលុបសញ្ញានោះចោល។"
+    }
+  ]}
+/>
+
+### សំណួរសម្ភាសន៍វិស្វករ RAG (Interview Questions)
+
+<Accordions>
+  <Accordion title="១. ប្រសិនបើប្រើ Cosine Similarity ក្នុង RAG តើ Score 0.70 មានន័យថាដូចគ្នាគ្រប់ Model ឬទេ?">
+    **មិនដូចគ្នាទេ**! Embedding Models ខុសគ្នាមាន Anisotropy (ការរាយទិសដៅក្នុងលំហ) ខុសគ្នា។ ឧទាហរណ៍ `text-embedding-3-small` ច្រើនផ្តល់ពិន្ទុល្អចន្លោះ `0.35–0.65` ខណៈ `bge-m3` ឬ Model ខ្លះផ្តល់ចន្លោះ `0.65–0.85` សម្រាប់គូស្រដៀងគ្នា។ ត្រូវ Calibrate Threshold តាម Dataset និង Model នីមួយៗ។
+  </Accordion>
+  <Accordion title="២. តើ Zero Vector ([0, 0, ..., 0]) បង្កបញ្ហាអ្វីពេល L2-Normalize ហើយត្រូវដោះស្រាយដូចម្តេច?">
+    Zero Vector មាន $\text{norm} = 0$ ដែលបណ្តាលឱ្យเกิด `ZeroDivisionError` ឬ `NaN` ក្នុង NumPy ហើយធ្វើឱ្យ Index ខូច។ ត្រូវ Guard ដោយជំនួស `norm == 0` នឹង `1.0` (ដូច `np.maximum(norms, 1e-12)`) ឬ Reject empty text មុន Embed។
+  </Accordion>
+</Accordions>
+
+---
+
+## 11. សេចក្តីសង្ខេប (Summary)
+
+- លើវ៉ិចទ័រមិនទាន់ Normalize **Dot Product** និង **Euclidean** រងឥទ្ធិពលពីប្រវែងវ៉ិចទ័រ ខណៈ **Cosine Similarity** វាស់តែមុំ។
+- ក្រោយ **L2 Normalization** ($\|\hat{\mathbf{v}}\|_2 = 1$) Metrics ទាំង ៣ ភ្ជាប់គ្នាដោយ $\hat{\mathbf{a}}\cdot\hat{\mathbf{b}} = \cos\theta$ និង $\|\hat{\mathbf{a}}-\hat{\mathbf{b}}\|_2^2 = 2(1-\cos\theta)$។
+- ប្រើ **Pre-normalized Dot Product** ក្នុង Vector DB ដើម្បីទទួលបានភាពត្រឹមត្រូវនៃ Cosine ជាមួយល្បឿនគណនាអតិបរមា។

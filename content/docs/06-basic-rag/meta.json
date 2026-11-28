@@ -1,0 +1,11 @@
+{
+  "title": "06. Build Your First RAG System",
+  "collapsible": true,
+  "defaultOpen": false,
+  "pages": [
+    "end-to-end-rag-pipeline",
+    "prompt-augmentation-and-citations",
+    "streaming-and-error-handling",
+    "naive-rag-failure-modes"
+  ]
+}

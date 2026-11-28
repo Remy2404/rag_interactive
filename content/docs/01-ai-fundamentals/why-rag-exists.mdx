@@ -1,0 +1,345 @@
+---
+title: Fine-Tuning vs Long Context vs RAG
+description: វាយតម្លៃ Trade-offs រវាង Fine-Tuning, Long Context និង Retrieval-Augmented Generation (RAG) ក្នុងការសម្រេចចិត្តស្ថាបត្យកម្ម
+---
+
+<LessonProgress
+  lessonId="01-ai-fundamentals/why-rag-exists"
+  lessonTitle="Module 1 · Lesson 4: Fine-Tuning ទល់នឹង Long Context ទល់នឹង RAG"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- ប្រៀបធៀប **Fine-Tuning**, **Long Context Prompting** និង **RAG** តាមទិដ្ឋភាព **Data Freshness**, **Cost**, **Latency**, **Attribution** និង **Access Control (ACL)**។
+- ពន្យល់ពីបាតុភូត **Context Rot (Lost in the Middle)** នៅពេលបញ្ចូលឯកសារច្រើនពេកក្នុង Long Context Window។
+- តាមដានលំហូរ ៥ ដំណាក់កាលនៃ RAG (Healthy Path vs Retrieval Failure Mode)។
+- សម្រេចចិត្តជ្រើសរើសស្ថាបត្យកម្មត្រឹមត្រូវ (ឬ Hybrid RAG + Fine-Tuning) សម្រាប់ប្រព័ន្ធពិតប្រាកដ។
+
+---
+
+## 2. បញ្ហា និងការប្រៀបធៀបក្នុងជីវិតពិត (Problem & Real-World Analogy)
+
+### បញ្ហា៖ ក្រុមហ៊ុនមានឯកសារ ១០,០០០ ទំព័រ ដែលកែប្រែរាល់សប្តាហ៍ និងមានសិទ្ធិមើលខុសៗគ្នា
+
+ក្រុមហ៊ុនមួយចង់សាងសង់ AI Assistant សម្រាប់បុគ្គលិក។ ទិន្នន័យមាន៖
+- គោលការណ៍ធនធានមនុស្ស និងសៀវភៅណែនាំបច្ចេកទេសសរុប **15 លាន Tokens** (លើស Context Window 1M ទៅទៀត!)
+- តារាងតម្លៃផលិតផលដែល **ប្តូររាល់ថ្ងៃ**។
+- ឯកសារប្រាក់ខែដែល **មើលបានតែ Manager** ចំណែកបុគ្គលិកទូទៅហាមមើល។
+
+តើអ្នកគួរយកទិន្នន័យទាំងអស់ទៅ **Fine-Tune** Model ឬដាក់ចូល **Long Context** រាល់ពេលសួរ ឬប្រើ **RAG**?
+
+### ការប្រៀបធៀប៖ ទន្ទេញចាំមាត់ ទល់នឹង យកទូឯកសារទៅតាមខ្លួន ទល់នឹង បណ្ណារក្សឆ្លាត
+
+1. **Fine-Tuning (ទន្ទេញចាំមាត់មុនប្រឡង)**: ល្អសម្រាប់រៀន *របៀបនិយាយ ស្ទីល និង Format* ប៉ុន្តែ **យឺតក្នុងការធ្វើបច្ចុប្បន្នភាព** (រាល់ពេលតម្លៃប្តូរ ត្រូវរៀនឡើងវិញ) និង **មិនអាចដាក់សិទ្ធិ Access Control** តាម User នីមួយៗបានទេ។
+2. **Long Context (លើកសៀវភៅ ៥០០ ទំព័រដាក់លើតុរាល់សំណួរ)**: ងាយស្រួលសាកល្បងសម្រាប់ឯកសារតូចៗ ប៉ុន្តែ **ថ្លៃ និងយឺតខ្លាំង** ពេលធ្វើ Scaling ហើយ Model អាចភ្លេចចំណុចតូចៗនៅកណ្តាល។
+3. **RAG (បណ្ណារក្សឆ្លាត + ប្រឡងបើកសៀវភៅ)**: រក្សាឯកសារក្នុង Vector Store មាន Permission filters រួចទាញយកតែ **3–5 ទំព័រពាក់ព័ន្ធបំផុត** ដាក់លើតុឱ្យ LLM ឆ្លើយក្នុងរយៈពេលលឿន និងមានប្រភពយោងច្បាស់លាស់។
+
+---
+
+## 3. ទ្រឹស្តី (Theory)
+
+### តារាងប្រៀបធៀបស្ថាបត្យកម្ម (Architecture Trade-off Matrix)
+
+| លក្ខណៈវិនិច្ឆ័យ | Fine-Tuning | Long Context | RAG |
+|---|---|---|---|
+| **Data Freshness** | ខ្សោយ (ត្រូវ Re-train) | ល្អ (ប្តូរ Prompt ភ្លាម) | **ល្អបំផុត** (Update Index ក្នុងវិនាទី) |
+| **Access Control (ACL)** | មិនអាចញែកតាម User ងាយទេ | អាច Filter មុនដាក់ចូល | **ល្អបំផុត** (Metadata filter នៅ Retrieval) |
+| **Source Attribution** | ពិបាក (ចេញពី Weights) | មធ្យម | **ល្អបំផុត** (ភ្ជាប់ Chunk ID / URL ច្បាស់) |
+| **Cost per Query** | ទាប (Prompt ខ្លី) | **ខ្ពស់ខ្លាំង** ($O(N_{\text{doc}})$ tokens) | **ទាប-មធ្យម** ($O(k \cdot c)$ tokens) |
+| **Latency (TTFT)** | លឿន | **យឺត** (Prefill រាប់ម៉ឺន Tokens) | **លឿន** (Prefill តែ Top-K Chunks) |
+| **ករណីសមស្រប** | Style, Tone, Domain syntax | Single-doc deep analysis ($\lt$ 50K tokens) | Knowledge Base ធំ, Dynamic data, Enterprise ACL |
+
+### តើ Context Rot (Lost in the Middle) ជាអ្វី?
+
+ការស្រាវជ្រាវបង្ហាញថា ទោះបី LLM ប្រកាសគាំទ្រ Context Window 128K ឬ 1M tokens ក៏ដោយ ភាពត្រឹមត្រូវនៃការរកព័ត៌មានជាក់លាក់ **ធ្លាក់ចុះនៅពេល Context កាន់តែវែង** ជាពិសេសនៅផ្នែកកណ្តាលនៃ Prompt (**Lost in the Middle**)។ RAG ដោះស្រាយបញ្ហានេះដោយបំព្រួញ Context មកនៅត្រឹម **Chunks ដែលមានពិន្ទុខ្ពស់បំផុត**។
+
+### Fine-Tuning និង RAG មិនមែនជាសត្រូវនឹងគ្នាទេ!
+
+ក្នុងប្រព័ន្ធ Enterprise ជាន់ខ្ពស់ គេតែងផ្សំទាំងពីរ៖
+- **RAG** ផ្តល់ **ចំណេះដឹងថ្មីៗ និងភស្តុតាង (What to say)**។
+- **Fine-Tuning** បង្រៀន **ជំនាញវិជ្ជាជីវៈ ភាសាខ្មែរ/បច្ចេកទេស និង Format (How to say it)**។
+
+---
+
+## 4. ការពន្យល់តាមជំហានជាមួយរូបភាព (Step-by-Step Visual Explanation)
+
+តាមដានដំណើរការសម្រេចចិត្តជ្រើសរើសស្ថាបត្យកម្ម ៤ ជំហាន ដើម្បីដឹងថាពេលណាគួរប្រើ Prompt ធម្មតា, Long Context, Fine-Tuning ឬ RAG។
+
+<StepDiagram
+  title="ដ្យាក្រាមសម្រេចចិត្តស្ថាបត្យកម្ម AI (Decision Flow)"
+  objective="បង្ហាញ ៤ ចំណុចត្រួតពិនិត្យស្នូលក្នុងការជ្រើសរើស RAG ទល់នឹងជម្រើសផ្សេង។"
+  origin="simulated-toy"
+  nodes={[
+    { id: "need", label: "1. Knowledge Gap", sublabel: "Private / Fresh Data?", x: 16, y: 80, role: "query" },
+    { id: "scale", label: "2. Corpus & ACL", sublabel: "Size > Window or RBAC?", x: 204, y: 80, role: "data" },
+    { id: "rag", label: "3. RAG Pipeline", sublabel: "Retrieve Top-K + Cite", x: 392, y: 80, role: "process" },
+    { id: "hybrid", label: "4. Hybrid (+FT)", sublabel: "Add Fine-Tune for Style", x: 580, y: 80, role: "output" },
+  ]}
+  edges={[
+    { id: "e1", from: "need", to: "scale", label: "yes" },
+    { id: "e2", from: "scale", to: "rag", label: "needs scale/ACL" },
+    { id: "e3", from: "rag", to: "hybrid", label: "special domain" },
+  ]}
+  steps={[
+    {
+      id: "s1",
+      title: "តើ Model ខ្វះទិន្នន័យឯកជន ឬទិន្នន័យថ្មីមែនទេ?",
+      explanation: "បើគ្រាន់តែចង់ប្តូរ Style ឬ JSON format លើចំណេះដឹងទូទៅ Prompting ឬ Fine-Tuning គ្រប់គ្រាន់ហើយ។ បើត្រូវការឯកសារក្រុមហ៊ុន បន្តទៅជំហានទី ២។",
+      activeNodeIds: ["need"],
+      activeEdgeIds: [],
+      formula: "Static general skill -> Prompt / FT | Dynamic private facts -> Check scale",
+    },
+    {
+      id: "s2",
+      title: "ពិនិត្យទំហំទិន្នន័យ ភាពញឹកញាប់ និងសិទ្ធិ ACL",
+      explanation: "បើឯកសារមានតែ 1 PDF ខ្លីៗ គ្មានបញ្ហាសិទ្ធិ Long Context អាចសម។ ប៉ុន្តែបើទិន្នន័យធំ ផ្លាស់ប្តូរញឹក ឬត្រូវត្រួតពិនិត្យសិទ្ធិ User ត្រូវជ្រើស RAG។",
+      activeNodeIds: ["need", "scale"],
+      activeEdgeIds: ["e1"],
+      formula: "Corpus > Budget OR Needs Citations/ACL  ⇒  Choose RAG",
+    },
+    {
+      id: "s3",
+      title: "អនុវត្ត RAG Pipeline ជាមួយ Citations",
+      explanation: "RAG ទាញយកតែ Top-K chunks ដែលអ្នកប្រើមានសិទ្ធិមើល រួចបញ្ជូនឱ្យ LLM បង្កើតចម្លើយលឿន និងសន្សំថ្លៃដើម។",
+      activeNodeIds: ["scale", "rag"],
+      activeEdgeIds: ["e2"],
+      formula: "Tokens/Query: O(k · chunk_size) instead of O(Corpus)",
+    },
+    {
+      id: "s4",
+      title: "បន្ថែម Fine-Tuning បើត្រូវការជំនាញពិសេស (Optional)",
+      explanation: "បើ RAG ទាញបានត្រូវហើយ ប៉ុន្តែចង់ឱ្យ Model សរសេរតាម Style វេជ្ជសាស្ត្រ ឬច្បាប់ជាក់លាក់ ទើបផ្សំ Fine-Tuning បន្ថែម។",
+      activeNodeIds: ["rag", "hybrid"],
+      activeEdgeIds: ["e3"],
+      formula: "RAG (Knowledge) + Fine-Tuning (Behavior/Format)",
+    },
+  ]}
+/>
+
+---
+
+## 5. មន្ទីរពិសោធន៍អន្តរកម្ម (Interactive Pipeline Explorer)
+
+ចុចប្តូររវាង **Healthy RAG Path** និង **Retrieval Failure Mode** ខាងក្រោមដើម្បីមើលដំណើរការពិតប្រាកដនៃ ៥ ដំណាក់កាលក្នុង RAG — និងមើលអ្វីដែលកើតឡើងនៅពេល Retrieval ទាញខុស Chunk!
+
+<RAGPipelineExplorer />
+
+---
+
+## 6. ការពន្យល់តាមគណិតវិទ្យា (Mathematical Explanation)
+
+### ការប្រៀបធៀបថ្លៃដើម Token ក្នុង Long Context vs RAG
+
+ឧបមាថា Corpus មានទំហំ $N_{\text{doc}}$ tokens មានសំណួរ $Q$ ដងក្នុង ១ ថ្ងៃ និងតម្លៃ Input Token គឺ $P_{\text{in}}$ ក្នុង 1M tokens៖
+
+- **Long Context (Stuffing)**: ថ្លៃដើមប្រចាំថ្ងៃកើនតាម $N_{\text{doc}}$ ជានិច្ច៖
+
+$$
+\text{Cost}_{\text{LC}} = Q \cdot \frac{N_{\text{doc}}}{10^6} \cdot P_{\text{in}}
+$$
+
+- **RAG (Top-$k$ Retrieval)**: រាល់សំណួរប្រើតែ $k \cdot c$ tokens (ឧ. $k=5, c=400 \implies 2,000$ tokens) បូកនឹងថ្លៃ Embedding ម្តងគត់ពេល Index ($N_{\text{doc}}$)៖
+
+$$
+\text{Cost}_{\text{RAG}} = \frac{N_{\text{doc}}}{10^6} \cdot P_{\text{embed}} + Q \cdot \frac{k \cdot c}{10^6} \cdot P_{\text{in}}
+$$
+
+នៅពេល $N_{\text{doc}} = 100,000$ tokens និង $k \cdot c = 2,000$ tokens RAG កាត់បន្ថយថ្លៃ Input LLM រហូតដល់ **50 ដង** ($50\times$ cheaper) ហើយ TTFT ក៏លឿនជាងគ្នាដាច់។
+
+---
+
+## 7. ឧទាហរណ៍ Python ដំណើរការបាន (Runnable Python Example)
+
+ស្គ្រីបខាងក្រោមប្រើ Python Standard Library ដើម្បីគណនា **ការប្រៀបធៀបថ្លៃដើមប្រចាំខែ (Long Context vs RAG)** និង **Architecture Decision Helper**។
+
+- **តម្រូវការ**: Python 3.10+ (មិនត្រូវការ pip install)
+
+```python
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Workload:
+    corpus_tokens: int
+    queries_per_day: int
+    updates_per_week: int
+    requires_per_user_acl: bool
+    requires_citations: bool
+
+
+def recommend_architecture(w: Workload) -> str:
+    if w.requires_per_user_acl or w.requires_citations or w.corpus_tokens > 100_000:
+        return "RAG"
+    if w.updates_per_week >= 1:
+        return "Long Context (small dynamic corpus)" if w.corpus_tokens <= 30_000 else "RAG"
+    return "Prompt / Fine-Tuning"
+
+
+def monthly_input_cost_usd(
+    corpus_tokens: int,
+    queries_per_day: int,
+    rag_top_k_tokens: int = 2_000,
+    llm_price_per_1m: float = 0.15,
+    embed_price_per_1m: float = 0.02,
+) -> tuple[float, float]:
+    monthly_queries = queries_per_day * 30
+    long_context_cost = monthly_queries * (corpus_tokens / 1_000_000) * llm_price_per_1m
+    rag_index_cost = (corpus_tokens / 1_000_000) * embed_price_per_1m
+    rag_query_cost = monthly_queries * (rag_top_k_tokens / 1_000_000) * llm_price_per_1m
+    return round(long_context_cost, 2), round(rag_index_cost + rag_query_cost, 2)
+
+
+if __name__ == "__main__":
+    enterprise = Workload(
+        corpus_tokens=500_000,
+        queries_per_day=5_000,
+        updates_per_week=7,
+        requires_per_user_acl=True,
+        requires_citations=True,
+    )
+    print("Recommended:", recommend_architecture(enterprise))
+
+    for corpus in (50_000, 100_000, 500_000):
+        lc_usd, rag_usd = monthly_input_cost_usd(corpus, queries_per_day=5_000)
+        print(f"Corpus={corpus:>7} tokens -> LongContext=${lc_usd:>7.2f}/mo vs RAG=${rag_usd:>5.2f}/mo")
+```
+
+**លទ្ធផលរំពឹងទុក (Expected Output)**៖
+
+```text
+Recommended: RAG
+Corpus=  50000 tokens -> LongContext=$1125.00/mo vs RAG=$45.00/mo
+Corpus= 100000 tokens -> LongContext=$2250.00/mo vs RAG=$45.00/mo
+Corpus= 500000 tokens -> LongContext=$11250.00/mo vs RAG=$45.01/mo
+```
+
+សង្កេតឃើញថា ទោះបី Corpus កើនដល់ 500K tokens ថ្លៃ Query ប្រចាំខែរបស់ RAG នៅតែថេរនៅប្រមាណ `$45/month` ព្រោះវាបញ្ជូនតែ Top-K Chunks (`2,000` tokens) ទៅកាន់ LLM!
+
+---
+
+## 8. ការអនុវត្តជាមួយ Library ជាក់ស្តែង (Library Implementation)
+
+ក្នុងស្ថាបត្យកម្ម RAG ពិតប្រាកដ Access Control (ACL) ត្រូវអនុវត្តនៅ **ដំណាក់កាល Retrieval (Vector Store Metadata Filter)** មុនពេលផ្ញើទៅ LLM។ ឧទាហរណ៍ជាមួយ `qdrant-client`:
+
+- **តម្រូវការ**: `pip install qdrant-client`
+- **ប្រភពផ្លូវការ**: [Qdrant Filtering Docs](https://qdrant.tech/documentation/concepts/filtering/)
+
+```python
+from qdrant_client import QdrantClient
+from qdrant_client.models import FieldCondition, Filter, MatchValue
+
+client = QdrantClient(":memory:")
+
+# Example: Enforce department ACL directly inside retrieval query
+user_department = "engineering"
+acl_filter = Filter(
+    must=[
+        FieldCondition(
+            key="department",
+            match=MatchValue(value=user_department),
+        )
+    ]
+)
+print("Configured ACL filter for:", acl_filter.must[0].match.value)
+```
+
+<Callout type="info" title="Troubleshooting Tips">
+  1. **កុំធ្វើ ACL Filtering នៅក្នុង System Prompt**: ការប្រាប់ LLM ថា *"កុំបង្ហាញឯកសារ HR ប្រាប់បុគ្គលិកទូទៅ"* មិនមែនជា Security ទេ! User អាច Jailbreak យកទិន្នន័យចេញពី Context បាន។ ត្រូវ Filter នៅ Vector DB **មុន** ដាក់ចូល Prompt ជានិច្ច។
+  2. **បរាជ័យលើ Whole-Document Summarization**: RAG ធម្មតា (Top-5 chunks) មិនសាកសមសម្រាប់សំណួរ *"សង្ខេបសៀវភៅ ២០០ ទំព័រទាំងមូល"* ទេ — ករណីនោះត្រូវប្រើ Long Context ឬ Map-Reduce Summarization។
+</Callout>
+
+---
+
+## 9. លំហាត់អនុវត្តផ្ទាល់ (Hands-on Exercises)
+
+សូមសាកល្បងដោះស្រាយលំហាត់ទាំង ៣ ខាងក្រោមមុនបើកមើលចម្លើយ៖
+
+1. **ជ្រើសរើសស្ថាបត្យកម្ម**: ប្រព័ន្ធ ៣ ខាងក្រោម គួរប្រើ Fine-Tuning, Long Context ឬ RAG?
+   - (ក) Chatbot ប្រាប់ស្តុកទំនិញ និងគោលការណ៍លក់ ២,០០០ ឯកសារ ដែលផ្លាស់ប្តូររាល់ម៉ោង។
+   - (ខ) Bot បំប្លែងកំណត់ហេតុពេទ្យទៅជា JSON format ពិសេសរបស់មន្ទីរពេទ្យ ដោយប្រើតែទិន្នន័យក្នុង Input message។
+   - (គ) ឧបករណ៍សួរសំណួរលើកិច្ចសន្យា ១ ច្បាប់ (15 ទំព័រ) ដែលអ្នកប្រើទើប Upload ម្តងមួយភ្លែត។
+2. **វិភាគ RAGPipelineExplorer**: ចូលទៅ Playground ខាងលើ ហើយជ្រើស **Failure Mode**។ តើដំណាក់កាលទីប៉ុន្មានដែលបណ្តាលឱ្យប្រព័ន្ធបរាជ័យ ហើយត្រូវការពារនៅដំណាក់កាលទី ៥ យ៉ាងដូចម្តេច?
+3. **គណនា Break-even**: ប្រសិនបើ Corpus មាន 100K tokens និង RAG បញ្ជូន 2.5K tokens/query តើ RAG សន្សំ Input tokens បានប៉ុន្មានភាគរយក្នុង 1 query?
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    **១. ជ្រើសរើសស្ថាបត្យកម្ម៖**
+    - (ក) **RAG** (ទិន្នន័យធំ ផ្លាស់ប្តូររាល់ម៉ោង ត្រូវការ Freshness)។
+    - (ខ) **Fine-Tuning** (ឬ Few-Shot Prompting) ព្រោះត្រូវការ Format/Style mapping មិនមែន External knowledge lookup ទេ។
+    - (គ) **Long Context** (15 ទំព័រ $\approx 8K\text{--}12K$ tokens ល្មមដាក់ចូល Context ដោយផ្ទាល់ដោយមិនបាច់ Build Vector DB ស្មុគស្មាញ)។
+
+    **២. វិភាគ Failure Mode៖**
+    បរាជ័យកើតនៅដំណាក់កាល **3. Top-K Retrieval** (ទាញខុស chunk អំពី Shipping ជំនួស Refund)។ ដំណាក់កាលទី ៥ ត្រូវការពារដោយ **Abstention Guardrail** ដើម្បីឱ្យ LLM បដិសេធជាជាងបង្កើតចម្លើយក្លែងក្លាយ។
+
+    **៣. ការសន្សំ Input Tokens៖**
+    $$1 - \frac{2,500}{100,000} = 97.5\%$$
+    សន្សំបាន **97.5%** នៃ Input LLM Tokens រាល់សំណួរ។
+  </Accordion>
+</Accordions>
+
+---
+
+## 10. សំណួរវាយតម្លៃ និងសំណួរសម្ភាសន៍ (Quiz & Interview Questions)
+
+<InteractiveQuiz
+  lessonId="01-ai-fundamentals/why-rag-exists"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជា Fine-Tuning តែមួយមុខមិនសាកសមសម្រាប់ Chatbot ដែលត្រូវគោរពសិទ្ធិមើលឯកសារ (Per-User Access Control)?",
+      options: [
+        "ព្រោះ Fine-Tuning បញ្ចូលចំណេះដឹងទាំងអស់ទៅក្នុង Weights រួមតែមួយ ដែលពិបាកបិទបើកតាម User នីមួយៗ",
+        "ព្រោះ Fine-Tuning មិនអាចប្រើជាមួយភាសាអង់គ្លេសបានទេ",
+        "ព្រោះ Fine-Tuning តម្រូវឱ្យមាន Vector Database ជាមុន",
+        "ព្រោះ Fine-Tuning ធ្វើឱ្យ Context Window កើនដល់ 10M tokens"
+      ],
+      correctIndex: 0,
+      explanation: "ចំណេះដឹងដែល Fine-Tune ចូល Model weights ត្រូវបានចែករំលែកគ្រប់ User ទាំងអស់ ខណៈ RAG អាច Filter ឯកសារតាម User ACL នៅ Vector Store មុនបញ្ជូនឱ្យ LLM។"
+    },
+    {
+      id: "q2",
+      prompt: "តើបាតុភូត 'Context Rot / Lost in the Middle' មានន័យយ៉ាងដូចម្តេច?",
+      options: [
+        "Vector Database លុបឯកសារចាស់ៗដោយស្វ័យប្រវត្តិ",
+        "LLM មានទំនោរភ្លេច ឬខកខានព័ត៌មានសំខាន់ដែលស្ថិតនៅកណ្តាល Prompt វែងៗ",
+        "Tokenizer បំបែកពាក្យខុសនៅពេលប្រើ GPU",
+        "Embeddings ផ្លាស់ប្តូរតម្លៃរាល់យប់"
+      ],
+      correctIndex: 1,
+      explanation: "Model ជាច្រើនចាប់យកព័ត៌មាននៅដើម និងចុង Context បានល្អជាងនៅកណ្តាល ដូច្នេះការញាត់ឯកសារច្រើនពេកធ្វើឱ្យគុណភាពចម្លើយធ្លាក់ចុះ។"
+    },
+    {
+      id: "q3",
+      prompt: "ក្នុងស្ថានភាពណាមួយដែលអ្នកគួរផ្សំទាំង Fine-Tuning និង RAG ចូលគ្នា?",
+      options: [
+        "នៅពេលចង់ឱ្យ Model និយាយតាម Tone/Format វិជ្ជាជីវៈពិសេស (Fine-Tuning) លើទិន្នន័យក្រុមហ៊ុនដែលផ្លាស់ប្តូរញឹកញាប់ (RAG)",
+        "នៅពេលគ្មានទិន្នន័យសោះ",
+        "នៅពេលចង់បង្កើន Latency ឱ្យយឺតជាងមុន",
+        "នៅពេលចង់លុប Citations ចេញពីចម្លើយ"
+      ],
+      correctIndex: 0,
+      explanation: "Fine-Tuning គ្រប់គ្រង Behavior, Domain jargon និង Output format ចំណែក RAG គ្រប់គ្រង Fresh facts និង Citations។"
+    }
+  ]}
+/>
+
+### សំណួរសម្ភាសន៍វិស្វករ RAG (Interview Questions)
+
+<Accordions>
+  <Accordion title="១. ប្រសិនបើ Manager សួរថា 'ឥឡូវ Model មាន Context 1M ហើយ តើ RAG ស្លាប់ហើយឬនៅ?' តើអ្នកឆ្លើយយ៉ាងដូចម្តេច?">
+    **មិនទាន់ស្លាប់ទេ** — ផ្ទុយទៅវិញ Long Context និង RAG បំពេញឱ្យគ្នា៖ (១) Corpus Enterprise ច្រើនជាង 1M tokens (រាប់សិប GB), (២) Long Context ថ្លៃ និង TTFT យឺតខ្លាំងលើ Traffic ខ្ពស់, (៣) Context Rot និង Noise កាត់បន្ថយ Accuracy, និង (៤) Security ACL ត្រូវការ Retrieval-time filtering។
+  </Accordion>
+  <Accordion title="២. តើ RAG មានចំណុចខ្សោយធំបំផុតអ្វីខ្លះ?">
+    **Error Propagation (Garbage In, Garbage Out)**៖ បើ Chunking ឬ Embedding Retrieval បរាជ័យមិនទាញបានឯកសារត្រូវ LLM មិនអាចឆ្លើយត្រូវបានទេ។ ដូច្នេះវិស្វករ RAG ត្រូវចំណាយពេលភាគច្រើនលើ **Retrieval Quality** និង **Evaluation**។
+  </Accordion>
+</Accordions>
+
+---
+
+## 11. សេចក្តីសង្ខេប (Summary)
+
+- **Fine-Tuning** សម្រាប់បង្រៀន *Style/Format/Skill* មិនមែនសម្រាប់ទន្ទេញទិន្នន័យដែលប្តូររាល់ថ្ងៃទេ។
+- **Long Context** ល្អសម្រាប់ឯកសារតូច-មធ្យមដែលត្រូវវិភាគទាំងមូល ប៉ុន្តែរងផលប៉ះពាល់ពី **Cost**, **TTFT Latency** និង **Context Rot**។
+- **RAG** គឺជាស្ថាបត្យកម្មស្នូលសម្រាប់ **Freshness, Scale, Citations និង Access Control** ហើយអាចផ្សំជាមួយ Fine-Tuning បាន។

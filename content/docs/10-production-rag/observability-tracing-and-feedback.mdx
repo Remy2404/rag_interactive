@@ -1,0 +1,461 @@
+---
+title: "Observability, Tracing & Feedback Loops"
+description: "ការកសាង Distributed Tracing (OpenTelemetry), ការតាមដាន P50/P95/P99 Tail Latency ដោយមិន Log PII និងការបង្កើត Data Flywheel ពី Feedback អ្នកប្រើ"
+---
+
+<LessonProgress
+  lessonId="10-production-rag/observability-tracing-and-feedback"
+  lessonTitle="Module 10 · Lesson 3: Observability, Tracing & Feedback Loops"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- រចនា **Structured RAG Tracing** (Trace ID + Spans សម្រាប់ Query Embed, Retrieval, Rerank, Generation) តាមស្តង់ដារ **OpenTelemetry**។
+- វិភាគ **Tail Latency ($P_{95}, P_{99}$)** និង Retrieval Score Distribution ដើម្បីរក Silent Degradation មុនពេលអតិថិជនត្អូញត្អែរ។
+- កត់ត្រា Telemetry ដោយគោរព Privacy (**Zero Raw PII Logging**)។
+- បង្កើត **Data Flywheel** ដើម្បីបម្លែង User Thumbs-Down, Implicit Signals និង Low-Score Traces ទៅជា Golden Test Cases ថ្មី។
+
+---
+
+## 2. បញ្ហា និងការប្រៀបធៀបក្នុងជីវិតពិត (Problem & Real-World Analogy)
+
+### បញ្ហា៖ ប្រព័ន្ធដំណើរការ 200 OK ប៉ុន្តែអតិថិជនចុច Thumbs-Down ៤០%
+
+ប្រព័ន្ធ RAG របស់អ្នកមិនមាន HTTP 500 Errors ទេ ហើយម៉ាស៊ីន Server មាន CPU ទំនេរច្រើន។ ប៉ុន្តែអត្រា Thumbs-Down កើនឡើងទ្វេដងក្នុងសប្តាហ៍នេះ! ដោយសារអ្នក Log តែ `HTTP 200 - 850ms` អ្នកមិនដឹងថា៖
+- តើ Top-1 Cosine Score ធ្លាក់ពី `0.86` មក `0.54` ដោយសារ Index ថ្មីខូច Encoding ឬទេ?
+- តើ Chunks ណាខ្លះដែលត្រូវបានទាញយក?
+- តើ P99 Latency ឡើងដល់ `6 វិនាទី` ចំពោះសំណួរ Multi-hop ឬទេ?
+
+### ការប្រៀបធៀប៖ ប្រអប់ខ្មៅយន្តហោះ និងបន្ទប់ត្រួតពិនិត្យ (Flight Data Recorder)
+
+- **Traditional Logs** ប្រៀបដូចជាការសរសេរលើសៀវភៅថា *"យន្តហោះហោះចេញ និងចុះចត 200 OK"*។
+- **Distributed Tracing** ប្រៀបដូចជា Flight Recorder ដែលថតរាល់ Span៖ រយៈពេលបញ្ឆេះម៉ាស៊ីន (`embed_ms`), សម្ពាធស្លាប (`top1_score`), ប្រេងឥន្ធនៈ (`input/output tokens`) និងភ្ជាប់វាទៅ **Trace ID** តែមួយ ដើម្បីឱ្យវិស្វករចាក់មើលឡើងវិញភ្លាមៗនៅពេលមានបញ្ហា។
+
+---
+
+## 3. ទ្រឹស្តី (Theory)
+
+### ១. សរសរស្ដម្ភទាំង ៣ នៃ RAG Observability
+
+1. **Retrieval Telemetry (គុណភាពស្វែងរក)**
+   - កត់ត្រា `retrieved_chunk_ids`, `similarity_scores` (Max, Mean, Min), `bm25_hits`, `rerank_scores` និង `empty_retrieval_rate` (ភាគរយសំណួរដែលគ្មាន Chunk ណាឆ្លង Threshold)។
+   - **Silent Failure Signal**៖ ប្រសិនបើ `median(top1_score)` ធ្លាក់ចុះភ្លាមៗ បន្ទាប់ពី Ingestion ថ្មី នោះមានន័យថា Parser ឬ Embedding Model កំពុងមានបញ្ហា!
+2. **Generation & Cost Telemetry**
+   - កត់ត្រា `model_id`, `prompt_version`, `ttft_ms`, `total_latency_ms`, `input_tokens`, `output_tokens`, `cache_hit`, `citation_validity_rate` និង `abstention_rate`។
+3. **Trace Hierarchy (OpenTelemetry Spans)**
+   - Root Span (`rag.request`) បំបែកជា Child Spans៖ `rag.embed` $\rightarrow$ `rag.retrieve` $\rightarrow$ `rag.rerank` $\rightarrow$ `rag.generate`។
+   - ភ្ជាប់ `trace_id` ទៅជាមួយចម្លើយផ្ញើទៅ Frontend (ឧ. `X-Trace-Id`) ដើម្បីឱ្យពេលអ្នកប្រើចុច 👍 / 👎 វាភ្ជាប់ត្រង់ទៅ Trace នោះតែម្តង។
+
+### ២. Tail Latency ($P_{50}$ vs $P_{95}$ vs $P_{99}$)
+
+មធ្យមភាគ (Mean) បំភាន់វិស្វករជានិច្ច៖ ប្រសិនបើ 95% នៃ Requests ចំណាយ `300 ms` (Cached/Simple) និង 5% ចំណាយ `5,000 ms` នោះ Mean គឺ `535 ms` មើលទៅល្អ ប៉ុន្តែ $P_{95}$ គឺ `5,000 ms`! អ្នកប្រើប្រាស់ ១ នាក់ក្នុង ២០ នាក់កំពុងជួបការរាំងស្ទះធ្ងន់ធ្ងរ។
+
+### ៣. Data Flywheel (Feedback Loops)
+
+ការប្រមូល Feedback មាន ២ ប្រភេទ៖
+- **Explicit Feedback**: Thumbs Up/Down, ការជ្រើសរើសមូលហេតុ ("ព័ត៌មានខុស", "ហួសសម័យ", "មិនចំសំណួរ")។
+- **Implicit Feedback**: ការសួរសំណួរដដែលប្តូរពាក្យភ្លាមៗ (Query Reformulation within 30s), ការចុច Copy ចម្លើយ, ឬការចុចលើ Citation Link។
+
+រាល់សប្តាហ៍ ក្រុមវិស្វករប្រមូល Traces ដែលមាន Thumbs-Down ឬ Low Retrieval Score $\rightarrow$ Triage មូលហេតុ (Retrieval Miss vs Hallucination vs Missing Doc) $\rightarrow$ បញ្ចូលទៅក្នុង **Golden Dataset** ដើម្បីការពារកុំឱ្យកើតឡើងម្តងទៀត។
+
+---
+
+## 4. ការពន្យល់តាមជំហានជាមួយរូបភាព (Step-by-Step Visual Explanation)
+
+តាមដានដំណើរការ **End-to-End Trace & Feedback Flywheel**៖
+
+<StepDiagram
+  title="OpenTelemetry Tracing និង Feedback Flywheel"
+  objective="បង្ហាញពីការភ្ជាប់ Spans តាម Trace ID, PII Scrubbing និងការបម្លែង User Feedback ទៅជា Golden Eval Cases។"
+  origin="simulated-toy"
+  nodes={[
+    { id: "trace", label: "1. Trace Spans", sublabel: "Embed → VDB → LLM", x: 16, y: 80, role: "process" },
+    { id: "scrub", label: "2. PII Scrubber", sublabel: "Hash User + Redact", x: 204, y: 80, role: "data" },
+    { id: "fb", label: "3. User Feedback", sublabel: "👍 / 👎 + X-Trace-Id", x: 392, y: 80, role: "query" },
+    { id: "flywheel", label: "4. Golden Update", sublabel: "Triage → CI Eval Set", x: 580, y: 80, role: "output" },
+  ]}
+  edges={[
+    { id: "e1", from: "trace", to: "scrub", label: "telemetry" },
+    { id: "e2", from: "scrub", to: "fb", label: "join trace_id" },
+    { id: "e3", from: "fb", to: "flywheel", label: "curate failures" },
+  ]}
+  steps={[
+    {
+      id: "s1",
+      title: "កត់ត្រា Child Spans នៅគ្រប់ដំណាក់កាល",
+      explanation: "Root trace_id='tr_98a1' វាស់ពេលវេលា embed (28ms), retrieve (44ms, top_score=0.51), generate (610ms, 1420 tokens)។",
+      activeNodeIds: ["trace"],
+      activeEdgeIds: [],
+      formula: "total = 682ms | top1_score = 0.51 (Low!)",
+    },
+    {
+      id: "s2",
+      title: "សម្អាត PII មុនផ្ញើទៅ Log/Trace Store",
+      explanation: "ជំនួស user_id ដោយ One-way HMAC Hash និង Redact Email/Phone ពី Query text មុនរក្សាទុកក្នុង Observability Backend។",
+      activeNodeIds: ["trace", "scrub"],
+      activeEdgeIds: ["e1"],
+      formula: "user_hash = hmac(user_id) | query_clean",
+    },
+    {
+      id: "s3",
+      title: "ភ្ជាប់ Feedback ជាមួយ Trace ID",
+      explanation: "នៅពេលអ្នកប្រើចុច 👎 'ព័ត៌មានមិនត្រឹមត្រូវ' Frontend ផ្ញើ trace_id='tr_98a1' មក Backend ដើម្បីភ្ជាប់ជាមួយ Chunks ដែលប្រើ។",
+      activeNodeIds: ["scrub", "fb"],
+      activeEdgeIds: ["e2"],
+      formula: "feedback(tr_98a1) = THUMBS_DOWN (reason=inaccurate)",
+    },
+    {
+      id: "s4",
+      title: "Triage និងបញ្ចូលក្នុង Golden Dataset",
+      explanation: "វិស្វករពិនិត្យឃើញថា top1_score=0.51 ដោយសារពាក្យបច្ចេកទេសខ្មែរ។ បន្ថែម Synonym/Chunk ថ្មី និងបញ្ចូលករណីនេះក្នុង CI Golden Set។",
+      activeNodeIds: ["fb", "flywheel"],
+      activeEdgeIds: ["e3"],
+      formula: "Golden Set += 1 regression test case",
+    },
+  ]}
+/>
+
+---
+
+## 5. មន្ទីរពិសោធន៍អន្តរកម្ម (Interactive Playground)
+
+សង្កេតមើលការវិភាគ Telemetry ដើម្បីចាប់យក **Tail Latency ($P_{95}$)** និង **Silent Retrieval Drift**：
+
+<AnimatedExplainer
+  title="ការវិភាគ Observability Signals: Mean vs P95 និង Score Drift"
+  objective="មើលពីរបៀបដែល Telemetry Metrics បង្ហាញបញ្ហាលាក់មុខដែល HTTP Status 200 OK មើលមិនឃើញ។"
+  origin="simulated-toy"
+  steps={[
+    {
+      id: "healthy-day",
+      title: "ថ្ងៃទី ១៖ ប្រព័ន្ធមានស្ថិរភាព (Healthy Baseline)",
+      explanation: "Median Top-1 Score = 0.880, P95 TTFT = 0.620s និង Thumbs-Down Rate មានត្រឹម 0.040 (4%)។",
+      formula: "P50=410ms | P95=620ms | Median Top1=0.880",
+      inputPreview: "10,000 traces | Empty Retrieval: 1.2%\nCitation Validity: 99.1%",
+      outputPreview: "Status: HEALTHY ✅ (Thumbs-Down: 4.0%)",
+      visualBars: [
+        { label: "Median Top-1 Score", value: 0.88, highlight: true },
+        { label: "P95 TTFT Ratio (0.62s / 1.0s SLA)", value: 0.62, highlight: false },
+        { label: "Thumbs-Down Rate", value: 0.04, highlight: false },
+      ],
+    },
+    {
+      id: "tail-spike",
+      title: "ថ្ងៃទី ៣៖ Tail Latency Spike (Mean នៅល្អ តែ P95 ហួស SLA)",
+      explanation: "Mean Latency កើនតិចតួច ប៉ុន្តែ P95 ហក់ឡើងដល់ 1.45s (145% នៃ SLA) ដោយសារ Unfiltered queries រត់លើ Index ដែលកំពុង Vacuum។",
+      formula: "Mean=520ms (Looks OK) vs P95=1,450ms (SLA Breach!)",
+      inputPreview: "rag.retrieve P50=45ms | P95=890ms 🚨\nOther spans normal",
+      outputPreview: "Alert: Retrieval P95 Spike! (Check Index Compaction)",
+      visualBars: [
+        { label: "Median Top-1 Score", value: 0.86, highlight: false },
+        { label: "P95 / SLA Budget (Capped at 1.0)", value: 1.0, highlight: true },
+        { label: "Thumbs-Down Rate", value: 0.08, highlight: false },
+      ],
+    },
+    {
+      id: "silent-drift",
+      title: "ថ្ងៃទី ៧៖ Silent Retrieval Drift ក្រោយ Ingestion ថ្មី",
+      explanation: "Latency ល្អឥតខ្ចោះ ប៉ុន្តែ Median Top-1 Score ធ្លាក់មក 0.520 ហើយ Thumbs-Down ឡើងដល់ 28% ដោយសារ PDF Parser ថ្មីខូចអក្សរខ្មែរ។",
+      formula: "Top-1 Score: 0.88 → 0.52 | Empty Retrieval: 1.2% → 19.5%",
+      inputPreview: "HTTP 200: 100% | Latency P95: 590ms\nTop-1 Cosine Median: 0.520 🚨",
+      outputPreview: "Root Cause: Corrupted Khmer Ingestion Batch #42",
+      visualBars: [
+        { label: "Median Top-1 Score (Dropped!)", value: 0.52, highlight: true },
+        { label: "P95 TTFT Ratio (0.59s / 1.0s)", value: 0.59, highlight: false },
+        { label: "Thumbs-Down Rate (Spiked!)", value: 0.28, highlight: true },
+      ],
+    },
+  ]}
+/>
+
+---
+
+## 6. ការពន្យល់តាមគណិតវិទ្យា (Mathematical Explanation)
+
+### ១. ការគណនា Latency Percentiles ($P_q$)
+
+តាងសំណុំ Latency ដែលបានតម្រៀបពីតូចទៅធំ $x_{(1)} \le x_{(2)} \le \dots \le x_{(N)}$។ សម្រាប់ Percentile $p \in (0, 1)$ (ឧ. $p = 0.95$ សម្រាប់ $P_{95}$) ដោយប្រើ Nearest-Rank Method៖
+
+$$
+P_p = x_{(k)}, \qquad k = \lceil p \cdot N \rceil
+$$
+
+ឬប្រើ Linear Interpolation រវាងទីតាំង $r = 1 + p(N - 1)$ សម្រាប់សំណុំទិន្នន័យតូច។ $P_{95}$ មានន័យថា 95% នៃ Requests លឿនជាងឬស្មើ $P_{95}$ ហើយ 5% យឺតជាងតម្លៃនេះ។
+
+### ២. Triage Priority Score សម្រាប់ Feedback Flywheel
+
+ដើម្បីជ្រើសរើសករណីបរាជ័យមកជួសជុលមុនគេ ក្នុងចំណោម Traces រាប់ពាន់ យើងអាចតម្រៀបតាម **Frequency $\times$ Severity**：
+
+$$
+\text{Priority}(c) = \text{ClusterSize}(c) \cdot \left( w_{\text{neg}} \cdot \text{ThumbsDownRate}(c) + w_{\text{empty}} \cdot \text{EmptyRetrievalRate}(c) \right)
+$$
+
+### ភាពស្មុគស្មាញ (Overhead & Storage Complexity)
+
+- **Async Batch Span Export**: ការកត់ត្រា Telemetry ត្រូវផ្ញើតាម Asynchronous Queue/Background Worker ដើម្បីកុំឱ្យបន្ថែម Latency ទៅលើ Critical Path ($O(1)$ per span in memory)។
+- **Sampling**: សម្រាប់ High-QPS ($>1,000$ req/s) អាច Log `100%` នៃ Errors/Thumbs-Down/Slow Traces (Tail-based sampling) និង `5–10%` នៃ Normal Traces ដើម្បីសន្សំ Storage។
+
+---
+
+## 7. ឧទាហរណ៍ Python ដំណើរការបាន (Runnable Python Example)
+
+ស្គ្រីបខាងក្រោមប្រើ **Python Standard Library (`contextlib`, `hashlib`, `math`, `time`, `uuid`)** ដើម្បីបង្កើត **Lightweight RAG Tracer**, គណនា **$P_{50}, P_{95}, P_{99}$**, និងចម្រាញ់ **Feedback Flywheel Triage Queue**។
+
+- **តម្រូវការ**: Python 3.10+
+- **ដំណើរការ**: `python rag_observability_demo.py`
+
+```python
+import hashlib
+import math
+import time
+import uuid
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from typing import Any, Iterator, Sequence
+
+
+@dataclass
+class SpanRecord:
+    name: str
+    duration_ms: float
+    attributes: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class RagTrace:
+    trace_id: str
+    user_hash: str
+    spans: list[SpanRecord] = field(default_factory=list)
+    top1_score: float = 0.0
+    feedback: str | None = None  # "up" | "down" | None
+
+    @property
+    def total_ms(self) -> float:
+        return sum(s.duration_ms for s in self.spans)
+
+
+class TraceCollector:
+    def __init__(self, salt: str = "prod-salt-v1") -> None:
+        self.salt = salt
+        self.traces: dict[str, RagTrace] = {}
+
+    def anonymize_user(self, user_id: str) -> str:
+        return hashlib.sha256(f"{self.salt}:{user_id}".encode()).hexdigest()[:12]
+
+    def start_trace(self, user_id: str) -> RagTrace:
+        tid = f"tr_{uuid.uuid4().hex[:8]}"
+        trace = RagTrace(trace_id=tid, user_hash=self.anonymize_user(user_id))
+        self.traces[tid] = trace
+        return trace
+
+    @contextmanager
+    def span(self, trace: RagTrace, name: str, **attrs: Any) -> Iterator[SpanRecord]:
+        t0 = time.perf_counter()
+        record = SpanRecord(name=name, duration_ms=0.0, attributes=dict(attrs))
+        try:
+            yield record
+        finally:
+            record.duration_ms = (time.perf_counter() - t0) * 1000.0
+            trace.spans.append(record)
+
+
+def percentile(values: Sequence[float], p: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    rank = max(1, math.ceil(p * len(ordered)))
+    return ordered[rank - 1]
+
+
+def triage_failures(traces: Sequence[RagTrace], score_floor: float = 0.65) -> list[RagTrace]:
+    """Surface traces that received thumbs-down OR suffered silent low retrieval scores."""
+    flagged = [
+        t for t in traces if t.feedback == "down" or t.top1_score < score_floor
+    ]
+    flagged.sort(key=lambda t: (t.feedback == "down", -t.top1_score), reverse=True)
+    return flagged
+
+
+if __name__ == "__main__":
+    collector = TraceCollector()
+    sample_latencies_ms = [210, 240, 260, 280, 310, 330, 350, 410, 480, 1420]
+
+    # Simulate one live traced request
+    tr = collector.start_trace("user_sokha_99")
+    with collector.span(tr, "rag.embed", model="bge-m3"):
+        time.sleep(0.005)
+    with collector.span(tr, "rag.retrieve", top_k=5) as sp:
+        time.sleep(0.008)
+        tr.top1_score = 0.51
+        sp.attributes["chunk_ids"] = ["c_12", "c_44"]
+    tr.feedback = "down"
+
+    print(f"Trace {tr.trace_id} | user_hash={tr.user_hash} | total={tr.total_ms:.2f}ms")
+    for s in tr.spans:
+        print(f"  - Span {s.name:<14}: {s.duration_ms:.2f}ms attrs={s.attributes}")
+
+    p50 = percentile(sample_latencies_ms, 0.50)
+    p95 = percentile(sample_latencies_ms, 0.95)
+    p99 = percentile(sample_latencies_ms, 0.99)
+    print(f"\nLatency Percentiles (n={len(sample_latencies_ms)}): P50={p50}ms, P95={p95}ms, P99={p99}ms")
+
+    needs_review = triage_failures(list(collector.traces.values()))
+    print(f"Flywheel Triage Queue: {len(needs_review)} trace(s) flagged for Golden Set review.")
+```
+
+**លទ្ធផលរំពឹងទុក (Expected Output)**៖
+
+```text
+Trace tr_a1b2c3d4 | user_hash=05813bd214d3 | total=13.50ms
+  - Span rag.embed     : 5.20ms attrs={'model': 'bge-m3'}
+  - Span rag.retrieve  : 8.30ms attrs={'top_k': 5, 'chunk_ids': ['c_12', 'c_44']}
+
+Latency Percentiles (n=10): P50=310ms, P95=1420ms, P99=1420ms
+Flywheel Triage Queue: 1 trace(s) flagged for Golden Set review.
+```
+
+*(ចំណាំ៖ `trace_id` និង `duration_ms` ជាក់ស្តែងប្រែប្រួលបន្តិចបន្តួចតាមម៉ាស៊ីននីមួយៗ)*
+
+---
+
+## 8. ការអនុវត្តជាមួយ Library ជាក់ស្តែង (Library Implementation)
+
+ក្នុង Production គេប្រើ **OpenTelemetry (`opentelemetry-api`, `opentelemetry-sdk`)** ឬ **Langfuse / Arize Phoenix (OpenInference)** ដើម្បីប្រមូល Traces និងភ្ជាប់ User Feedback តាម API។
+
+- **តម្រូវការ**: `pip install opentelemetry-api opentelemetry-sdk langfuse`
+- **ប្រភពផ្លូវការ**: [OpenTelemetry Python](https://opentelemetry.io/docs/languages/python/) · [Langfuse Tracing & Scores](https://langfuse.com/docs/tracing)
+
+```python
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor, ConsoleSpanExporter
+
+provider = TracerProvider()
+provider.add_span_processor(BatchSpanProcessor(ConsoleSpanExporter()))
+trace.set_tracer_provider(provider)
+tracer = trace.get_tracer("rag.service")
+
+
+def handle_rag_query(query: str, user_hash: str) -> dict:
+    with tracer.start_as_current_span("rag.request") as root:
+        root.set_attribute("user.hash", user_hash)
+
+        with tracer.start_as_current_span("rag.retrieve") as ret_span:
+            chunks, top_score = retrieve_chunks(query)
+            ret_span.set_attribute("rag.retrieved_count", len(chunks))
+            ret_span.set_attribute("rag.top1_score", top_score)
+            ret_span.set_attribute("rag.chunk_ids", [c.id for c in chunks])
+
+        with tracer.start_as_current_span("rag.generate") as gen_span:
+            answer, usage = call_llm(query, chunks)
+            gen_span.set_attribute("llm.input_tokens", usage["prompt_tokens"])
+            gen_span.set_attribute("llm.output_tokens", usage["completion_tokens"])
+
+        trace_id = format(root.get_span_context().trace_id, "032x")
+        return {"answer": answer, "trace_id": trace_id}
+```
+
+<Callout type="info" title="Troubleshooting Tips">
+  1. ប្រើ **`BatchSpanProcessor`** ជំនួស `SimpleSpanProcessor` ក្នុង Production ជានិច្ច ដើម្បីកុំឱ្យការ Export Trace បង្អាក់ HTTP Response របស់អ្នកប្រើប្រាស់។
+  2. កំណត់ **Retention Policy** (ឧ. ៣០ ថ្ងៃ) និងបិទការ Log Raw Document Body ប្រសិនបើឯកសារមានទិន្នន័យសម្ងាត់ (កត់ត្រាតែ `chunk_id`, `doc_version` និង `score` គឺគ្រប់គ្រាន់សម្រាប់ Debug)។
+</Callout>
+
+---
+
+## 9. លំហាត់អនុវត្តផ្ទាល់ (Hands-on Exercises)
+
+1. **គណនា Percentiles**: មានបញ្ជី Latency (ms) `[120, 150, 180, 200, 210, 220, 250, 300, 900, 1500]`។ គណនា Mean, $P_{50}$ និង $P_{95}$ ដោយប្រើ Nearest-Rank ($\lceil p \cdot N \rceil$)។
+2. **វិភាគ Root Cause ពី Trace**: ក្នុង Trace មួយ `rag.embed = 25ms`, `rag.retrieve = 35ms`, `top1_score = 0.42`, `rag.generate = 500ms`, `answer = "ខ្ញុំមិនអាចរកឃើញព័ត៌មាននេះទេ"` ហើយអ្នកប្រើចុច 👎 ព្រោះឯកសារពិតជាមាន។ តើបញ្ហាស្ថិតនៅ Component ណា?
+3. **រចនា Feedback Payload**: តើ Field ណាខ្លះដែល Frontend គួរផ្ញើមក `POST /api/feedback` នៅពេលអ្នកប្រើចុច Thumbs-Down? (ត្រូវគិតពី Privacy និងភាពងាយស្រួល Debug)។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    **១. គណនា Percentiles ($N = 10$)៖**
+    - $\text{Mean} = (120+150+180+200+210+220+250+300+900+1500) / 10 = 403.0\text{ ms}$
+    - $P_{50}$: $\lceil 0.50 \times 10 \rceil = 5 \implies x_{(5)} = 210\text{ ms}$
+    - $P_{95}$: $\lceil 0.95 \times 10 \rceil = \lceil 9.5 \rceil = 10 \implies x_{(10)} = 1500\text{ ms}$
+
+    **២. វិភាគ Root Cause៖**
+    - Generator ធ្វើត្រូវហើយ (Abstention ដោយមិនប្រឌិត ព្រោះ Context មិនពាក់ព័ន្ធ)។
+    - បញ្ហាស្ថិតនៅ **Retrieval / Chunking / Ingestion** (`top1_score = 0.42` ទាបខ្លាំង)។ ត្រូវពិនិត្យមើល Chunk នៃឯកសារគោលដៅថាត្រូវបាន Index ហើយឬនៅ ឬប្រើ Hybrid BM25 បន្ថែម។
+
+    **៣. Feedback Payload ដែលមានសុវត្ថិភាព៖**
+    ```json
+    {
+      "trace_id": "tr_98a1c2...",
+      "rating": -1,
+      "reason_category": "missing_info",
+      "optional_comment_redacted": "Missing 2025 pricing tier"
+    }
+    ```
+    មិនត្រូវផ្ញើ `user_email`, `raw_chunks` ឬ `auth_token` មកក្នុង Feedback body ទេ ព្រោះ Backend អាច Join តាម `trace_id` បានស្រាប់។
+  </Accordion>
+</Accordions>
+
+---
+
+## 10. សំណួរវាយតម្លៃ និងសំណួរសម្ភាសន៍ (Quiz & Interview Questions)
+
+<InteractiveQuiz
+  lessonId="10-production-rag/observability-tracing-and-feedback"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជាការតាមដាន Median (P50) និង Mean Latency តែមួយមុខមិនគ្រប់គ្រាន់សម្រាប់ Production RAG?",
+      options: [
+        "Mean ងាយស្រួលលាក់បាំង Tail Latency (P95/P99) ដែលប៉ះពាល់ដល់អ្នកប្រើប្រាស់ 5% ដែលជួបការរង់ចាំយូរខ្លាំង",
+        "P50 មិនអាចគណនាលើលេខមិល្លីវិនាទីបានទេ",
+        "OpenTelemetry គាំទ្រតែ P99 ប៉ុណ្ណោះ",
+        "Mean តែងតែធំជាង P99"
+      ],
+      correctIndex: 0,
+      explanation: "Tail Latency (P95/P99) បង្ហាញបទពិសោធន៍អាក្រក់បំផុតដែលអ្នកប្រើប្រាស់ពិតប្រាកដជួបប្រទះ (ឧ. ពេល HNSW index compaction ឬ Multi-hop retries)។"
+    },
+    {
+      id: "q2",
+      prompt: "តើ Signal ណាមួយក្នុង Retrieval Telemetry អាចជួយចាប់ Silent Failure ទាន់ពេល ទោះបី HTTP Status ទាំងអស់ 200 OK ក៏ដោយ?",
+      options: [
+        "Disk Free Space របស់ Frontend",
+        "ការធ្លាក់ចុះភ្លាមៗនៃ Median Top-1 Similarity Score និងការកើនឡើងនៃ Empty Retrieval Rate",
+        "ចំនួន CSS classes ក្នុង UI",
+        "ចំនួន Git commits ប្រចាំថ្ងៃ"
+      ],
+      correctIndex: 1,
+      explanation: "នៅពេល Ingestion pipeline ខូច Encoding ឬ Model mismatch កើតឡើង API នៅតែឆ្លើយ 200 OK ប៉ុន្តែ Top-1 Similarity Scores នឹងធ្លាក់ចុះ និង Empty Retrieval Rate កើនឡើងភ្លាមៗ។"
+    },
+    {
+      id: "q3",
+      prompt: "តើវិធីល្អបំផុតដើម្បីបម្លែង User Thumbs-Down ទៅជាការកែលម្អប្រព័ន្ធ RAG ជាបន្តបន្ទាប់គឺជាអ្វី?",
+      options: [
+        "លុបគណនីអ្នកប្រើដែលចុច Thumbs-Down",
+        "បង្កើន temperature របស់ LLM ដល់ 1.5",
+        "ប្រើ Data Flywheel៖ ភ្ជាប់ Thumbs-Down តាម trace_id, Triage មូលហេតុ (Retrieval vs Generation) និងបន្ថែមជា Regression Test Case ក្នុង Golden Dataset",
+        "បិទប៊ូតុង Feedback ក្នុង UI"
+      ],
+      correctIndex: 2,
+      explanation: "Data Flywheel បម្លែង Production failures ទៅជា Permanent Golden Test Cases ដូច្នេះរាល់ការជួសជុលត្រូវបានការពារដោយ CI Regression Gate ជារៀងរហូត។"
+    }
+  ]}
+/>
+
+### សំណួរសម្ភាសន៍វិស្វករ RAG (Interview Questions)
+
+<Accordions>
+  <Accordion title="១. ប្រសិនបើប្រព័ន្ធ RAG របស់អ្នកមាន QPS ខ្ពស់ ហើយអ្នកមិនអាចប្រើ LLM Judge លើគ្រប់ Production Request បានទេ តើអ្នកតាមដានគុណភាព Online យ៉ាងដូចម្តេច?">
+    ប្រើ **Tiered Online Monitoring**៖ (១) កត់ត្រា Deterministic Signals 100% (Top-1/Top-5 scores, Citation validity, Empty retrieval rate, Abstention rate, Latency), (២) រត់ Async LLM Faithfulness Judge លើ **Sample 2–5%** នៃ Traffic + **100%** នៃករណី Thumbs-Down ឬ Low Retrieval Score (Tail-based sampling) ដើម្បីសន្សំថ្លៃដើម។
+  </Accordion>
+  <Accordion title="២. តើអ្នករក្សាតុល្យភាពរវាង Debuggability និង Data Privacy (GDPR/SOC2) ក្នុង RAG Tracing យ៉ាងដូចម្តេច?">
+    (១) Hash user identifiers ដោយ One-way HMAC + Salt, (២) Run PII Redactor មុន Trace Export, (៣) រក្សា `chunk_id` + `doc_version` ជំនួសឱ្យការ Duplicate ឯកសារសម្ងាត់ពេញលេញចូលក្នុង Third-party Observability SaaS, និង (៤) កំណត់ Role-based access + Short retention TTL លើ Trace logs។
+  </Accordion>
+</Accordions>
+
+---
+
+## 11. សេចក្តីសង្ខេប (Summary)
+
+- ប្រើ **OpenTelemetry Spans** (`embed`, `retrieve`, `rerank`, `generate`) ភ្ជាប់ជាមួយ `trace_id` ដើម្បីចង្អុលបង្ហាញ Bottleneck ភ្លាមៗ។
+- តាមដាន **$P_{95}/P_{99}$ Tail Latency** និង **Retrieval Score Drift** ដើម្បីរក Silent Failures។
+- អនុវត្ត **Zero Raw PII Logging** (HMAC user hash + Redaction + Chunk ID references)។
+- បិទរង្វង់ដោយ **Data Flywheel** ពី User Feedback ទៅកាន់ Golden Dataset និង CI Regression Gate។

@@ -1,0 +1,11 @@
+{
+  "title": "07. Advanced RAG Techniques",
+  "collapsible": true,
+  "defaultOpen": false,
+  "pages": [
+    "query-rewriting-and-hyde",
+    "hybrid-search-and-rrf",
+    "reranking-and-context-compression",
+    "graph-rag-and-structured-retrieval"
+  ]
+}

@@ -1,0 +1,412 @@
+---
+title: "Multimodal RAG: Vision Encoders & ColPali"
+description: "Multimodal RAG: ការប្រៀបធៀប Image-Captioning Pipeline ទល់នឹង Visual Late-Interaction Retrieval (ColPali) និង VLM Grounding"
+---
+
+<LessonProgress
+  lessonId="12-advanced-ai-specialization/multimodal-rag-images-and-tables"
+  lessonTitle="Module 12 · Lesson 1: Multimodal RAG: Vision Encoders & ColPali"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- ពន្យល់មូលហេតុដែល Text-only PDF Parsers និង OCR បរាជ័យលើតារាងស្មុគស្មាញ គំនូសតាង (Charts) ដ្យាក្រាម និងស្លាយបច្ចេកទេស។
+- ប្រៀបធៀបស្ថាបត្យកម្ម **Image-Captioning Pipeline**, **Dual-Encoder (CLIP/SigLIP)** និង **Late-Interaction Visual Retrieval (ColPali / MaxSim)**។
+- គណនា **Multi-Vector MaxSim Score** រវាង Query Token Embeddings និង Image Patch Embeddings។
+- រចនា Prompt បញ្ជូនទំព័រ PDF ជា High-Resolution Image ទៅកាន់ **Vision-Language Model (VLM)** សម្រាប់ Multimodal Grounding និង Citations។
+
+---
+
+## 2. បញ្ហា និងការប្រៀបធៀបក្នុងជីវិតពិត (Problem & Real-World Analogy)
+
+### បញ្ហា៖ ឯកសារពិតមិនមែនមានតែអក្សរសុទ្ធទេ
+
+នៅក្នុងក្រុមហ៊ុន របាយការណ៍ហិរញ្ញវត្ថុ សៀវភៅណែនាំម៉ាស៊ីន និងស្លាយបច្ចេកទេសពោរពេញដោយ៖
+- តារាងមាន Merged Cells និងលេខតូចៗឆ្លងជួរឈរ។
+- គំនូសតាង Bar/Line Charts ដែលអត្ថន័យស្ថិតនៅលើកម្ពស់បង្គោល និងពណ៌ Legend មិនមែនជាអត្ថបទទេ។
+- ឯកសារ Scan ជាភាសាខ្មែរមានត្រាឬហត្ថលេខាត្រួតលើអក្សរ។
+
+ប្រសិនបើអ្នកប្រើ OCR + Text Chunking ធម្មតា រចនាសម្ព័ន្ធតារាងនឹងរលាយបាត់ ហើយគំនូសតាងក្លាយជាទទេស្អាត (Zero Recall)។
+
+### ការប្រៀបធៀប៖ ការបើកមើលទំព័រសៀវភៅដោយភ្នែកផ្ទាល់ (Visual Skimming vs Blind Transcription)
+
+**Image-Captioning Pipeline** ប្រៀបដូចជាឱ្យអ្នកជំនួយការម្នាក់សង្ខេបរូបភាពគ្រប់ទំព័រជាកំណត់ហេតុអក្សរជាមុន ប៉ុន្តែបើអ្នកសួរលម្អិតពីលេខតូចមួយនៅជ្រុងតារាង ដែលគេភ្លេចកត់ អ្នកនឹងរកមិនឃើញឡើយ។ ចំណែក **ColPali** ប្រៀបដូចជាការបំបែកទំព័រ PDF នីមួយៗជា **ក្រឡាចត្រង្គរូបភាព (Visual Patches)** ហើយផ្គូផ្គងពាក្យក្នុងសំណួររបស់អ្នកទៅនឹងក្រឡាជាក់លាក់លើទំព័រនោះដោយផ្ទាល់។
+
+---
+
+## 3. ទ្រឹស្តី (Theory)
+
+### ១. វិធីសាស្ត្រ ៣ ជំនាន់ក្នុង Multimodal RAG
+
+1. **OCR + Caption-to-Text Pipeline**: ប្រើ VLM សរសេរ Caption ពណ៌នារូបភាព/តារាងទុកមុន រួច Embed ជាអត្ថបទធម្មតា។ *គុណវិបត្តិ*: បាត់បង់ព័ត៌មានលម្អិតដែល Caption មិនបានរៀបរាប់ និងចំណាយ VLM Token ថ្លៃពេល Ingestion។
+2. **Single-Vector CLIP / SigLIP**: បង្ហាប់រូបភាព ១ ទំព័រពេញទៅជា ១ វ៉ិចទ័រ (1D vector)។ *គុណវិបត្តិ*: បាត់បង់ភាពច្បាស់លាស់លើអក្សរតូចៗក្នុងទំព័រ PDF (Information Bottleneck)។
+3. **ColPali (PaliGemma + ColBERT Late Interaction)**: បម្លែងទំព័រ PDF ជា Image ទៅជា **Grid នៃ Patch Embeddings** (ឧ. $32 \times 32 = 1,024$ visual tokens ក្នុង 1 ទំព័រ) ដោយគ្មាន OCR។ ពេល Query ចូលមក ប្រើ **MaxSim** ផ្គូផ្គងគ្រប់ Query Text Token ទៅនឹង Patch ដែលត្រូវគ្នាបំផុត។
+
+### ២. ColPali Indexing & VLM Generation
+
+- **Offline Indexing**: Render PDF page $\to$ Image (144 DPI) $\to$ Vision-Language Backbone $\to$ Multi-Vector Matrix $P \in \mathbb{R}^{N_p \times d}$ (ទំហំ $d=128$ ក្នុង 1 patch)។
+- **Online Retrieval**: Query $q$ បម្លែងជា $Q \in \mathbb{R}^{N_q \times d}$ រួចគណនា MaxSim និងទាញ Top-K **ទំព័រ PDF ដើម (PNG/JPEG)**។
+- **VLM Grounding**: បញ្ជូនរូបភាពទំព័រ PDF ទាំង Top-K នោះផ្ទាល់ទៅឱ្យ Multimodal LLM (ដូចជា GPT-4o, Gemini, Claude ឬ Qwen2.5-VL) ដើម្បីអានតារាង/ក្រាប និងឆ្លើយភ្ជាប់ `[Page N]` Citation។
+
+<Callout type="warn" title="បញ្ហា Storage Footprint របស់ ColPali">
+  ដោយសារ 1 ទំព័ររក្សាទុក $\approx 1,024$ vectors (128-dim) ទំហំ Memory របស់ ColPali ធំជាង Single-Vector RAG ប្រមាណ $20\times$ ទៅ $50\times$។ ក្នុង Production គេប្រើ **Binary Quantization** (បង្រួម 32-bit float មក 1-bit per dim) ឬ **Pooled Multi-Vector** ដើម្បីកាត់ Memory រហូតដល់ $32\times$ ដោយបាត់បង់ Recall តិចតួចបំផុត។
+</Callout>
+
+---
+
+## 4. ការពន្យល់តាមជំហានជាមួយរូបភាព (Step-by-Step Visual Explanation)
+
+<StepDiagram
+  title="ColPali Visual Retrieval & VLM Grounding Pipeline"
+  objective="បង្ហាញលំហូរ ៤ ដំណាក់កាលពីទំព័រ PDF រហូតដល់ Late-Interaction MaxSim និង VLM Citation។"
+  origin="simulated-toy"
+  nodes={[
+    { id: "render", label: "1. PDF → Image", sublabel: "Patch Grid (32×32)", x: 16, y: 80, role: "query" },
+    { id: "vlm_enc", label: "2. Vision Encoder", sublabel: "Patch Embeddings P", x: 204, y: 80, role: "process" },
+    { id: "maxsim", label: "3. MaxSim Scorer", sublabel: "Token × Patch Match", x: 392, y: 80, role: "data" },
+    { id: "vlm_gen", label: "4. VLM Generator", sublabel: "Read Page + Cite", x: 580, y: 80, role: "output" },
+  ]}
+  edges={[
+    { id: "e1", from: "render", to: "vlm_enc", label: "page patches" },
+    { id: "e2", from: "vlm_enc", to: "maxsim", label: "multi-vectors" },
+    { id: "e3", from: "maxsim", to: "vlm_gen", label: "top-k pages" },
+  ]}
+  steps={[
+    {
+      id: "s1",
+      title: "Render ទំព័រ PDF ជារូបភាព និងបំបែក Patches",
+      explanation: "ជំនួសឱ្យការប្រើ OCR កាត់អត្ថបទ ទំព័រ PDF នីមួយៗត្រូវ Render ជារូបភាព ហើយចែកជាក្រឡា Patch Grid ដើម្បីរក្សារចនាសម្ព័ន្ធតារាង និងក្រាបទាំងមូល។",
+      activeNodeIds: ["render"],
+      activeEdgeIds: [],
+      formula: "Page(PDF) → Image → N_p = 1,024 visual patches",
+    },
+    {
+      id: "s2",
+      title: "បម្លែង Patches ទៅជា Multi-Vector Index",
+      explanation: "Vision-Language Encoder បង្កើតវ៉ិចទ័រ 128-dim សម្រាប់រាល់ Patch ដោយរក្សាទុក Semantic ទាំងអក្សរ តួលេខ និងទីតាំងលើទំព័រ។",
+      activeNodeIds: ["render", "vlm_enc"],
+      activeEdgeIds: ["e1"],
+      formula: "P_doc ∈ ℝ^(N_p × 128) (normalized)",
+    },
+    {
+      id: "s3",
+      title: "គណនា Late-Interaction MaxSim",
+      explanation: "សម្រាប់រាល់ Query Token (ឧ. 'Q4', 'Revenue', 'Chart') ប្រព័ន្ធរក Patch ដែលមាន Dot Product ខ្ពស់បំផុតលើទំព័រ រួចបូកបញ្ចូលគ្នា។",
+      activeNodeIds: ["vlm_enc", "maxsim"],
+      activeEdgeIds: ["e2"],
+      formula: "Score(q, d) = ∑_{i} max_{j} (q_i · p_j)",
+    },
+    {
+      id: "s4",
+      title: "បញ្ជូន Top-K Page Images ទៅ VLM",
+      explanation: "Top-K ទំព័រដើមត្រូវបញ្ជូនផ្ទាល់ទៅកាន់ Vision-Language Model ដើម្បីអានតួលេខពិតពីតារាង និងឆ្លើយភ្ជាប់ប្រភពទំព័រ។",
+      activeNodeIds: ["maxsim", "vlm_gen"],
+      activeEdgeIds: ["e3"],
+      formula: "Answer = VLM(query, [Page_4_img, Page_11_img])",
+    },
+  ]}
+/>
+
+---
+
+## 5. មន្ទីរពិសោធន៍អន្តរកម្ម (Interactive Playground)
+
+តាមដានការគណនា **ColPali Late-Interaction MaxSim** តាមជំហានខាងក្រោម រវាងសំណួរ `"Q4 revenue chart"` (Query Tokens: `Q4`, `revenue`, `chart`) និងទំព័រ PDF ២ សន្លឹក (`Page 3: Revenue Bar Chart` ទល់នឹង `Page 7: HR Leave Policy`)៖
+
+<AnimatedExplainer
+  title="ការគណនា ColPali Late-Interaction MaxSim តាមជំហាន"
+  objective="មើលរបៀបដែល Query Token នីមួយៗស្វែងរក Visual Patch ដែលដូចបំផុតលើទំព័រ PDF រួចបូកបញ្ចូលគ្នា។"
+  origin="exact-math"
+  steps={[
+    {
+      id: "m1",
+      title: "Step 1: Tokenize Query ជា 3 Query Vectors",
+      explanation: "សំណួរត្រូវបានបម្លែងជា 3 unit-normalized vectors: q₁ ('Q4'), q₂ ('revenue'), q₃ ('chart')។",
+      formula: "Q = [q₁('Q4'), q₂('revenue'), q₃('chart')] ∈ ℝ^(3 × d)",
+      inputPreview: "Query: 'Q4 revenue chart'",
+      outputPreview: "N_q = 3 query tokens ready for patch matching",
+    },
+    {
+      id: "m2",
+      title: "Step 2: វាយតម្លៃ Query Tokens លើ Page 3 (Financial Chart)",
+      explanation: "Page 3 មាន Patches សម្រាប់ក្បាលតារាង, Q4 label និងក្រាប Bar։ Token នីមួយៗរកបាន Patch ដែលមាន Cosine/Dot ខ្ពស់ (0.91, 0.88, 0.94)។",
+      formula: "max_j(q₁·p_j)=0.91, max_j(q₂·p_j)=0.88, max_j(q₃·p_j)=0.94",
+      inputPreview: "Page 3 patches (chart + Q4 numbers)",
+      outputPreview: "MaxSim(Q, Page 3) = 0.91 + 0.88 + 0.94 = 2.73",
+      visualBars: [
+        { label: "Token 'Q4' best patch", value: 0.91, highlight: true },
+        { label: "Token 'revenue' best patch", value: 0.88, highlight: true },
+        { label: "Token 'chart' best patch", value: 0.94, highlight: true },
+      ],
+    },
+    {
+      id: "m3",
+      title: "Step 3: វាយតម្លៃ Query Tokens លើ Page 7 (HR Policy)",
+      explanation: "Page 7 ជាអត្ថបទ HR គ្មានតួលេខ Q4 ឬ Bar Chart ទេ ដូច្នេះ Max Sim នៃ Token នីមួយៗទាប (0.18, 0.22, 0.14)។",
+      formula: "max_j(q₁·p_j)=0.18, max_j(q₂·p_j)=0.22, max_j(q₃·p_j)=0.14",
+      inputPreview: "Page 7 patches (plain HR text)",
+      outputPreview: "MaxSim(Q, Page 7) = 0.18 + 0.22 + 0.14 = 0.54",
+      visualBars: [
+        { label: "Page 3 (MaxSim=2.73)", value: 0.91, highlight: true },
+        { label: "Page 7 (MaxSim=0.54)", value: 0.18, highlight: false },
+      ],
+    },
+    {
+      id: "m4",
+      title: "Step 4: ជ្រើស Page 3 បញ្ជូនទៅ VLM Vision Grounding",
+      explanation: "Page 3 ឈ្នះដាច់ (2.73 ទល់នឹង 0.54)។ រូបភាព Page 3 ត្រូវបញ្ជូនទៅ VLM ដើម្បីអានតម្លៃបង្គោល Q4 ដោយមិនបាច់ OCR!",
+      formula: "Winner: Page 3 (2.73) → VLM reads exact Q4 value = $14.2M",
+      inputPreview: "Top-1 Image: Page 3",
+      outputPreview: "Grounded Answer: 'Q4 revenue reached $14.2M [Page 3].'",
+      visualBars: [
+        { label: "Page 3 Score", value: 1.0, highlight: true },
+        { label: "Page 7 Score", value: 0.2, highlight: false },
+      ],
+    },
+  ]}
+/>
+
+---
+
+## 6. ការពន្យល់តាមគណិតវិទ្យា (Mathematical Explanation)
+
+### ១. រូបមន្ត Late-Interaction MaxSim (ColPali / ColBERT)
+
+តាង $Q = [\mathbf{q}_1, \dots, \mathbf{q}_m] \in \mathbb{R}^{m \times d}$ ជាវ៉ិចទ័រនៃ Query Tokens និង $P = [\mathbf{p}_1, \dots, \mathbf{p}_n] \in \mathbb{R}^{n \times d}$ ជាវ៉ិចទ័រនៃ Visual Patches របស់ទំព័រឯកសារ $D$ (ដែលគ្រប់វ៉ិចទ័រត្រូវបាន L2-normalized)៖
+
+$$
+\text{MaxSim}(Q, D) = \sum_{i=1}^{m} \max_{j \in \{1,\dots,n\}} \left(\mathbf{q}_i^\top \mathbf{p}_j\right)
+$$
+
+សង្កេតឃើញថា Query Token នីមួយៗ $\mathbf{q}_i$ ផ្គូផ្គងតែជាមួយ **Patch ល្អបំផុតតែមួយ** លើទំព័រ (មិនមែនបង្ហាប់ទំព័រទាំងមូលជាមធ្យមទេ) ដែលអនុញ្ញាតឱ្យរកឃើញតួលេខ ឬ Legend តូចមួយនៅជ្រុងតារាងបានយ៉ាងច្បាស់។
+
+### ២. Binary Quantization Compression Ratio
+
+ប្រសិនបើ Vector ១ មាន $d = 128$ វិមាត្រជា `float32` (4 bytes per dim) និងទំព័រ ១ មាន $n = 1024$ patches៖
+- **Uncompressed**: $1024 \times 128 \times 4\text{ bytes} = 524,288\text{ bytes} \approx 512\text{ KB/page}$។
+- **Binary (1-bit per dim)**: $1024 \times \frac{128}{8}\text{ bytes} = 16,384\text{ bytes} = 16\text{ KB/page}$ (កាត់ទំហំ RAM **32×** ហើយគណនា Hamming Distance ដោយ `XOR + POPCNT` លឿនខ្លាំង)។
+
+### ៣. ភាពស្មុគស្មាញ (Complexity)
+
+- **Exact MaxSim** រវាង 1 Query និង 1 Page: $O(m \cdot n \cdot d)$។
+- សម្រាប់ Corpus ធំ ($N$ pages) គេប្រើ Quantized Candidate Filtering (ឬ Inverted Patch Index ដូច PLAID) ដើម្បីចម្រោះ Top-100 pages មុនគណនា Exact `float16` MaxSim។
+
+---
+
+## 7. ឧទាហរណ៍ Python ដំណើរការបាន (Runnable Python Example)
+
+កូដខាងក្រោមប្រើ **Python 3.10+ Standard Library (`math`)** ដើម្បីគណនា **Multi-Vector MaxSim** លើ Synthetic Visual Patches សម្រាប់ទំព័រ PDF ៣ សន្លឹក និងប្រៀបធៀបជាមួយ Naive Mean-Pooling (Single Vector)：
+
+- **តម្រូវការ (Requirements)**: Python 3.10+
+- **ពាក្យបញ្ជាដំណើរការ**: `python colpali_maxsim_demo.py`
+
+```python
+import math
+from typing import Dict, List, Sequence
+
+
+def normalize(v: Sequence[float]) -> List[float]:
+    norm = math.sqrt(sum(x * x for x in v))
+    if norm == 0.0:
+        raise ValueError("Zero vector cannot be normalized")
+    return [x / norm for x in v]
+
+
+def dot(a: Sequence[float], b: Sequence[float]) -> float:
+    return sum(x * y for x, y in zip(a, b))
+
+
+def maxsim_score(
+    query_tokens: Sequence[Sequence[float]],
+    page_patches: Sequence[Sequence[float]],
+) -> float:
+    total = 0.0
+    for q_vec in query_tokens:
+        best_patch = max(dot(q_vec, p_vec) for p_vec in page_patches)
+        total += best_patch
+    return total
+
+
+def mean_pool_score(
+    query_tokens: Sequence[Sequence[float]],
+    page_patches: Sequence[Sequence[float]],
+) -> float:
+    dim = len(query_tokens[0])
+    q_mean = normalize([sum(q[i] for q in query_tokens) / len(query_tokens) for i in range(dim)])
+    p_mean = normalize([sum(p[i] for p in page_patches) / len(page_patches) for i in range(dim)])
+    return dot(q_mean, p_mean)
+
+
+if __name__ == "__main__":
+    # Toy 3D latent features: [Financial_Num, Visual_Chart, HR_Text]
+    query_tokens = [
+        normalize([0.95, 0.10, 0.05]),  # "Q4"
+        normalize([0.15, 0.96, 0.05]),  # "chart"
+    ]
+
+    pages: Dict[str, List[List[float]]] = {
+        "Page 3 (Dense Report + Small Q4 Chart)": [
+            normalize([0.05, 0.05, 0.98]),  # header text patch
+            normalize([0.05, 0.05, 0.97]),  # narrative text patch
+            normalize([0.96, 0.08, 0.02]),  # small Q4 table cell patch
+            normalize([0.12, 0.97, 0.02]),  # small chart patch
+        ],
+        "Page 7 (Pure HR Policy)": [
+            normalize([0.05, 0.05, 0.99]),
+            normalize([0.08, 0.04, 0.98]),
+            normalize([0.04, 0.06, 0.99]),
+            normalize([0.10, 0.05, 0.97]),
+        ],
+    }
+
+    print("=== Late-Interaction MaxSim vs Single-Vector Mean Pooling ===")
+    for name, patches in pages.items():
+        ms = maxsim_score(query_tokens, patches)
+        mp = mean_pool_score(query_tokens, patches)
+        print(f"{name:<38} | MaxSim={ms:.3f} | MeanPool={mp:.3f}")
+```
+
+**លទ្ធផលរំពឹងទុក (Expected Output)**៖
+
+```text
+=== Late-Interaction MaxSim vs Single-Vector Mean Pooling ===
+Page 3 (Dense Report + Small Q4 Chart) | MaxSim=1.998 | MeanPool=0.689
+Page 7 (Pure HR Policy)                | MaxSim=0.276 | MeanPool=0.150
+```
+
+សង្កេតឃើញថា ទោះ Page 3 មាន Patches អត្ថបទទូទៅ ៥០% ជា Noise ក៏ដោយ ក៏ **MaxSim** ទាញពិន្ទុខ្ពស់ដាច់ (`1.998`) ខណៈ Single-Vector Mean Pooling ត្រូវរលាយចុះមក `0.689`!
+
+---
+
+## 8. ការអនុវត្តជាមួយ Library ជាក់ស្តែង (Library Implementation)
+
+នៅក្នុង Production យើងប្រើ `colpali-engine` (ឬ `byaldi` + Qdrant Multi-Vector Collection) ដើម្បី Index PDF ជារូបភាព ហើយបញ្ជូន Top-K ទំព័រទៅ VLM API។
+
+- **តម្រូវការ**: `pip install colpali-engine pdf2image qdrant-client`
+- **ប្រភពផ្លូវការ**: [ColPali Paper (Faysse et al., 2024)](https://arxiv.org/abs/2407.01449) · [Qdrant Multi-Vector Docs](https://qdrant.tech/documentation/concepts/vectors/#multivectors)
+
+```python
+import base64
+from pathlib import Path
+
+
+def build_vlm_grounding_payload(query: str, retrieved_page_paths: list[Path]) -> list[dict]:
+    """Builds a multimodal message payload passing retrieved PDF page images to a VLM."""
+    content: list[dict] = [
+        {
+            "type": "text",
+            "text": (
+                "Answer ONLY from the attached document page images. "
+                "Cite exact page labels like [Page 3]. If unreadable or missing, say so.\n"
+                f"Question: {query}"
+            ),
+        }
+    ]
+    for idx, img_path in enumerate(retrieved_page_paths, start=1):
+        b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
+        content.append(
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:image/png;base64,{b64}", "detail": "high"},
+            }
+        )
+    return [{"role": "user", "content": content}]
+```
+
+<Callout type="info" title="Troubleshooting Tips">
+  1. ប្រសិនបើ VLM អានលេខតូចៗក្នុងតារាង PDF ខុស សូមពិនិត្យ `detail="high"` និង Render PDF នៅយ៉ាងតិច `144–200 DPI` (កុំបង្រួមរូបភាពឱ្យតូចពេក)។
+  2. សម្រាប់ឯកសារ ១០,០០០+ ទំព័រ ត្រូវប្រើ **Binary Quantization** ក្នុង Qdrant Multi-Vector Index ដើម្បីទទួលបាន Stage-1 Retrieval លឿន រួច Rescore Top-20 ដោយ Exact `float16` MaxSim។
+</Callout>
+
+---
+
+## 9. លំហាត់អនុវត្តផ្ទាល់ (Hands-on Exercises)
+
+1. **គណនា Storage Footprint**: ប្រសិនបើអ្នក Index PDF ចំនួន `5,000` ទំព័រដោយប្រើ ColPali ($1,024$ patches/page, $d = 128$) តើទំហំ Memory សុទ្ធរបស់ Multi-Vectors គឺប៉ុន្មាន MB ក្រោម `float32` (4 bytes) ទល់នឹង `Binary Quantization` (1-bit)?
+2. **គណនា MaxSim ដោយដៃ**: ឧបមា Query មាន 2 Tokens $[q_1, q_2]$ និងទំព័រមាន 3 Patches $[p_1, p_2, p_3]$។ ប្រសិនបើ Dot Products គឺ $q_1 \cdot [p_1, p_2, p_3] = [0.2, 0.85, 0.4]$ និង $q_2 \cdot [p_1, p_2, p_3] = [0.9, 0.1, 0.3]$ តើ $\text{MaxSim}(Q, D)$ ស្មើប៉ុន្មាន?
+3. **ជ្រើសរើស Pipeline**: តើករណីណាគួរប្រើ Text Hybrid RAG និងករណីណាគួរប្រើ ColPali + VLM?
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    **១. ការគណនា Storage Footprint៖**
+    - Total vectors = $5,000 \times 1,024 = 5,120,000$ vectors។
+    - **Float32**: $5,120,000 \times 128 \times 4\text{ bytes} = 2,621,440,000\text{ bytes} = 2,500\text{ MiB} \approx 2.62\text{ GB}$។
+    - **Binary Quantization**: $5,120,000 \times (128 / 8)\text{ bytes} = 81,920,000\text{ bytes} \approx 78.1\text{ MiB}$ (កាត់ចុះ 32×)។
+
+    **២. ការគណនា MaxSim៖**
+    - $\max(0.2, 0.85, 0.4) = 0.85$
+    - $\max(0.9, 0.1, 0.3) = 0.90$
+    - $\text{MaxSim}(Q, D) = 0.85 + 0.90 = 1.75$។
+
+    **៣. Pipeline Selection：**
+    - ប្រើ **Text Hybrid RAG** សម្រាប់ឯកសារអត្ថបទសុទ្ធ (Policies, Wikis, Code) ព្រោះថោក និងលឿនបំផុត។
+    - ប្រើ **ColPali + VLM** (ឬ Hybrid Routing) សម្រាប់ PDF មានតារាងស្មុគស្មាញ គំនូសតាង ស្លាយ ឬ Scanned Docs ដែល OCR បរាជ័យ។
+  </Accordion>
+</Accordions>
+
+---
+
+## 10. សំណួរវាយតម្លៃ និងសំណួរសម្ភាសន៍ (Quiz & Interview Questions)
+
+<InteractiveQuiz
+  lessonId="12-advanced-ai-specialization/multimodal-rag-images-and-tables"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជា ColPali (Multi-Vector MaxSim) ឈ្នះ Single-Vector CLIP/SigLIP នៅពេលស្វែងរកលើទំព័រ PDF ដែលមានតារាងតូចៗ និងអក្សរច្រើន?",
+      options: [
+        "ព្រោះ CLIP បង្ហាប់ទំព័រទាំងមូលចូលវ៉ិចទ័រ ១ ធ្វើឱ្យបាត់បង់ព័ត៌មានលម្អិត ខណៈ ColPali រក្សាវ៉ិចទ័រសម្រាប់គ្រប់ Patch ដើម្បីផ្គូផ្គងតាម Token",
+        "ព្រោះ ColPali ប្រើ Tesseract OCR មុនពេល Embed",
+        "ព្រោះ ColPali មិនប្រើ Neural Network ទេ",
+        "ព្រោះ CLIP មិនគាំទ្ររូបភាព PNG ទេ"
+      ],
+      correctIndex: 0,
+      explanation: "Single-vector pooling ធ្វើឱ្យព័ត៌មានលម្អិតតូចៗត្រូវរលាយក្នុងទិសដៅមធ្យម។ Late-interaction MaxSim រក្សា Patch-level embeddings រាប់ពាន់ក្នុង ១ ទំព័រ ដូច្នេះ Query Token អាចចាប់ជ្រុងជាក់លាក់នៃទំព័របាន។"
+    },
+    {
+      id: "q2",
+      prompt: "ក្នុងស្ថាបត្យកម្ម ColPali តើអ្វីជាតួនាទីរបស់ VLM (ដូចជា GPT-4o / Gemini / Qwen-VL) នៅដំណាក់កាល Generation?",
+      options: [
+        "បង្កើត Image ថ្មីជំនួស PDF ដើម",
+        "អានរូបភាពទំព័រ PDF Top-K ដោយផ្ទាល់ដើម្បីស្រង់តួលេខពីតារាង និងក្រាប រួចឆ្លើយភ្ជាប់ Citation",
+        "បំប្លែង Binary Quantization ទៅជា Float32",
+        "លុប ACL metadata ចេញពី Vector DB"
+      ],
+      correctIndex: 1,
+      explanation: "ColPali ធ្វើหน้าที่ Retrieval ទាញយកទំព័រ PDF (Images) ដែលពាក់ព័ន្ធបំផុត រួចបញ្ជូនរូបភាពទាំងនោះទៅ VLM អានដោយផ្ទាល់ដើម្បីបង្កើតចម្លើយត្រឹមត្រូវ។"
+    },
+    {
+      id: "q3",
+      prompt: "ប្រសិនបើសំណួរមាន 3 Tokens ហើយទទួលបាន Maximum Patch Dot Products ស្មើ [0.80, 0.70, 0.90] លើ Page A តើពិន្ទុ MaxSim(Q, Page A) ស្មើប៉ុន្មាន?",
+      options: [
+        "0.80",
+        "0.90",
+        "2.40",
+        "0.504"
+      ],
+      correctIndex: 2,
+      explanation: "MaxSim បូកសរុប Maximum Similarity នៃ Query Token នីមួយៗ៖ 0.80 + 0.70 + 0.90 = 2.40។"
+    }
+  ]}
+/>
+
+### សំណួរសម្ភាសន៍វិស្វករ RAG (Interview Questions)
+
+<Accordions>
+  <Accordion title="១. តើអ្នករួមបញ្ចូល Multimodal ColPali ជាមួយ Enterprise Text Hybrid RAG យ៉ាងដូចម្តេចដោយមិនឱ្យថ្លៃ VLM Tokens កើនខ្ពស់ពេក?">
+    ប្រើ **Unified Routing / RRF Fusion**៖ រក្សា Text Index សម្រាប់ទំព័រអត្ថបទធម្មតា និង ColPali សម្រាប់ Visual/Table Pages (ឬ Index ទាំងពីរជា RRF)។ នៅដំណាក់កាល Generation ប្រសិនបើ Top-K សុទ្ធតែជា Text Chunks បញ្ជូនទៅ Text-only LLM ដែលថោក និងលឿន; បញ្ជូនរូបភាពទៅ VLM តែនៅពេល Top-K មាន Visual/Table Pages ប៉ុណ្ណោះ។
+  </Accordion>
+  <Accordion title="២. តើ Image-Captioning Pipeline នៅតែមានប្រយោជន៍ជាង ColPali ក្នុងករណីណាខ្លះ?">
+    នៅពេលប្រព័ន្ធត្រូវការ Memory Footprint តូចបំផុត (១ វ៉ិចទ័រក្នុង ១ រូបភាព) ឬ Generator នៅ Downstream គាំទ្រតែ Text-only LLM (ឧ. On-premise Llama text model ដែលគ្មាន Vision Encoder)។
+  </Accordion>
+</Accordions>
+
+---
+
+## 11. សេចក្តីសង្ខេប (Summary)
+
+- **OCR និង Captioning** តែមួយមុខតែងបាត់បង់រចនាសម្ព័ន្ធតារាង ក្រាប និងដ្យាក្រាមបច្ចេកទេស។
+- **ColPali (Visual Late Interaction)** បម្លែងទំព័រ PDF ជារូបភាពទៅជា Patch Embeddings និងប្រើ **MaxSim** ដើម្បីស្វែងរកដោយមិនបាច់ OCR ព្រមទាំងអាចបង្រួម RAM $32\times$ ដោយ Binary Quantization។
+- នៅដំណាក់កាល Generation ការបញ្ជូន Top-K Page Images ទៅ **VLM** ដោយផ្ទាល់ជួយឱ្យចម្លើយផ្អែកលើភស្តុតាងរូបភាពពិតប្រាកដ។

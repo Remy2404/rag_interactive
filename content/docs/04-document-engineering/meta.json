@@ -1,0 +1,11 @@
+{
+  "title": "04. Document Engineering",
+  "collapsible": true,
+  "defaultOpen": false,
+  "pages": [
+    "document-parsing-and-ocr",
+    "chunking-strategies-and-overlap",
+    "metadata-extraction-and-enrichment",
+    "incremental-ingestion-pipelines"
+  ]
+}

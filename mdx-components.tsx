@@ -9,8 +9,10 @@ import type { MDXComponents } from "mdx/types";
 import { AnimatedExplainer } from "@/components/learning/AnimatedExplainer";
 import { ChunkingPlayground } from "@/components/learning/ChunkingPlayground";
 import { CosineSimilarityLab } from "@/components/learning/CosineSimilarityLab";
+import { CurriculumRoadmap } from "@/components/learning/CurriculumRoadmap";
 import { EmbeddingPlot } from "@/components/learning/EmbeddingPlot";
 import { InteractiveQuiz } from "@/components/learning/InteractiveQuiz";
+import { LessonOutlineBanner } from "@/components/learning/LessonOutlineBanner";
 import { LessonProgress } from "@/components/learning/LessonProgress";
 import { RAGPipelineExplorer } from "@/components/learning/RAGPipelineExplorer";
 import { StepDiagram } from "@/components/learning/StepDiagram";
@@ -33,8 +35,10 @@ export function getMDXComponents(components?: MDXComponents): MDXComponents {
     AnimatedExplainer,
     ChunkingPlayground,
     CosineSimilarityLab,
+    CurriculumRoadmap,
     EmbeddingPlot,
     InteractiveQuiz,
+    LessonOutlineBanner,
     LessonProgress,
     RAGPipelineExplorer,
     StepDiagram,

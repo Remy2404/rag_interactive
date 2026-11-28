@@ -1,0 +1,401 @@
+---
+title: "Hybrid Search & Reciprocal Rank Fusion"
+description: "Hybrid Search និងរូបមន្ត RRF"
+---
+
+<LessonProgress
+  lessonId="07-advanced-rag/hybrid-search-and-rrf"
+  lessonTitle="Module 7 · Lesson 2: Hybrid Search & Reciprocal Rank Fusion"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- ពន្យល់មូលហេតុដែល **Dense Vector Search** និង **BM25 Lexical Search** បំពេញបន្ថែមគ្នាទៅវិញទៅមក។
+- គណនា **Reciprocal Rank Fusion (RRF)** Score ដោយដៃ និង Python ដោយមិនចាំបាច់ Normalize ពិន្ទុដើមរវាង BM25 (Unbounded) និង Cosine ($\le 1.0$)។
+- ប្រៀបធៀប **Rank-based Fusion (RRF)** ទល់នឹង **Score-based Fusion (Linear/Convex Combination)** និងកំណត់ Parameter $k$ និងទម្ងន់ $w$ តាមប្រភេទសំណួរ។
+- អនុវត្ត Hybrid Retrieval Pipeline កម្រិត Production ដោយរួមបញ្ចូល BM25 + Dense Vector Store។
+
+---
+
+## 2. បញ្ហា និងការប្រៀបធៀបក្នុងជីវិតពិត (Problem & Real-World Analogy)
+
+### បញ្ហា៖ គ្មាន Retriever ណាឈ្នះគ្រប់ករណីទេ
+
+ពិចារណាសំណួរពីរប្រភេទក្នុងប្រព័ន្ធ Enterprise Support៖
+1. **សំណួរអត្ថន័យ (Semantic)**៖ *"តើធ្វើដូចម្តេចទើប Chatbot ឈប់ប្រឌិតព័ត៌មានខុស?"* → **Dense Search** រកឃើញឯកសារ `"Preventing LLM Hallucinations with RAG"` ទោះគ្មានពាក្យ `"ប្រឌិត"` ក្នុងឯកសារក៏ដោយ។ ចំណែក BM25 រកមិនឃើញទេ។
+2. **សំណួរពាក្យជាក់លាក់ (Exact Lexical)**៖ *"តើ Error Code `PGV-4092` ក្នុងម៉ាស៊ីន `k8s-prod-03` មានន័យយ៉ាងណា?"* → **BM25** រកឃើញបេះបិទភ្លាម។ ចំណែក Dense Embedding ជារឿយៗបង្ហាប់លេខកូដ `PGV-4092` ទៅជា Token ស្រដៀងនឹង `PGV-4091` ឬ `ERR-500`។
+
+បើអ្នកប្រើតែមួយក្នុងចំណោមពីរនេះ ប្រព័ន្ធរបស់អ្នកនឹងខ្វាក់ម្ខាង!
+
+### ការប្រៀបធៀប៖ គណៈកម្មការវាយតម្លៃ ២ នាក់ដែលមានខ្នាតពិន្ទុខុសគ្នា
+
+ស្រមៃថាអ្នកមានចៅក្រម ២ នាក់ដាក់ពិន្ទុបេក្ខជន៖
+- **ចៅក្រម A (BM25)** ឱ្យពិន្ទុចាប់ពី `0` ដល់ `∞` (ឧទាហរណ៍ `18.4`, `9.2`, `4.1`)។
+- **ចៅក្រម B (Cosine)** ឱ្យពិន្ទុចាប់ពី `-1` ដល់ `1` (ឧទាហរណ៍ `0.89`, `0.84`, `0.77`)។
+
+បើអ្នកយក `18.4 + 0.89` បូកបញ្ចូលគ្នាផ្ទាល់ ចៅក្រម A នឹងគ្របដណ្តប់ 95% នៃលទ្ធផលជានិច្ច! ដំណោះស្រាយឆ្លាតវៃរបស់ **RRF** គឺ **ឈប់មើលលេខពិន្ទុដើម ហើយមើលតែ "ចំណាត់ថ្នាក់ (Rank #1, #2, #3)" របស់ចៅក្រមនីមួយៗវិញ**។
+
+---
+
+## 3. ទ្រឹស្តី (Theory)
+
+**Hybrid Search** គឺជាការរត់ Retrievers ពីរ (ឬច្រើន) ស្របគ្នា — ជាទូទៅ **Sparse/Lexical (BM25 ឬ SPLADE)** និង **Dense Vector (Cosine/IP)** — បន្ទាប់មកបញ្ចូលបញ្ជីលទ្ធផលទាំងពីរទៅជាបញ្ជីតែមួយតាមក្បួន Fusion។
+
+### វិធីសាស្ត្រ Fusion ២ បែបសំខាន់ៗ
+
+1. **Score-Based Fusion (Linear Combination / $\alpha$-Blending)**៖
+   - ត្រូវការ **Score Normalization** (ឧ. Min-Max Scaling ឬ Z-Score) ដើម្បីបម្លែង BM25 និង Cosine មកខ្នាត $[0, 1]$ ជាមុនសិន៖
+     $$S_{\text{hybrid}}(d) = \alpha \cdot \tilde{S}_{\text{dense}}(d) + (1 - \alpha) \cdot \tilde{S}_{\text{bm25}}(d)$$
+   - **គុណវិបត្តិ**៖ Min-Max Normalization រងផលប៉ះពាល់ខ្លាំងពី Outliers (បើ Top-1 BM25 ខ្ពស់ខុសគេ ឯកសារផ្សេងទៀតត្រូវបង្រួមជិត 0 ទាំងអស់)។
+2. **Reciprocal Rank Fusion (RRF — Cormack et al., 2009)**៖
+   - មិនពឹងផ្អែកលើខ្នាតពិន្ទុដើមទាល់តែសោះ (Scale-Invariant) ដោយប្រើតែ **Rank $r_i(d) \in \{1, 2, 3, \dots\}$** ពី Retriever នីមួយៗ។
+   - ឯកសារដែលជាប់លំដាប់ល្អ **ក្នុងប្រព័ន្ធទាំងពីរ** (ឧ. Rank #2 ក្នុង BM25 និង Rank #2 ក្នុង Dense) នឹងឈ្នះឯកសារដែលជាប់ Rank #1 តែម្ខាងប៉ុន្តែបាត់ខ្លួនម្ខាងទៀត។
+
+---
+
+## 4. ការពន្យល់តាមជំហានជាមួយរូបភាព (Step-by-Step Visual Explanation)
+
+តាមដានដំណើរការ Hybrid Search & RRF ទាំង ៤ ជំហានខាងក្រោម៖
+
+<StepDiagram
+  title="Dual-Path Hybrid Retrieval & RRF Fusion"
+  objective="បង្ហាញការរត់ Dense Search និង BM25 ស្របគ្នា រួចបញ្ចូលលទ្ធផលដោយ Reciprocal Rank Fusion។"
+  origin="simulated-toy"
+  nodes={[
+    { id: "query", label: "1. User Query", sublabel: "សំណួរតែមួយ", x: 16, y: 80, role: "query" },
+    { id: "dual", label: "2. Dual Retrievers", sublabel: "BM25 + Dense HNSW", x: 204, y: 80, role: "process" },
+    { id: "rrf", label: "3. RRF Scorer", sublabel: "Σ 1 / (k + rank)", x: 392, y: 80, role: "data" },
+    { id: "topk", label: "4. Fused Top-K", sublabel: "លំដាប់រួមល្អបំផុត", x: 580, y: 80, role: "output" },
+  ]}
+  edges={[
+    { id: "e1", from: "query", to: "dual", label: "fan-out" },
+    { id: "e2", from: "dual", to: "rrf", label: "rank lists" },
+    { id: "e3", from: "rrf", to: "topk", label: "sort desc" },
+  ]}
+  steps={[
+    {
+      id: "s1",
+      title: "ទទួលសំណួរចម្រុះ (Semantic + Exact Code)",
+      explanation: "អ្នកប្រើសួរថា «របៀបដោះស្រាយ Error PGV-4092 ក្នុង HNSW?» ដែលមានទាំងពាក្យគន្លឹះជាក់លាក់ (PGV-4092) និងអត្ថន័យទូទៅ។",
+      activeNodeIds: ["query"],
+      activeEdgeIds: [],
+      formula: 'query = "How to fix PGV-4092 in HNSW index?"',
+    },
+    {
+      id: "s2",
+      title: "រត់ BM25 និង Dense Retrieval ប៉ារ៉ាឡែល",
+      explanation: "BM25 ស្វែងរកតាម Inverted Index (ទាញ Top-20) និង Dense Vector ស្វែងរកតាម Cosine/HNSW (ទាញ Top-20) ក្នុងពេលតែមួយ។",
+      activeNodeIds: ["query", "dual"],
+      activeEdgeIds: ["e1"],
+      formula: "BM25: [D2(#1), D1(#2), D4(#3)] | Dense: [D1(#1), D3(#2), D2(#3)]",
+    },
+    {
+      id: "s3",
+      title: "គណនា RRF Score (k = 60)",
+      explanation: "RRF បំប្លែង Rank ទៅជា 1/(60+rank)។ D1 (Rank #2 + #1) និង D2 (Rank #1 + #3) ទទួលបានពិន្ទុបូករួមខ្ពស់ជាង D3 ដែលជាប់តែម្ខាង។",
+      activeNodeIds: ["dual", "rrf"],
+      activeEdgeIds: ["e2"],
+      formula: "RRF(D1) = 1/62 + 1/61 = 0.03252",
+    },
+    {
+      id: "s4",
+      title: "បញ្ចេញ Fused Top-K ត្រឹមត្រូវបំផុត",
+      explanation: "តម្រៀបតាមពិន្ទុ RRF ពីខ្ពស់ទៅទាប៖ D1 ជាប់ #1, D2 ជាប់ #2, និង D3 ធ្លាក់ទៅ #3 ព្រោះមិនជាប់ក្នុង BM25។",
+      activeNodeIds: ["rrf", "topk"],
+      activeEdgeIds: ["e3"],
+      formula: "Final Ranking: D1 (0.0325) > D2 (0.0323) > D3 (0.0161)",
+    },
+  ]}
+/>
+
+---
+
+## 5. មន្ទីរពិសោធន៍អន្តរកម្ម (Interactive Playground)
+
+### ក. ការគណនា RRF តាមជំហានជាមួយតម្លៃពិត
+
+ពិនិត្យមើលរបៀបដែល RRF ($k=60$) បញ្ចូលចំណាត់ថ្នាក់ពី BM25 និង Dense Search ដោយគ្មានបញ្ហាខ្នាតពិន្ទុខុសគ្នា៖
+
+<AnimatedExplainer
+  title="ការគណនា Reciprocal Rank Fusion (k = 60)"
+  objective="តាមដានរបៀបដែលឯកសារ D1, D2, D3 ទទួលបានពិន្ទុ RRF នៅពេល Dense និង BM25 ឱ្យចំណាត់ថ្នាក់ខុសគ្នា។"
+  origin="exact-math"
+  steps={[
+    {
+      id: "ranks",
+      title: "១. ប្រមូល Rank Lists ពី Retriever ទាំងពីរ",
+      explanation: "BM25 ឱ្យ D2 ជាប់ #1 (មានពាក្យ PGV-4092 ច្រើន) និង D1 ជាប់ #2។ ចំណែក Dense ឱ្យ D1 ជាប់ #1, D3 ជាប់ #2 និង D2 ជាប់ #3។",
+      formula: "BM25 = [D2, D1, D4]  |  Dense = [D1, D3, D2]",
+      inputPreview: "Raw Scores:\nBM25: D2=14.8, D1=11.2, D4=3.1\nCosine: D1=0.91, D3=0.86, D2=0.79",
+      outputPreview: "Ranks extracted (scores discarded!)",
+    },
+    {
+      id: "rrf-d1",
+      title: "២. គណនា RRF សម្រាប់ D1 (Rank #2 in BM25, #1 in Dense)",
+      explanation: "ដោយសារ D1 ជាប់លំដាប់កំពូលក្នុងប្រព័ន្ធទាំងពីរ ពិន្ទុរបស់វាបូកបញ្ចូលគ្នា 2 terms។",
+      formula: "RRF(D1) = 1/(60 + 2) + 1/(60 + 1) = 0.01613 + 0.01639 = 0.03252",
+      inputPreview: "r_bm25(D1) = 2, r_dense(D1) = 1",
+      outputPreview: "RRF(D1) = 0.03252",
+      visualBars: [
+        { label: "D1 (Rank #2 + #1)", value: 0.0325, highlight: true },
+        { label: "D2 (Rank #1 + #3)", value: 0.0323, highlight: false },
+        { label: "D3 (Dense #2 only)", value: 0.0161, highlight: false },
+      ],
+    },
+    {
+      id: "rrf-d2-d3",
+      title: "៣. ប្រៀបធៀប D2 ទល់នឹង D3 (Single-System Hit)",
+      explanation: "ទោះ D3 ជាប់ #2 ក្នុង Dense ក៏ដោយ ប៉ុន្តែវាអត់មានក្នុង BM25 Top-K ទេ ដូច្នេះ RRF(D3) = 1/62 = 0.01613 — តិចជាង D1 និង D2 ជិតពាក់កណ្តាល!",
+      formula: "RRF(D2) = 1/61 + 1/63 = 0.03227  |  RRF(D3) = 0 + 1/62 = 0.01613",
+      inputPreview: "D2 appears in BOTH lists; D3 appears in ONLY ONE list",
+      outputPreview: "Final Order: #1 D1 (0.03252) > #2 D2 (0.03227) > #3 D3 (0.01613)",
+      visualBars: [
+        { label: "D1 (Both #2, #1)", value: 0.0325, highlight: true },
+        { label: "D2 (Both #1, #3)", value: 0.0323, highlight: true },
+        { label: "D3 (One #2)", value: 0.0161, highlight: false },
+      ],
+    },
+  ]}
+/>
+
+### ខ. សង្កេតបញ្ហា Unnormalized Scores ក្នុង VectorSearchPlayground
+
+មុននឹងផ្សំជាមួយ BM25 អ្នកត្រូវប្រាកដថា Dense Retriever ប្រើ Metric ត្រឹមត្រូវ (Cosine ជំនួសឱ្យ Unnormalized Dot Product)។ សាកល្បងប្តូរ Metric នៅខាងក្រោមដើម្បីមើលរបៀបដែល `Doc #2 (Norm ≈ 14.2)` លោតឡើងលេខ #1 ពេលប្រើ Dot Product ដែលជាហេតុផលយើងមិនគួរយក Raw Scores មកបូកផ្ទាល់ដោយគ្មាន RRF ឬ Normalization៖
+
+<VectorSearchPlayground />
+
+---
+
+## 6. ការពន្យល់តាមគណិតវិទ្យា (Mathematical Explanation)
+
+សម្រាប់បណ្តុំ Retrievers $R$ (ឧទាហរណ៍ $R = \{\text{BM25}, \text{Dense}\}$) និងឯកសារ $d \in D$ ពិន្ទុ **Reciprocal Rank Fusion (RRF)** ត្រូវបានកំណត់ដោយ៖
+
+$$
+\text{RRF}(d) = \sum_{m \in R} \frac{w_m}{k + r_m(d)}
+$$
+
+ដែល៖
+- $r_m(d) \in \{1, 2, \dots, K_{\text{cand}}\}$ គឺជាចំណាត់ថ្នាក់ (1-based rank) របស់ឯកសារ $d$ ក្នុង Retriever $m$។ ប្រសិនបើ $d$ មិនស្ថិតក្នុង Top-$K_{\text{cand}}$ របស់ $m$ ទេ ធាតុនោះស្មើ $0$។
+- $k > 0$ គឺជា Smoothing Constant (ស្តង់ដារក្នុង Paper គឺ **$k = 60$**)។
+  - បើ $k$ តូចពេក (ឧ. $k = 1$) Rank #1 ($1/2 = 0.5$) មានអំណាចខ្លាំងជាង Rank #3 ($1/4 = 0.25$) ទ្វេដង។
+  - បើ $k = 60$ ភាពខុសគ្នារវាង Rank #1 ($1/61$) និង Rank #2 ($1/62$) មានលក្ខណៈរលូន ធ្វើឱ្យការឯកភាពគ្នាពីច្រើន Retrievers មានឥទ្ធិពលជាងការលោតខុសប្រក្រតី។
+- $w_m \ge 0$ គឺជា **Weighted RRF** (លំនាំដើម $w_m = 1.0$) សម្រាប់លៃតម្រូវទម្ងន់ Dense vs BM25។
+
+### Complexity
+ប្រសិនបើ Retriever នីមួយៗត្រឡប់ $K_{\text{cand}}$ ឯកសារ (ឧ. ៥០) ជាមួយ $M$ Retrievers៖
+- **Time Complexity**: $O(M \cdot K_{\text{cand}} + U \log U)$ ដែល $U \le M \cdot K_{\text{cand}}$ គឺជាចំនួន Unique Documents (លឿនជាង 1 millisecond ក្នុង Python)។
+- **Space Complexity**: $O(U)$ សម្រាប់ Hash Map រក្សាទុកពិន្ទុសរុប។
+
+---
+
+## 7. ឧទាហរណ៍ Python ដំណើរការបាន (Runnable Python Example)
+
+ស្គ្រីបខាងក្រោមអនុវត្ត Weighted RRF និង Weighted Linear Fusion (Min-Max) ដោយប្រើតែ **Python 3.10+ Stdlib** ដើម្បីប្រៀបធៀបលទ្ធផលលើសំណួរចម្រុះ។
+
+- **តម្រូវការ (Requirements)**: Python 3.10+ (Stdlib only)
+
+```python
+from collections import defaultdict
+from typing import Dict, Iterable, List, Sequence, Tuple
+
+
+def reciprocal_rank_fusion(
+    ranked_lists: Sequence[Sequence[str]],
+    weights: Sequence[float] | None = None,
+    k: int = 60,
+) -> List[Tuple[str, float]]:
+    if weights is None:
+        weights = [1.0] * len(ranked_lists)
+    if len(weights) != len(ranked_lists):
+        raise ValueError("weights and ranked_lists must have the same length.")
+
+    scores: Dict[str, float] = defaultdict(float)
+    for w, doc_ids in zip(weights, ranked_lists):
+        for rank, doc_id in enumerate(doc_ids, start=1):
+            scores[doc_id] += w / (k + rank)
+
+    return sorted(scores.items(), key=lambda item: item[1], reverse=True)
+
+
+def min_max_normalize(score_map: Dict[str, float]) -> Dict[str, float]:
+    if not score_map:
+        return {}
+    vals = list(score_map.values())
+    lo, hi = min(vals), max(vals)
+    if hi == lo:
+        return {doc_id: 1.0 for doc_id in score_map}
+    return {doc_id: (s - lo) / (hi - lo) for doc_id, s in score_map.items()}
+
+
+if __name__ == "__main__":
+    # Toy retrieval results for query: "How to fix PGV-4092 in HNSW index?"
+    bm25_ranked = ["doc_pgv_code", "doc_hnsw_guide", "doc_logging"]
+    dense_ranked = ["doc_hnsw_guide", "doc_vector_intro", "doc_pgv_code"]
+
+    fused_equal = reciprocal_rank_fusion([bm25_ranked, dense_ranked], k=60)
+    print("=== Standard RRF (w_bm25=1.0, w_dense=1.0, k=60) ===")
+    for rank, (doc_id, score) in enumerate(fused_equal, start=1):
+        print(f"#{rank}: {doc_id:<18} rrf={score:.6f}")
+
+    # Favor BM25 slightly when query contains exact error codes
+    fused_lexical_bias = reciprocal_rank_fusion(
+        [bm25_ranked, dense_ranked], weights=[1.5, 1.0], k=60
+    )
+    print("\n=== Weighted RRF (w_bm25=1.5, w_dense=1.0, k=60) ===")
+    for rank, (doc_id, score) in enumerate(fused_lexical_bias, start=1):
+        print(f"#{rank}: {doc_id:<18} rrf={score:.6f}")
+```
+
+**លទ្ធផលរំពឹងទុក (Expected Output)**៖
+
+```text
+=== Standard RRF (w_bm25=1.0, w_dense=1.0, k=60) ===
+#1: doc_hnsw_guide     rrf=0.032522
+#2: doc_pgv_code       rrf=0.032266
+#3: doc_vector_intro   rrf=0.016129
+#4: doc_logging        rrf=0.015873
+
+=== Weighted RRF (w_bm25=1.5, w_dense=1.0, k=60) ===
+#1: doc_hnsw_guide     rrf=0.040587
+#2: doc_pgv_code       rrf=0.040463
+#3: doc_logging        rrf=0.023810
+#4: doc_vector_intro   rrf=0.016129
+```
+
+*(ចំណាំ៖ ដោយសារ `doc_hnsw_guide` ជាប់ #2 ក្នុង BM25 និង #1 ក្នុង Dense នៅ `w=[1.5, 1.0]` វាឈ្នះបន្តិចលើ `doc_pgv_code` ដោយ $0.040587$ vs $0.040463$! បើចង់ឱ្យ `doc_pgv_code` ឡើង #1 ត្រូវបង្កើន `w_bm25` ដល់ `2.0`។)*
+
+---
+
+## 8. ការអនុវត្តជាមួយ Library ជាក់ស្តែង (Library Implementation)
+
+Vector Databases ទំនើបដូចជា **Qdrant**, **Elasticsearch / OpenSearch** និង **PostgreSQL (`pgvector` + `tsvector`)** គាំទ្រ Hybrid Search ជាស្រេច។ ខាងក្រោមជាគំរូប្រើ **Qdrant Client** ជាមួយ Prefetch + Native RRF Fusion៖
+
+- **តម្រូវការ**: `pip install qdrant-client`
+
+```python
+from qdrant_client import QdrantClient, models
+
+client = QdrantClient(url="http://localhost:6333")
+
+def hybrid_search_qdrant(
+    collection: str,
+    dense_vec: list[float],
+    sparse_indices: list[int],
+    sparse_values: list[float],
+    top_k: int = 10,
+):
+    response = client.query_points(
+        collection_name=collection,
+        prefetch=[
+            models.Prefetch(
+                query=dense_vec,
+                using="dense",
+                limit=50,
+            ),
+            models.Prefetch(
+                query=models.SparseVector(indices=sparse_indices, values=sparse_values),
+                using="bm25_sparse",
+                limit=50,
+            ),
+        ],
+        query=models.FusionQuery(fusion=models.Fusion.RRF),
+        limit=top_k,
+    )
+    return response.points
+```
+
+<Callout type="info" title="Troubleshooting Tips">
+  1. **Candidate Pool Limit (`prefetch limit`) ធំជាង `top_k`**៖ ត្រូវទាញយ៉ាងហោចណាស់ `3x–5x` នៃ `top_k` (ឧ. Prefetch 50 ដើម្បីយក Top-10) ពី Retriever នីមួយៗ។ បើទាញត្រឹម Top-5 មក Fuse ឯកសារល្អដែលជាប់ #6 ក្នុង BM25 នឹងបាត់មុខ។
+  2. **Khmer Tokenization សម្រាប់ BM25**៖ ភាសាខ្មែរគ្មានដកឃ្លារវាងពាក្យទេ ដូច្នេះប្រសិនបើប្រើ Whitespace Tokenizer សម្រាប់ BM25 លទ្ធផលនឹងខ្សោយ។ ត្រូវប្រើ Khmer Word Segmenter ឬ Character N-grams (`3-5` chars) មុន Index ចូល BM25។
+</Callout>
+
+---
+
+## 9. លំហាត់អនុវត្តផ្ទាល់ (Hands-on Exercises)
+
+1. **គណនា RRF ដោយដៃ**: ប្រើ $k = 60$ គណនាពិន្ទុ RRF របស់ឯកសារ `X` ដែលជាប់ **Rank #1** ក្នុង BM25 ប៉ុន្តែ **មិនជាប់** ក្នុង Dense Search ធៀបនឹងឯកសារ `Y` ដែលជាប់ **Rank #10** ក្នុងទាំង BM25 និង Dense Search។ តើមួយណាឈ្នះ?
+2. **ដោះស្រាយ Duplicate IDs ក្នុងបញ្ជីតែមួយ**: ប្រសិនបើ Chunk ច្រើនមកពី Document តែមួយបង្ហាញខ្លួនក្នុង `bm25_ranked` តើ `reciprocal_rank_fusion` ខាងលើគួរប្រើ `chunk_id` ឬ `doc_id`? បើប្រើ `doc_id` តើមានបញ្ហាអ្វី?
+3. **លៃតម្រូវ `weights`**: ក្នុងស្គ្រីប Section 7 រកតម្លៃ `w_bm25` អប្បបរមា (រក្សា `w_dense=1.0`) ដែលធ្វើឱ្យ `doc_pgv_code` ឈ្នះ `doc_hnsw_guide`។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    **១. ការប្រៀបធៀប X និង Y៖**
+    - $\text{RRF}(X) = \frac{1}{60+1} + 0 = \frac{1}{61} \approx 0.01639$
+    - $\text{RRF}(Y) = \frac{1}{60+10} + \frac{1}{60+10} = \frac{2}{70} \approx 0.02857$
+    - **Y ឈ្នះ**! នេះជាកម្លាំងរបស់ RRF ដែលផ្តល់តម្លៃដល់ឯកសារដែលមានការឯកភាពពីទាំង Lexical និង Semantic។
+
+    **២. Chunk ID vs Doc ID ក្នុង RRF៖**
+    - ត្រូវ Fuse តាម **`chunk_id`** ជានិច្ច! បើប្រើ `doc_id` នៅពេល Document មួយមាន ៥ chunks ជាប់ក្នុង Top-20 ពិន្ទុរបស់វានឹងត្រូវបូកត្រួតគ្នា ៥ ដង (Double-counting bias)។
+
+    **៣. តម្លៃ `w_bm25` ដើម្បីឱ្យ `doc_pgv_code` ឈ្នះ៖**
+    - យើងត្រូវការ $\frac{w}{61} + \frac{1}{63} > \frac{w}{62} + \frac{1}{61}$
+    - $w(\frac{1}{61} - \frac{1}{62}) > \frac{1}{61} - \frac{1}{63} \implies w \cdot \frac{1}{3782} > \frac{2}{3843} \implies w > 1.968$ (ឧទាហរណ៍ `w_bm25 = 2.0`)។
+  </Accordion>
+</Accordions>
+
+---
+
+## 10. សំណួរវាយតម្លៃ និងសំណួរសម្ភាសន៍ (Quiz & Interview Questions)
+
+<InteractiveQuiz
+  lessonId="07-advanced-rag/hybrid-search-and-rrf"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជា RRF (Reciprocal Rank Fusion) ត្រូវបានគេនិយមប្រើជាងការបូក Raw Scores របស់ BM25 និង Cosine Similarity ដោយផ្ទាល់?",
+      options: [
+        "ព្រោះ RRF អាចគណនាដោយប្រើតែ Vector Dimensions ប៉ុណ្ណោះ",
+        "ព្រោះ BM25 មានខ្នាត Unbounded [0, ∞) ចំណែក Cosine មានខ្នាត [-1, 1] ដូច្នេះការប្រើ Rank ធ្វើឱ្យ Scale-invariant",
+        "ព្រោះ RRF លឿនជាង Cosine Similarity ១០០ ដងលើទិន្នន័យ 10M vectors",
+        "ព្រោះ RRF បម្លែង BM25 ទៅជា Cross-Encoder"
+      ],
+      correctIndex: 1,
+      explanation: "ពិន្ទុ BM25 និង Cosine ស្ថិតលើខ្នាតគណិតវិទ្យាខុសគ្នាដាច់។ RRF ប្រើតែចំណាត់ថ្នាក់ (Rank) ដូច្នេះមិនចាំបាច់ Calibration ឬ Min-Max Scaling ដែលងាយរងគ្រោះពី Outliers ឡើយ។"
+    },
+    {
+      id: "q2",
+      prompt: "តើ Constant k = 60 ក្នុងរូបមន្ត 1/(k + rank) មានតួនាទីអ្វី?",
+      options: [
+        "កំណត់ចំនួន Top-K ឯកសារអតិបរមាដែលបញ្ជូនទៅ LLM",
+        "បន្ទន់ (Smooth) ឥទ្ធិពលនៃលំដាប់ខុសគ្នាតិចតួចនៅ Rank កំពូល និងកាត់បន្ថយឥទ្ធិពល Outliers",
+        "កំណត់ទំហំ Chunk Size ជា 60 tokens",
+        "បង្ខំឱ្យ BM25 មានទម្ងន់ 60% ជានិច្ច"
+      ],
+      correctIndex: 1,
+      explanation: "បើ k តូចពេក (ឧ. k=0) Rank #1 ធំជាង Rank #2 ទ្វេដងពេក។ k=60 ធ្វើឱ្យគម្លាតរវាង Rank #1 និង #2 មានលក្ខណៈសមហេតុផល និងផ្តល់តម្លៃដល់ឯកសារដែលជាប់ក្នុង Retrievers ច្រើន។"
+    },
+    {
+      id: "q3",
+      prompt: "បើឯកសារ D ជាប់ Rank #1 ក្នុង BM25 ប៉ុន្តែមិនជាប់ក្នុង Dense Candidate Pool ទាល់តែសោះ តើអ្វីជាមូលហេតុទូទៅបំផុតដែលត្រូវពង្រីក Candidate Limit (Prefetch)?",
+      options: [
+        "ឯកសារ D អាចជាប់នៅ Rank #25 ក្នុង Dense ដែលត្រូវបានកាត់ចោលបើ Prefetch ត្រឹម Top-10",
+        "RRF មិនអនុញ្ញាតឱ្យឯកសារជាប់តែមួយ Retriever ទេ",
+        "Prefetch ធំជួយកាត់បន្ថយទំហំ RAM របស់ Vector DB",
+        "Prefetch ធំធ្វើឱ្យ Embedding Dimension កើនឡើង"
+      ],
+      correctIndex: 0,
+      explanation: "បើ Prefetch limit តូចពេក (ឧ. Top-5) ឯកសារដែលជាប់ #1 ក្នុង BM25 និង #12 ក្នុង Dense នឹងមិនទទួលបានពិន្ទុបន្ថែមពី Dense ឡើយ។"
+    }
+  ]}
+/>
+
+### សំណួរសម្ភាសន៍វិស្វករ RAG (Interview Questions)
+
+<Accordions>
+  <Accordion title="១. តើអ្នកដឹងដោយរបៀបណាថាប្រព័ន្ធ RAG របស់អ្នកគួរផ្តល់ទម្ងន់ Dense ខ្ពស់ជាង BM25 ឬផ្ទុយមកវិញ?">
+    កំណត់តាម **Query Classification & Evaluation Harness**៖ សម្រាប់ Golden Dataset ដែលមានសំណួរប្រើលេខកូដ ឈ្មោះផលិតផល ឬពាក្យច្បាប់ជាក់លាក់ គេវាស់ Recall@10 ដោយប្តូរទម្ងន់ $(w_{\text{bm25}}, w_{\text{dense}})$ តាម Grid Search ឬប្រើ Dynamic Router កំណត់ទម្ងន់ខ្ពស់ឱ្យ BM25 នៅពេលរកឃើញ Alphanumeric IDs/Quotes។
+  </Accordion>
+  <Accordion title="២. តើ RRF តែមួយមុខគ្រប់គ្រាន់ទេ ឬហេតុអ្វី Production Systems នៅតែត្រូវការ Reranker បន្ទាប់ពី RRF?">
+    RRF គ្រាន់តែរួមបញ្ចូល Rank ពី Bi-Encoder និង BM25 ប៉ុណ្ណោះ — វាមិនបានអានសំណួរ និងឯកសារ **រួមគ្នា Token-by-Token** ទេ។ ដូច្នេះ Hybrid+RRF គឺជា **Stage 1 (High Recall Top-50)** ហើយគេបន្ថែម Cross-Encoder Reranker ជា **Stage 2 (High Precision Top-5)**។
+  </Accordion>
+</Accordions>
+
+---
+
+## 11. សេចក្តីសង្ខេប (Summary)
+
+- **Hybrid Search** ផ្សំ BM25 (ចាប់ពាក្យជាក់លាក់ កូដ IDs) និង Dense Embeddings (ចាប់អត្ថន័យ និងពហុភាសា)។
+- **Reciprocal Rank Fusion (RRF)** បញ្ចូល Rank Lists ដោយរូបមន្ត $\sum \frac{w_m}{k + r_m(d)}$ (ជាទូទៅ $k=60$) ដោយមិនបាច់ Normalize ពិន្ទុដើម។
+- ត្រូវទាញ Candidate Pool ធំល្មម (ឧ. 30–50 ឯកសារក្នុងមួយ Retriever) និងប្រើ `chunk_id` ជា Unique Key ពេលធ្វើ Fusion។

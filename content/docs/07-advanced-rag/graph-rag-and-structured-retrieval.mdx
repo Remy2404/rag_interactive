@@ -1,0 +1,422 @@
+---
+title: "GraphRAG & Structured Text-to-SQL Routing"
+description: "GraphRAG និងការស្វែងរកលើទិន្នន័យរចនាសម្ព័ន្ធ"
+---
+
+<LessonProgress
+  lessonId="07-advanced-rag/graph-rag-and-structured-retrieval"
+  lessonTitle="Module 7 · Lesson 4: GraphRAG & Structured Text-to-SQL Routing"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- វិភាគមូលហេតុដែល Flat Vector Chunk Search បរាជ័យលើសំណួរ **Global Summarization** (ប្រធានបទរួមឆ្លងឯកសាររាប់រយ) និង **Relational Multi-Hop** (ទំនាក់ទំនង Entity ឆ្លងកាត់)។
+- ពន្យល់ស្ថាបត្យកម្ម **GraphRAG** (Entity-Relation Extraction, Community Detection និង Community Summaries)។
+- បែងចែកពេលណាត្រូវប្រើ **Vector Search**, **GraphRAG (Local vs Global Search)** ឬ **Text-to-SQL** សម្រាប់ទិន្នន័យតារាង/គណនា (COUNT, SUM, AVG)។
+- សាងសង់ Entity-Graph Traversal & Structured SQL Prototype ក្នុង Python ដោយមានសុវត្ថិភាព។
+
+---
+
+## 2. បញ្ហា និងការប្រៀបធៀបក្នុងជីវិតពិត (Problem & Real-World Analogy)
+
+### បញ្ហា៖ សំណួរដែល Vector Top-K មិនអាចឆ្លើយបាន
+
+ឧបមាថាអ្នកមានឯកសាររបាយការណ៍គម្រោងចំនួន ២,០០០ ទំព័រ និងតារាង Database ការលក់។ អ្នកប្រើសួរសំណួរ ៣ ប្រភេទខុសគ្នា៖
+1. **Global Theme Question**៖ *"តើបញ្ហាធំៗទាំង ៥ ដែលកើតឡើងញឹកញាប់បំផុតឆ្លងកាត់របាយការណ៍គម្រោងទាំងអស់ក្នុងឆ្នាំនេះគឺជាអ្វី?"* → Vector Top-5 ទាញបានតែ ៥ chunks ប៉ុណ្ណោះ! វាមិនអាច "មើលឃើញព្រៃឈើទាំងមូល" ទេ។
+2. **Connected Entity Hop**៖ *"តើ Vendor ណាខ្លះដែលផ្គត់ផ្គង់ឱ្យគម្រោងដែលគ្រប់គ្រងដោយនាយកដ្ឋាន Finance ហើយធ្លាប់ពន្យារពេលដឹកជញ្ជូន?"* → ព័ត៌មានត្រូវរាយប៉ាយក្នុងឯកសារ `Vendor Contract`, `Project Org Chart` និង `Delivery Incident Log`។
+3. **Exact Aggregation**៖ *"តើចំណូលសរុប (SUM) នៃការលក់នៅភ្នំពេញក្នុងត្រីមាសទី ១ ឆ្នាំ 2026 ស្មើប៉ុន្មាន?"* → Vector Search មិនមែនជាម៉ាស៊ីនគិតលេខទេ; **SQL** ឆ្លើយបាន 100% ត្រឹមត្រូវ។
+
+### ការប្រៀបធៀប៖ ផែនទីភ្ជាប់ទំនាក់ទំនង (Knowledge Graph) vs តារាង Excel (SQL)
+
+- **Flat Vector Search** ដូចជាការបើកស្វែងរកកថាខណ្ឌ ៥ សន្លឹកក្នុងបណ្ណាល័យ។
+- **GraphRAG** ដូចជា **ផែនទីបណ្តាញទំនាក់ទំនង (Mind Map / Org Chart)** ដែលភ្ជាប់ `Person → manages → Project → depends_on → Vendor` ព្រមទាំងមាន **សង្ខេបតាមសង្កាត់/ក្រុម (Community Summaries)** សម្រាប់សំណួរទិដ្ឋភាពទូទៅ។
+- **Text-to-SQL** ដូចជា **គណនេយ្យករ** ដែលបើកតារាង Excel/Database រួចរត់រូបមន្ត `SUM`, `COUNT`, `GROUP BY` ដោយភាពជាក់លាក់។
+
+---
+
+## 3. ទ្រឹស្តី (Theory)
+
+### ១. ស្ថាបត្យកម្ម GraphRAG (Edge et al., 2024)
+GraphRAG ដំណើរការជា ២ ដំណាក់កាល៖
+1. **Indexing Time (Graph Construction)**៖
+   - ប្រើ LLM ទាញយក **Nodes (Entities)** និង **Edges (Relationships)** ពី Chunks (ឧ. `(Project Apollo) -[USES]-> (PostgreSQL)`).
+   - ប្រើក្បួន **Community Detection (Leiden Algorithm)** ដើម្បីចែក Graph ទៅជាក្រុមតូច-ធំតាមឋានានុក្រម (Hierarchical Communities)។
+   - បង្កើត **Community Summary** សម្រាប់ក្រុមនីមួយៗទុកជាមុន។
+2. **Query Time (Local vs Global Search)**៖
+   - **Local Search**៖ ចាប់ពី Entity ក្នុងសំណួរ រួច Traverse ទៅ Neighbors 1-2 hops រួមជាមួយ Chunks ពាក់ព័ន្ធ។
+   - **Global Search (Map-Reduce)**៖ យក **Community Summaries** ទាំងអស់មកសង្ខេប Map (រកចំណុចពាក់ព័ន្ធពីក្រុមនីមួយៗ) រួច Reduce បញ្ចូលគ្នាជាចម្លើយទិដ្ឋភាពទូទៅ!
+
+### ២. Structured Retrieval & Text-to-SQL Safety
+សម្រាប់ទិន្នន័យរចនាសម្ព័ន្ធ (Relational Tables, KPIs, Inventory) កុំបម្លែងតារាង 100,000 rows ទៅជា Text Chunks! ផ្ទុយទៅវិញ ឱ្យ LLM បង្កើត **Parameterized Read-Only SQL** ដោយផ្អែកលើ Schema ដែលបានផ្តល់ឱ្យ។
+
+<Callout type="warn" title="សុវត្ថិភាព និងចំណាយក្នុង GraphRAG & Text-to-SQL">
+  - **GraphRAG Indexing Cost**៖ ការឱ្យ LLM ទាញ Entities/Relations លើឯកសារ 10,000 ទំព័រអាចចំណាយ Tokens ច្រើនខ្លាំង។ កុំប្រើ GraphRAG បើសំណួររបស់អ្នកជា Fact Lookup ធម្មតា!
+  - **SQL Injection & Read-Only Guardrail**៖ ត្រូវរត់ SQL Query ក្រោម **Read-Only Database Role** (`SELECT` only, ហាម `DROP/UPDATE/DELETE`), ដាក់ `LIMIT` និងប្រើ AST Parser/Allowlist Tables ជានិច្ច ព្រមទាំង Enforce `tenant_id` filter។
+</Callout>
+
+---
+
+## 4. ការពន្យល់តាមជំហានជាមួយរូបភាព (Step-by-Step Visual Explanation)
+
+តាមដានលំហូរសម្រេចចិត្តជ្រើសរើសប្រភពទិន្នន័យរវាង **Vector, GraphRAG និង Text-to-SQL** ទាំង ៤ ជំហានខាងក្រោម៖
+
+<StepDiagram
+  title="Hybrid GraphRAG & Structured SQL Architecture"
+  objective="បង្ហាញការតម្រង់ទិសសំណួរទៅរក Vector, Knowledge Graph ឬ SQL Engine តាមរចនាសម្ព័ន្ធទិន្នន័យ។"
+  origin="simulated-toy"
+  nodes={[
+    { id: "q", label: "1. Query Analyzer", sublabel: "Classify Query Shape", x: 16, y: 80, role: "query" },
+    { id: "graph", label: "2. Knowledge Graph", sublabel: "Entities + Communities", x: 204, y: 80, role: "process" },
+    { id: "sql", label: "3. Read-Only SQL", sublabel: "Aggregations & Filters", x: 392, y: 80, role: "data" },
+    { id: "synth", label: "4. Answer Synthesizer", sublabel: "Merge Grounded Facts", x: 580, y: 80, role: "output" },
+  ]}
+  edges={[
+    { id: "e1", from: "q", to: "graph", label: "global / multi-hop" },
+    { id: "e2", from: "graph", to: "sql", label: "need metrics" },
+    { id: "e3", from: "sql", to: "synth", label: "verified rows" },
+  ]}
+  steps={[
+    {
+      id: "s1",
+      title: "វិភាគប្រភេទសំណួរ (Global vs Relational vs Numeric)",
+      explanation: "Query Analyzer សម្គាល់ថាសំណួរត្រូវការការភ្ជាប់ Entities (Vendor → Project), ការសង្ខេបរួម ឬការគណនា SUM/COUNT។",
+      activeNodeIds: ["q"],
+      activeEdgeIds: [],
+      formula: 'Q: "Total spend for vendors supporting Finance projects with delays?"',
+    },
+    {
+      id: "s2",
+      title: "Graph Traversal រក Entities ពាក់ព័ន្ធ (2-Hop)",
+      explanation: "ចាប់ពី Node 'Finance' ដើរតាម Edge 'MANAGES → Project' និង 'SUPPLIED_BY → Vendor' រកឃើញ Vendor [V-102, V-209] ដែលមានកំណត់ត្រា Delay។",
+      activeNodeIds: ["q", "graph"],
+      activeEdgeIds: ["e1"],
+      formula: "(Finance)→(Project Apollo)→[V-102, V-209]",
+    },
+    {
+      id: "s3",
+      title: "Text-to-SQL គណនាចំនួនទឹកប្រាក់ជាក់លាក់",
+      explanation: "បញ្ជូន Vendor IDs ពី Graph ចូល Parameterized Read-Only SQL Query ដើម្បីបូកសរុបចំណាយពិតប្រាកដពីតារាង `invoices`។",
+      activeNodeIds: ["graph", "sql"],
+      activeEdgeIds: ["e2"],
+      formula: "SELECT SUM(amount) FROM invoices WHERE vendor_id IN (?, ?) AND status='PAID'",
+    },
+    {
+      id: "s4",
+      title: "សំយោគចម្លើយពី Graph Context + SQL Numbers",
+      explanation: "LLM ទទួលបានទាំងទំនាក់ទំនងពី Graph និងលេខសរុបពិត 100% ពី SQL ដើម្បីបង្កើតចម្លើយមានប្រភពយោងច្បាស់លាស់។",
+      activeNodeIds: ["sql", "synth"],
+      activeEdgeIds: ["e3"],
+      formula: "Answer: V-102 & V-209 total spend = $142,500 (verified via SQL)",
+    },
+  ]}
+/>
+
+---
+
+## 5. មន្ទីរពិសោធន៍អន្តរកម្ម (Interactive Playground)
+
+ប្រៀបធៀបសមត្ថភាព និង Trade-offs រវាង **Flat Vector RAG**, **GraphRAG Local**, **GraphRAG Global** និង **Text-to-SQL** តាមជំហានខាងក្រោម៖
+
+<AnimatedExplainer
+  title="ជម្រើស Retrieval Architecture តាមប្រភេទសំណួរ"
+  objective="ស្វែងយល់ពីមូលហេតុដែល Flat Vector, GraphRAG និង Text-to-SQL ត្រូវបានជ្រើសរើសសម្រាប់កិច្ចការខុសគ្នា។"
+  origin="simulated-toy"
+  steps={[
+    {
+      id: "vec",
+      title: "១. Flat Vector Search (សំណួរ Fact-Finding ឯករាជ្យ)",
+      explanation: "សមស្របបំផុតសម្រាប់សំណួររកព័ត៌មានជាក់លាក់ក្នុងឯកសារ ១-៣ ផ្នែក ដូចជា 'តើគោលការណ៍ឈប់សម្រាកមានប៉ុន្មានថ្ងៃ?'។ លឿន និងថោក។",
+      formula: "Latency: ~30ms | Cost: $ (Low) | Best for: Local fact lookup",
+      inputPreview: 'Query: "What is the annual leave policy?"',
+      outputPreview: "Top-3 Chunks from HR Handbook → Exact Answer",
+      visualBars: [
+        { label: "Local Fact Lookup", value: 0.94, highlight: true },
+        { label: "Global Corpus Summary", value: 0.22, highlight: false },
+        { label: "Exact SUM/COUNT", value: 0.15, highlight: false },
+      ],
+    },
+    {
+      id: "graph-local",
+      title: "២. GraphRAG Local Search (Multi-Hop Entity Connections)",
+      explanation: "ល្អសម្រាប់សំណួរដែលត្រូវភ្ជាប់ Node A → B → C ឆ្លងឯកសារច្រើន ដែល Chunk តែមួយមិនមានទំនាក់ទំនងទាំងអស់នៅកន្លែងតែមួយ។",
+      formula: "Latency: ~150-400ms | Cost: $$ (Graph Index) | Best for: 2-3 Hop Reasoning",
+      inputPreview: 'Query: "Which engineers worked on projects using deprecated Auth v1?"',
+      outputPreview: "Subgraph: [Auth v1] ← [Billing Service] ← [Sokha, Dara]",
+      visualBars: [
+        { label: "Multi-Hop Entity Trace", value: 0.92, highlight: true },
+        { label: "Exact SUM/COUNT", value: 0.25, highlight: false },
+      ],
+    },
+    {
+      id: "graph-global",
+      title: "៣. GraphRAG Global Search (Map-Reduce Community Summaries)",
+      explanation: "ដោះស្រាយសំណួរទិដ្ឋភាពទូទៅលើ Corpus ទាំងមូល ដោយសង្ខេបឆ្លង Community Summaries ជំនួសឱ្យការរើស Top-5 Chunks។",
+      formula: "Latency: ~2-5s | Cost: $$$ (Map-Reduce LLM) | Best for: Corpus-wide Themes",
+      inputPreview: 'Query: "What are the top systemic risks across all 500 audit reports?"',
+      outputPreview: "Aggregated across 12 Leiden Communities → Top 5 Systemic Risks",
+      visualBars: [
+        { label: "Global Corpus Summary", value: 0.95, highlight: true },
+        { label: "Low Latency (<100ms)", value: 0.15, highlight: false },
+      ],
+    },
+    {
+      id: "sql",
+      title: "៤. Structured Text-to-SQL (Exact Metrics & Filters)",
+      explanation: "ដោះស្រាយសំណួរលេខ គណនា SUM, AVG, MAX, GROUP BY និង Date Range Filtering ដោយភាពជាក់លាក់ 100% លើ Database តារាង។",
+      formula: "Latency: ~80-250ms | Accuracy: 100% deterministic math (if SQL valid)",
+      inputPreview: 'Query: "How many orders > $500 in Q1 2026?"',
+      outputPreview: "SQL: SELECT COUNT(*) FROM orders WHERE total > 500 AND quarter='2026-Q1' → 1,284",
+      visualBars: [
+        { label: "Exact SUM/COUNT", value: 0.99, highlight: true },
+        { label: "Unstructured Text Prose", value: 0.10, highlight: false },
+      ],
+    },
+  ]}
+/>
+
+---
+
+## 6. ការពន្យល់តាមគណិតវិទ្យា (Mathematical Explanation)
+
+### ១. Knowledge Graph Traversal (BFS $k$-Hop Neighborhood)
+តំណាង Knowledge Graph ជា $G = (V, E, \mathcal{R})$ ដែល $V$ ជា Entities (Nodes), $E$ ជា Edges និង $\mathcal{R}$ ជាប្រភេទទំនាក់ទំនង។ ចាប់ពី Seed Entities $S \subseteq V$ ដែលទាញបានពីសំណួរ លំហ $k$-hop neighborhood គឺ៖
+
+$$
+N_k(S) = S \cup \{ v \in V \mid \exists u \in N_{k-1}(S), \; (u, r, v) \in E \text{ ឬ } (v, r, u) \in E \}
+$$
+
+- **Breadth-First Search (BFS)** ចំណាយ $O(|V_{\text{visited}}| + |E_{\text{visited}}|)$។
+- ក្នុង Graph ធំដែលមាន Hub Nodes (ឧ. Node `"Company"` ភ្ជាប់ Edges ១០,០០០) គេត្រូវកំណត់ **Degree Cap / Edge Weight Pruning** ដើម្បីកុំឱ្យ Subgraph ផ្ទុះទំហំ (Graph Explosion) នៅ Hop ទី ២!
+
+### ២. Modularity (Leiden Community Detection)
+ក្នុង GraphRAG ការបែងចែក Nodes ជា Communities ប្រើការបង្កើន **Modularity $Q$** ជាអតិបរមា៖
+
+$$
+Q = \frac{1}{2m} \sum_{i, j} \left( A_{ij} - \frac{k_i k_j}{2m} \right) \delta(c_i, c_j)
+$$
+
+ដែល $A_{ij}$ ជា Adjacency Matrix, $k_i$ ជា Degree របស់ Node $i$, $m = |E|$ និង $\delta(c_i, c_j) = 1$ បើ $i, j$ ស្ថិតក្នុង Community តែមួយ។ $Q$ ខ្ពស់មានន័យថា Nodes ក្នុងក្រុមតែមួយភ្ជាប់គ្នាណែនជាងការរំពឹងទុកដោយចៃដន្យ។
+
+---
+
+## 7. ឧទាហរណ៍ Python ដំណើរការបាន (Runnable Python Example)
+
+ស្គ្រីបខាងក្រោមប្រើ **Python 3.10+ Stdlib (`sqlite3`, `collections`)** ដើម្បីបង្ហាញការផ្សំ **2-Hop Entity Graph Traversal** និង **Safe Read-Only SQLite Query** ដោយមាន SQL Guardrail ត្រួតពិនិត្យ `SELECT` only។
+
+- **តម្រូវការ (Requirements)**: Python 3.10+ (Stdlib only)
+
+```python
+import re
+import sqlite3
+from collections import defaultdict, deque
+from typing import Dict, List, Set, Tuple
+
+
+class MiniKnowledgeGraph:
+    def __init__(self) -> None:
+        self.adj: Dict[str, List[Tuple[str, str]]] = defaultdict(list)
+
+    def add_edge(self, src: str, rel: str, dst: str) -> None:
+        self.adj[src].append((rel, dst))
+        self.adj[dst].append((f"REV_{rel}", src))
+
+    def k_hop_neighbors(self, start: str, max_hops: int = 2) -> List[Tuple[str, str, str]]:
+        visited: Set[str] = {start}
+        queue: deque[Tuple[str, int]] = deque([(start, 0)])
+        triples: List[Tuple[str, str, str]] = []
+        while queue:
+            node, depth = queue.popleft()
+            if depth >= max_hops:
+                continue
+            for rel, nbr in self.adj[node]:
+                triples.append((node, rel, nbr))
+                if nbr not in visited:
+                    visited.add(nbr)
+                    queue.append((nbr, depth + 1))
+        return triples
+
+
+def execute_safe_readonly_sql(conn: sqlite3.Connection, sql: str, params: Tuple = ()) -> List[Tuple]:
+    normalized = sql.strip().upper()
+    if not normalized.startswith("SELECT"):
+        raise ValueError("Blocked: Only SELECT statements are allowed.")
+    forbidden = ("INSERT", "UPDATE", "DELETE", "DROP", "ALTER", "ATTACH", ";")
+    # Strip trailing semicolon only; block stacked statements
+    body = normalized.rstrip(";")
+    if any(re.search(rf"\b{kw}\b", body) for kw in forbidden[:-1]) or ";" in body:
+        raise ValueError("Blocked: Potentially unsafe SQL keyword or stacked query detected.")
+    return conn.execute(sql, params).fetchall()
+
+
+if __name__ == "__main__":
+    # 1. Build small Entity Graph
+    kg = MiniKnowledgeGraph()
+    kg.add_edge("FinanceDept", "MANAGES", "ProjectApollo")
+    kg.add_edge("ProjectApollo", "SUPPLIED_BY", "V-102")
+    kg.add_edge("ProjectApollo", "SUPPLIED_BY", "V-209")
+    kg.add_edge("EngineeringDept", "MANAGES", "ProjectBorei")
+    kg.add_edge("ProjectBorei", "SUPPLIED_BY", "V-305")
+
+    triples = kg.k_hop_neighbors("FinanceDept", max_hops=2)
+    finance_vendors = sorted({dst for _, rel, dst in triples if rel == "SUPPLIED_BY"})
+    print("Graph 2-hop Vendors for FinanceDept:", finance_vendors)
+
+    # 2. Query structured SQLite table using verified vendor IDs
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE invoices (vendor_id TEXT, status TEXT, amount REAL)")
+    conn.executemany(
+        "INSERT INTO invoices VALUES (?, ?, ?)",
+        [
+            ("V-102", "PAID", 82500.0),
+            ("V-209", "PAID", 60000.0),
+            ("V-209", "PENDING", 15000.0),
+            ("V-305", "PAID", 40000.0),
+        ],
+    )
+
+    placeholders = ",".join("?" for _ in finance_vendors)
+    sql = f"SELECT vendor_id, SUM(amount) FROM invoices WHERE vendor_id IN ({placeholders}) AND status = ? GROUP BY vendor_id"
+    rows = execute_safe_readonly_sql(conn, sql, (*finance_vendors, "PAID"))
+    print("SQL Verified Paid Spend:", rows)
+```
+
+**លទ្ធផលរំពឹងទុក (Expected Output)**៖
+
+```text
+Graph 2-hop Vendors for FinanceDept: ['V-102', 'V-209']
+SQL Verified Paid Spend: [('V-102', 82500.0), ('V-209', 60000.0)]
+```
+
+---
+
+## 8. ការអនុវត្តជាមួយ Library ជាក់ស្តែង (Library Implementation)
+
+នៅក្នុង Production គេប្រើ **Neo4j** (ឬ NetworkX / Apache AGE ក្នុង PostgreSQL) សម្រាប់ Graph Queries (`Cypher`) និង **SQLAlchemy / `sqlglot`** សម្រាប់ Validate AST មុនរត់ Text-to-SQL។
+
+- **តម្រូវការ**: `pip install sqlglot neo4j`
+
+```python
+import sqlglot
+from sqlglot import exp
+
+ALLOWED_TABLES = {"invoices", "vendors", "orders"}
+
+
+def validate_generated_sql(sql: str) -> str:
+    """Parse SQL AST to enforce SELECT-only and table allowlist."""
+    parsed = sqlglot.parse_one(sql, read="postgres")
+    if not isinstance(parsed, exp.Select):
+        raise ValueError("Only SELECT queries are permitted.")
+
+    referenced_tables = {t.name.lower() for t in parsed.find_all(exp.Table)}
+    disallowed = referenced_tables - ALLOWED_TABLES
+    if disallowed:
+        raise ValueError(f"Access denied for tables: {disallowed}")
+
+    # Enforce row cap if caller omitted LIMIT
+    if parsed.args.get("limit") is None:
+        parsed = parsed.limit(100)
+    return parsed.sql(dialect="postgres")
+```
+
+<Callout type="info" title="Troubleshooting Tips">
+  1. **ប្រើ `sqlglot` AST Validation ជំនួស Regex ធម្មតា**៖ Regex អាចត្រូវគេបំភាន់ដោយ SQL comments (`/* ... */`) ឬ Subqueries។ AST Parser ផ្ទៀងផ្ទាត់រចនាសម្ព័ន្ធពិតនៃ Query និងតារាងដែលអនុញ្ញាត។
+  2. **Entity Resolution (Deduplication) ក្នុង GraphRAG**៖ ឯកសារផ្សេងគ្នាអាចសរសេរ `"OpenAI"`, `"Open AI"`, និង `"OpenAI Inc."`។ បើគ្មាន Entity Merging ទេ Graph នឹងបែកជា ៣ Nodes ដាច់ពីគ្នា ធ្វើឱ្យ Multi-Hop Traversal ដាច់ខ្សែ!
+</Callout>
+
+---
+
+## 9. លំហាត់អនុវត្តផ្ទាល់ (Hands-on Exercises)
+
+1. **ជ្រើសរើស Architecture**: ចាត់ថ្នាក់សំណួរទាំង ៣ ទៅជា `Vector RAG`, `GraphRAG Global`, ឬ `Text-to-SQL`៖
+   - (ក) *"តើចំណូលមធ្យមក្នុង ១ ការបញ្ជាទិញនៅខែមករា 2026 ស្មើប៉ុន្មាន?"*
+   - (ខ) *"តើគោលការណ៍ Password Rotation តម្រូវឱ្យប្តូររៀងរាល់ប៉ុន្មានថ្ងៃ?"*
+   - (គ) *"តើនិន្នាការត្អូញត្អែរធំៗទូទាំងសារមតិអតិថិជន ១០,០០០ ច្បាប់មានអ្វីខ្លះ?"*
+2. **បង្ការ Hub Explosion**: ក្នុង `MiniKnowledgeGraph.k_hop_neighbors` តើត្រូវកែប្រែកូដយ៉ាងណាដើម្បីកំណត់ `max_degree_per_node = 20` កុំឱ្យ Super-node ទាញ Edges រាប់ពាន់?
+3. **សុវត្ថិភាព SQL**: ហេតុអ្វីបានជាការបង្កើត `SELECT` query ដោយបិទ `tenant_id` នៅក្នុង System Prompt តែមួយមុខមិនគ្រប់គ្រាន់សម្រាប់ Multi-Tenant Text-to-SQL?
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    **១. ចំណាត់ថ្នាក់សំណួរ៖**
+    - (ក) **Text-to-SQL** (`AVG(amount)` លើតារាង `orders` ក្នុងចន្លោះកាលបរិច្ឆេទ)។
+    - (ខ) **Vector RAG** (Fact lookup ច្បាស់លាស់ក្នុង Policy Document)។
+    - (គ) **GraphRAG Global** (ឬ Map-Reduce Summarization ឆ្លងឯកសារទាំងមូល)។
+
+    **២. Degree Cap ក្នុង `k_hop_neighbors`៖**
+    ```python
+    for rel, nbr in self.adj[node][:max_degree_per_node]:
+        ...
+    ```
+    (នៅក្នុង Production គេតម្រៀប Edges តាម Edge Weight ឬ Relevance Score មុននឹង Slice `[:max_degree_per_node]`។)
+
+    **៣. Multi-Tenant SQL Security：**
+    - Prompt Injection ឬ LLM កំហុសអាចភ្លេច `WHERE tenant_id = ...`។ ត្រូវអនុវត្ត **PostgreSQL Row-Level Security (RLS)** ឬ Inject `tenant_id` filter នៅកម្រិត Database Session/AST Rewrite ជានិច្ច!
+  </Accordion>
+</Accordions>
+
+---
+
+## 10. សំណួរវាយតម្លៃ និងសំណួរសម្ភាសន៍ (Quiz & Interview Questions)
+
+<InteractiveQuiz
+  lessonId="07-advanced-rag/graph-rag-and-structured-retrieval"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជា Flat Vector Search (Top-5 Chunks) បរាជ័យលើសំណួរ Global Summarization ដូចជា 'តើនិន្នាការធំៗក្នុងឯកសារ 5,000 ច្បាប់មានអ្វីខ្លះ?'",
+      options: [
+        "ព្រោះ Cosine Similarity មិនដំណើរការលើអត្ថបទភាសាអង់គ្លេស",
+        "ព្រោះ Top-5 Chunks តំណាងឱ្យតែផ្នែកតូចបំផុតនៃ Corpus មិនអាចគ្របដណ្តប់ប្រធានបទរួមឆ្លងឯកសារទាំងអស់បានទេ",
+        "ព្រោះ Vector Database ផ្ទុកបានត្រឹម 1,000 ឯកសារប៉ុណ្ណោះ",
+        "ព្រោះ HNSW លុបពាក្យសំខាន់ៗចេញពី Index"
+      ],
+      correctIndex: 1,
+      explanation: "Vector Top-K ត្រូវបានរចនាសម្រាប់ Local Relevance (រកចំណុចជាក់លាក់) មិនមែនសម្រាប់ Global Aggregation ឆ្លង Corpus ទាំងមូលឡើយ។ GraphRAG Global Search ដោះស្រាយដោយ Community Summaries + Map-Reduce។"
+    },
+    {
+      id: "q2",
+      prompt: "ក្នុងស្ថានភាពណាដែល Text-to-SQL មានប្រៀបជាង Vector RAG ដាច់ខាត?",
+      options: [
+        "នៅពេលសួរអំពីអត្ថន័យប្រៀបធៀបក្នុងគោលការណ៍ HR",
+        "នៅពេលសួររកការគណនា SUM, COUNT, AVG ឬ Filter តឹងរ៉ឹងលើទិន្នន័យតារាងរចនាសម្ព័ន្ធ",
+        "នៅពេលឯកសារជា Scanned PDF គ្មានតារាង",
+        "នៅពេលសំណួរមិនមានទិន្នន័យលេខ"
+      ],
+      correctIndex: 1,
+      explanation: "LLM និង Vector Embeddings មិនអាចធ្វើការគណនា Aggregation ត្រឹមត្រូវលើទិន្នន័យរាប់ពាន់ជួរដោយផ្ទាល់ពី Chunks បានទេ។ SQL Database ផ្តល់លទ្ធផលគណនា 100% Deterministic។"
+    },
+    {
+      id: "q3",
+      prompt: "តើវិធានការណ៍សុវត្ថិភាពសំខាន់បំផុតអ្វីខ្លះត្រូវដាក់មុនរត់ SQL ដែលបង្កើតដោយ LLM?",
+      options: [
+        "ប្រើ Temperature = 1.0 ដើម្បីឱ្យ SQL មានភាពច្នៃប្រឌិត",
+        "រត់លើ Read-Only DB Role, ផ្ទៀងផ្ទាត់ AST (SELECT only + Table Allowlist), ដាក់ LIMIT និង Enforce Tenant RLS",
+        "បង្ហាញ Database Admin Password ក្នុង System Prompt",
+        "អនុញ្ញាតឱ្យ LLM រត់ UPDATE និង DELETE ដោយស្វ័យប្រវត្តិ"
+      ],
+      correctIndex: 1,
+      explanation: "SQL ដែលបង្កើតដោយ LLM គឺជា Untrusted Input។ ត្រូវការ Defense-in-depth៖ Read-only connection, AST allowlist, row limit និង Row-Level Security។"
+    }
+  ]}
+/>
+
+### សំណួរសម្ភាសន៍វិស្វករ RAG (Interview Questions)
+
+<Accordions>
+  <Accordion title="១. តើអ្នកពន្យល់ពី Trade-off រវាង GraphRAG និង Hybrid Vector RAG ទៅ CTO ដោយរបៀបណា?">
+    Hybrid Vector RAG ថោក លឿន ($<100\text{ ms}$) និងគ្រប់គ្រាន់សម្រាប់ ~80% នៃសំណួរ Fact Lookup។ GraphRAG បន្ថែម Indexing Cost ខ្ពស់ ($10\times\text{–}50\times$ LLM calls ពេល Build Graph) និង Complexity ខាង Entity Resolution ប៉ុន្តែវាចាំបាច់សម្រាប់ 20% ដែលជាសំណួរ Global Themes ឬ Multi-Hop Relational Discovery។
+  </Accordion>
+  <Accordion title="២. តើធ្វើដូចម្តេចទើប LLM សរសេរ Text-to-SQL បានត្រឹមត្រូវលើ Database ដែលមាន 150 តារាង?">
+    កុំបញ្ចូល Schema 150 តារាងទាំងអស់ទៅក្នុង Prompt! ត្រូវធ្វើ **Schema Retrieval (Table RAG)** ជាមុន — Embed ការពិពណ៌នាតារាងនីមួយៗ រួចទាញយកតែ Top-5 តារាងដែលពាក់ព័ន្ធ បូកជាមួយ Sample Rows ៣ ជួរ និង Semantic Layer Definitions មុនឱ្យ LLM សរសេរ SQL។
+  </Accordion>
+</Accordions>
+
+---
+
+## 11. សេចក្តីសង្ខេប (Summary)
+
+- **Flat Vector Search** ល្អសម្រាប់ Local Fact Retrieval ប៉ុន្តែខ្សោយលើ Global Corpus Summaries និង Multi-Hop Connections។
+- **GraphRAG** សាងសង់ Entity-Relation Graph និង Hierarchical Community Summaries ដើម្បីឆ្លើយទាំង Local Multi-Hop និង Global Map-Reduce Queries។
+- **Text-to-SQL** ដោះស្រាយទិន្នន័យតារាង និងការគណនា `SUM/COUNT/AVG` ដោយភាពជាក់លាក់ ប៉ុន្តែត្រូវមាន Read-Only Role, AST Validation និង Row-Level Security ជានិច្ច។

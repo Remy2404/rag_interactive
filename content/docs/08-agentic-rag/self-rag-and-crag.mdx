@@ -1,0 +1,436 @@
+---
+title: "Corrective RAG (CRAG) & Self-RAG"
+description: "Corrective RAG និងការវាយតម្លៃខ្លួនឯង"
+---
+
+<LessonProgress
+  lessonId="08-agentic-rag/self-rag-and-crag"
+  lessonTitle="Module 8 · Lesson 2: Corrective RAG (CRAG) & Self-RAG"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- ពន្យល់ពីរបៀបដែល **Corrective RAG (CRAG)** ដោះស្រាយបញ្ហា "Garbage In, Garbage Out" តាមរយៈ Retrieval Evaluator ៣ កម្រិត (`Correct`, `Ambiguous`, `Incorrect`)។
+- បែងចែកភាពខុសគ្នារវាង **CRAG** (ជួសជុល Context មុន Generation) និង **Self-RAG** (Reflection Tokens៖ Retrieve Decision, Relevance, Support/Faithfulness និង Utility)។
+- រចនា **Self-Correction Loop** ដែលធ្វើ Query Rewrite, Knowledge Strip Filtering និង Web/Fallback Retrieval ដោយមាន Iteration Cap។
+- អនុវត្ត CRAG Grader + Hallucination Verifier Pipeline ក្នុង Python និងសង្កេត Failure Modes ក្នុង `RAGPipelineExplorer`។
+
+---
+
+## 2. បញ្ហា និងការប្រៀបធៀបក្នុងជីវិតពិត (Problem & Real-World Analogy)
+
+### បញ្ហា៖ Naive RAG បង្ខំឱ្យ LLM ឆ្លើយទោះឯកសារខុសប្រធានបទក៏ដោយ
+
+នៅក្នុង Naive RAG បើ Retriever ទាញបាន Top-3 chunks ដែល **មិនពាក់ព័ន្ធសោះ** (ឧ. សំណួរសួរពី `"Refund Policy"` ប៉ុន្តែ Retriever ទាញបាន `"Shipping Policy"` ដោយសារពិន្ទុទាប `cos=0.41`)៖
+- ប្រព័ន្ធនៅតែញាត់ Chunk ខុសនោះចូល Prompt ហើយបង្ខំឱ្យ LLM បង្កើតចម្លើយ!
+- លទ្ធផល៖ LLM អាច **Abstain** (បើ Prompt ល្អ ប៉ុន្តែអ្នកប្រើនៅតែមិនបានចម្លើយ) ឬអាក្រក់ជាងនេះគឺ **Hallucinate** (ប្រឌិតចម្លើយពី Parametric Memory ហើយដាក់ Citation ក្លែងក្លាយ)។
+
+### ការប្រៀបធៀប៖ អ្នកកែសម្រួលអត្ថបទដែលចេះផ្ទៀងផ្ទាត់ប្រភព (Fact-Checking Editor)
+
+ស្រមៃថាអ្នកសារព័ត៌មានម្នាក់ប្រគល់ឯកសារយោង ៥ សន្លឹកឱ្យនិពន្ធនាយក៖
+- **CRAG (Pre-Generation Grader)**៖ និពន្ធនាយកពិនិត្យឯកសារទាំង ៥ **មុនសរសេរអត្ថបទ**៖
+  - បើឯកសារគ្រប់គ្រាន់ (`Correct`) → ដកយកតែឃ្លាសំខាន់ (Knowledge Refinement) រួចសរសេរ។
+  - បើឯកសារពាក់កណ្តាលមិនច្បាស់ (`Ambiguous`) → រក្សាទុកផ្នែកល្អ ហើយបញ្ជាឱ្យរកឯកសារបន្ថែម។
+  - បើឯកសារខុសទាំងស្រុង (`Incorrect`) → បោះចោលឯកសារនោះភ្លាម រួច Rewrite សំណួរ និងស្វែងរកតាម **Web / Fallback Source**។
+- **Self-RAG (Post-Generation Critic)**៖ ក្រោយសរសេររួច និពន្ធនាយកអានផ្ទៀងផ្ទាត់ម្តងទៀតថា *"តើគ្រប់ប្រយោគក្នុងចម្លើយមានភស្តុតាងគាំទ្រពីឯកសារពិតឬទេ?"* (IsSupported Check)។
+
+---
+
+## 3. ទ្រឹស្តី (Theory)
+
+### ១. Corrective RAG (CRAG — Yan et al., 2024)
+CRAG បន្ថែម **Retrieval Evaluator (Lightweight Classifier / LLM Grader)** នៅចន្លោះ Retriever និង Generator ដើម្បីចាត់ថ្នាក់ឯកសារដែលទាញបានជា ៣ ស្ថានភាព៖
+1. **`Correct`** (មាន Chunk យ៉ាងតិច ១ ពាក់ព័ន្ធខ្លាំង)៖ ធ្វើ **Decompose-then-Recompose** — បំបែក Chunk ជា Strip/Sentences, លុប Strip មិនពាក់ព័ន្ធ និងរក្សាទុកតែភស្តុតាងស្អាត។
+2. **`Incorrect`** (គ្រប់ Chunk មិនពាក់ព័ន្ធ)៖ បោះបង់លទ្ធផល Vector DB ចោល, Rewrite សំណួរទៅជា Search Keywords ថ្មី ហើយ Fallback ទៅ **Web Search / Secondary Knowledge Base**។
+3. **`Ambiguous`** (ពិន្ទុប្រហាក់ប្រហែល មិនច្បាស់ថាគ្រប់គ្រាន់)៖ ផ្សំទាំង Filtered Internal Chunks និង Web/Rewritten Retrieval ចូលគ្នា។
+
+### ២. Self-RAG (Asai et al., 2023)
+Self-RAG បង្រៀនឬប្រើ Prompts/Critics ដើម្បីវាយតម្លៃ ៤ Reflection Dimensions ឆ្លងកាត់ដំណើរការ៖
+- **Retrieve (`[Retrieve]`)**៖ តើសំណួរនេះត្រូវការ Retrieval ទេ?
+- **IsRel (`[Relevant]` / `[Irrelevant]`)**៖ តើ Chunk នីមួយៗពាក់ព័ន្ធនឹងសំណួរទេ?
+- **IsSup (`[Fully Supported]` / `[Partially]` / `[No Support]`)**៖ តើចម្លើយដែលបានបង្កើតមានភស្តុតាងក្នុង Chunk គាំទ្រឬទេ? (ចាប់ Hallucination!)
+- **IsUse (`[Utility 1–5]`)**៖ តើចម្លើយឆ្លើយចំគោលដៅអ្នកប្រើប្រាស់ពិតប្រាកដទេ?
+
+<Callout type="warn" title="ជៀសវាង Infinite Self-Correction Loops">
+  បើ Grader តែងតែឱ្យពិន្ទុ `Incorrect` ហើយបញ្ជាឱ្យ Rewrite → Retrieve ម្តងហើយម្តងទៀត Agent អាចជាប់គាំងក្នុង Infinite Loop! ត្រូវកំណត់ **`max_rewrites = 2`** (ឬ `max_loops = 3`) ជានិច្ច ហើយបើនៅតែ `Incorrect` ក្រោយ Loop ចុងក្រោយ ត្រូវត្រឡប់ **Safe Abstention**។
+</Callout>
+
+---
+
+## 4. ការពន្យល់តាមជំហានជាមួយរូបភាព (Step-by-Step Visual Explanation)
+
+តាមដានដំណើរការ **CRAG + Self-RAG Verification Loop** ទាំង ៤ ជំហានខាងក្រោម៖
+
+<StepDiagram
+  title="CRAG & Self-RAG Self-Correction Loop"
+  objective="បង្ហាញការត្រួតពិនិត្យគុណភាព Retrieval (Correct/Ambiguous/Incorrect), ការកែសំណួរឡើងវិញ និងការផ្ទៀងផ្ទាត់ Hallucination មុនផ្ញើទៅអ្នកប្រើ។"
+  origin="simulated-toy"
+  nodes={[
+    { id: "ret", label: "1. Initial Retrieval", sublabel: "Top-K Vector/Hybrid", x: 16, y: 80, role: "query" },
+    { id: "grade", label: "2. Relevance Grader", sublabel: "Correct / Ambiguous / Bad", x: 204, y: 80, role: "process" },
+    { id: "fix", label: "3. Corrective Action", sublabel: "Rewrite + Web Fallback", x: 392, y: 80, role: "data" },
+    { id: "verify", label: "4. Generate & Verify", sublabel: "IsSup / IsUse Check", x: 580, y: 80, role: "output" },
+  ]}
+  edges={[
+    { id: "e1", from: "ret", to: "grade", label: "candidates" },
+    { id: "e2", from: "grade", to: "fix", label: "if not Correct" },
+    { id: "e3", from: "fix", to: "verify", label: "clean context" },
+  ]}
+  steps={[
+    {
+      id: "s1",
+      title: "ទាញ Top-K Candidates ដំបូង",
+      explanation: "Retriever ទាញឯកសារ 4 chunks ពី Internal Vector DB។ ប៉ុន្តែឯកសារទាំងនោះនិយាយពី Shipping ជំនួសឱ្យ Refund Policy។",
+      activeNodeIds: ["ret"],
+      activeEdgeIds: [],
+      formula: "Retrieved: [Chunk #03: Shipping 3-5 days (cos=0.41)]",
+    },
+    {
+      id: "s2",
+      title: "CRAG Relevance Grader វាយតម្លៃ",
+      explanation: "Grader ពិនិត្យគូ (Query, Chunk) រួចដាក់ស្លាក 'Incorrect' ព្រោះ Chunk #03 មិនមានចម្លើយអំពី Refund ទេ ដូច្នេះបញ្ឈប់ការផ្ញើទៅ Generator ភ្លាម។",
+      activeNodeIds: ["ret", "grade"],
+      activeEdgeIds: ["e1"],
+      formula: "Grader(q, Chunk #03) = INCORRECT (0/1 relevant)",
+    },
+    {
+      id: "s3",
+      title: "Corrective Action: Rewrite + Fallback Source",
+      explanation: "ប្រព័ន្ធ Rewrite សំណួរជា 'enterprise refund cancellation terms' ហើយស្វែងរកក្នុង Fallback/Web Index រកឃើញ Refund Policy ពិត (Chunk #14) រួចចម្រោះយក Knowledge Strips។",
+      activeNodeIds: ["grade", "fix"],
+      activeEdgeIds: ["e2"],
+      formula: "Rewrite → Fallback Search → [Chunk #14: 14-day refund] (CORRECT)",
+    },
+    {
+      id: "s4",
+      title: "បង្កើតចម្លើយ និង Self-RAG Support Check",
+      explanation: "LLM បង្កើតចម្លើយរួច Self-RAG Critic ផ្ទៀងផ្ទាត់ថាគ្រប់ការអះអាង (14 days, digital license exception) មានការគាំទ្រពី Chunk #14 100% មុនបង្ហាញអ្នកប្រើ។",
+      activeNodeIds: ["fix", "verify"],
+      activeEdgeIds: ["e3"],
+      formula: "IsSupported = FULLY_SUPPORTED | IsUseful = 5/5 → Emit Answer",
+    },
+  ]}
+/>
+
+---
+
+## 5. មន្ទីរពិសោធន៍អន្តរកម្ម (Interactive Playground)
+
+### ក. សង្កេត Retrieval Failure ដែល CRAG ត្រូវជួសជុល
+
+ប្រើ `RAGPipelineExplorer` ខាងក្រោម ហើយប្តូរ Mode រវាង **Healthy** និង **Failure Mode**។ សង្កេតមើលដំណាក់កាលទី ៣ (`3. Top-K Retrieval (Missed!)`) ក្នុង Failure Mode ដែលប្រព័ន្ធ Naive RAG ទាញបាន `[Chunk #03: shipping takes 3-5 days]` — នេះគឺជាចំណុចពិតប្រាកដដែល **CRAG Relevance Grader** ចាប់បាន និងបង្ខំឱ្យធ្វើ Rewrite / Fallback មុនដំណាក់កាលទី ៤!
+
+<RAGPipelineExplorer />
+
+### ខ. ការសម្រេចចិត្ត ៣ ផ្លូវរបស់ CRAG Grader
+
+តាមដានរបៀបដែល CRAG ចាត់ការលើលទ្ធផល Grading ទាំង ៣ ស្ថានភាព៖
+
+<AnimatedExplainer
+  title="CRAG 3-State Corrective Decision Matrix"
+  objective="មើលពីរបៀបដែល CRAG ផ្លាស់ប្តូរ Action រវាង Correct, Ambiguous និង Incorrect ដោយផ្អែកលើចំនួន Relevant Chunks។"
+  origin="simulated-toy"
+  steps={[
+    {
+      id: "correct",
+      title: "ស្ថានភាពទី ១៖ CORRECT (≥ 1 High-Confidence Chunk)",
+      explanation: "ឯកសារផ្ទៃក្នុងមានភស្តុតាងច្បាស់។ CRAG មិនបាច់ហៅ Web Search ទេ គ្រាន់តែកាត់ចោលប្រយោគ Noise (Knowledge Refinement) រួចឆ្លើយ។",
+      formula: "relevant_count ≥ 1 & max_grade ≥ 0.75 → Refine Strips → Generate",
+      inputPreview: "Chunk #14: relevant=0.92 | Chunk #08: relevant=0.20",
+      outputPreview: "Kept only Chunk #14 strips → Grounded Answer (No Web Call)",
+      visualBars: [
+        { label: "Chunk #14 (Kept & Refined)", value: 0.92, highlight: true },
+        { label: "Chunk #08 (Pruned)", value: 0.20, highlight: false },
+      ],
+    },
+    {
+      id: "ambiguous",
+      title: "ស្ថានភាពទី ២៖ AMBIGUOUS (Partial Evidence)",
+      explanation: "ឯកសារផ្ទៃក្នុងនិយាយត្រឹមគោលការណ៍ឆ្នាំ 2024 ខណៈសំណួរសួរពីឆ្នាំ 2026។ CRAG រក្សាឯកសារល្អខ្លះ + បំពេញបន្ថែមពី Secondary/Web Retrieval។",
+      formula: "0.40 ≤ max_grade < 0.75 → Keep Internal + Add Web Search",
+      inputPreview: "Chunk #21 (2024 policy): relevant=0.55",
+      outputPreview: "Merged Context = Internal Strip (#21) + Web Search (2026 Update)",
+      visualBars: [
+        { label: "Internal Partial (#21)", value: 0.55, highlight: true },
+        { label: "Web Fallback (2026)", value: 0.88, highlight: true },
+      ],
+    },
+    {
+      id: "incorrect",
+      title: "ស្ថានភាពទី ៣៖ INCORRECT (All Chunks Irrelevant)",
+      explanation: "គ្រប់ Chunk ទទួលពិន្ទុទាប។ CRAG បោះបង់ Vector Results ទាំងស្រុង, Rewrite Query ហើយស្វែងរក Fallback Source។ បើអស់ Retry ត្រូវ Abstain។",
+      formula: "max_grade < 0.40 → Drop All → Rewrite + Fallback (or Abstain)",
+      inputPreview: "Chunk #03 (Shipping): relevant=0.18",
+      outputPreview: "Dropped Chunk #03 → Rewritten Query → Fallback Source",
+      visualBars: [
+        { label: "Chunk #03 (Dropped)", value: 0.18, highlight: false },
+        { label: "Fallback Source Hit", value: 0.85, highlight: true },
+      ],
+    },
+  ]}
+/>
+
+---
+
+## 6. ការពន្យល់តាមគណិតវិទ្យា (Mathematical Explanation)
+
+### ១. Document-Level Relevance & Action Policy
+សម្រាប់សំណួរ $q$ និងបណ្តុំ Top-$K$ Chunks $D_K = \{d_1, \dots, d_K\}$ Grader គណនាពិន្ទុពាក់ព័ន្ធ $g_i = G(q, d_i) \in [0, 1]$។ CRAG កំណត់ Thresholds $(\tau_{\text{low}}, \tau_{\text{high}})$៖
+
+$$
+\text{Action}(D_K) = \begin{cases}
+\text{CORRECT}, & \text{if } \max_i g_i \ge \tau_{\text{high}} \\
+\text{INCORRECT}, & \text{if } \max_i g_i < \tau_{\text{low}} \\
+\text{AMBIGUOUS}, & \text{otherwise } (\tau_{\text{low}} \le \max_i g_i < \tau_{\text{high}})
+\end{cases}
+$$
+
+### ២. Faithfulness / Support Rate (Self-RAG Check)
+បន្ទាប់ពីបង្កើតចម្លើយ $y$ ដែលបំបែកជា Atomic Claims $C = \{c_1, \dots, c_m\}$ ធៀបនឹង Context ដែលបានចម្រោះ $D^*$៖
+
+$$
+\text{SupportScore}(y, D^*) = \frac{1}{m} \sum_{j=1}^{m} \mathbb{I}\big[\text{entails}(D^*, c_j)\big]
+$$
+
+ប្រសិនបើ $\text{SupportScore}(y, D^*) < 1.0$ (មាន Claim ដែលគ្មានភស្តុតាងគាំទ្រ) ប្រព័ន្ធត្រូវកែលម្អចម្លើយឡើងវិញ ឬដក Claim នោះចេញ មុនបង្ហាញទៅអ្នកប្រើ។
+
+---
+
+## 7. ឧទាហរណ៍ Python ដំណើរការបាន (Runnable Python Example)
+
+ស្គ្រីបខាងក្រោមប្រើ **Python 3.10+ Stdlib** ដើម្បីអនុវត្ត **CRAG State Machine** (Grading → Knowledge Refinement ឬ Query Rewrite + Fallback) និង **Self-RAG Support Check** ដោយមាន `max_retries` ការពារ Infinite Loop។
+
+- **តម្រូវការ (Requirements)**: Python 3.10+ (Stdlib only)
+
+```python
+import re
+from dataclasses import dataclass
+from typing import Dict, List, Literal, Tuple
+
+ActionState = Literal["CORRECT", "AMBIGUOUS", "INCORRECT"]
+
+
+@dataclass
+class GradedDoc:
+    doc_id: str
+    text: str
+    score: float
+
+
+def tokens(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9]+", text.lower()))
+
+
+def grade_relevance(query: str, doc_text: str) -> float:
+    q_toks = {t for t in tokens(query) if len(t) > 2}
+    d_toks = tokens(doc_text)
+    if not q_toks:
+        return 0.0
+    return len(q_toks & d_toks) / len(q_toks)
+
+
+def decide_crag_action(
+    graded: List[GradedDoc], tau_low: float = 0.35, tau_high: float = 0.65
+) -> ActionState:
+    best = max((d.score for d in graded), default=0.0)
+    if best >= tau_high:
+        return "CORRECT"
+    if best < tau_low:
+        return "INCORRECT"
+    return "AMBIGUOUS"
+
+
+def refine_strips(query: str, docs: List[GradedDoc], min_sent_score: float = 0.30) -> List[str]:
+    strips: List[str] = []
+    for d in docs:
+        if d.score < min_sent_score:
+            continue
+        for sent in re.split(r"(?<=[.!?])\s+", d.text.strip()):
+            if grade_relevance(query, sent) >= min_sent_score:
+                strips.append(f"[{d.doc_id}] {sent}")
+    return strips
+
+
+def verify_claims_supported(claims: List[str], context_strips: List[str]) -> Tuple[bool, List[str]]:
+    ctx_tokens = tokens(" ".join(context_strips))
+    unsupported = []
+    for claim in claims:
+        c_toks = {t for t in tokens(claim) if len(t) > 2}
+        overlap = len(c_toks & ctx_tokens) / max(1, len(c_toks))
+        if overlap < 0.70:
+            unsupported.append(claim)
+    return len(unsupported) == 0, unsupported
+
+
+def run_crag_pipeline(query: str, internal_db: Dict[str, str], fallback_db: Dict[str, str]) -> str:
+    # Step 1: Initial retrieval + grading
+    graded = [GradedDoc(k, v, grade_relevance(query, v)) for k, v in internal_db.items()]
+    action = decide_crag_action(graded)
+    print(f"[CRAG Grader] Action={action} (best_score={max(d.score for d in graded):.2f})")
+
+    # Step 2: Corrective branching
+    if action == "CORRECT":
+        evidence = refine_strips(query, graded)
+    else:
+        rewritten = query.replace("money back", "refund policy").replace("return", "refund")
+        fb_graded = [GradedDoc(k, v, grade_relevance(rewritten, v)) for k, v in fallback_db.items()]
+        fb_evidence = refine_strips(rewritten, fb_graded)
+        evidence = (refine_strips(query, graded) if action == "AMBIGUOUS" else []) + fb_evidence
+
+    if not evidence:
+        return "ABSTAIN: No verified evidence found after fallback retrieval."
+
+    # Step 3: Simulated draft + Self-RAG support check
+    draft_claims = ["Customers can request a full refund within 14 days."]
+    supported, bad_claims = verify_claims_supported(draft_claims, evidence)
+    if not supported:
+        return f"BLOCKED (Hallucination risk on: {bad_claims})"
+
+    return f"VERIFIED ANSWER from {evidence[0]}"
+
+
+if __name__ == "__main__":
+    internal_docs = {
+        "int_03": "Standard shipping takes 3 to 5 business days.",
+        "int_09": "Support operates Monday to Friday.",
+    }
+    fallback_docs = {
+        "web_14": "Customers can request a full refund within 14 days of purchase. Digital licenses are excluded.",
+    }
+    user_query = "How do I get my money back after purchase?"
+    print(run_crag_pipeline(user_query, internal_docs, fallback_docs))
+```
+
+**លទ្ធផលរំពឹងទុក (Expected Output)**៖
+
+```text
+[CRAG Grader] Action=INCORRECT (best_score=0.00)
+VERIFIED ANSWER from [web_14] Customers can request a full refund within 14 days of purchase.
+```
+
+---
+
+## 8. ការអនុវត្តជាមួយ Library ជាក់ស្តែង (Library Implementation)
+
+ក្នុង Production គេនិយមប្រើ **LangGraph** ដើម្បីរចនា CRAG / Self-RAG ជា **Stateful Graph** ដែលមាន Conditional Edges (`grade_documents → generate` ឬ `rewrite_query → web_search`) និង `loop_count` guardrails។
+
+- **តម្រូវការ**: `pip install langgraph pydantic openai`
+
+```python
+from typing import List, Literal, TypedDict
+from pydantic import BaseModel
+
+
+class GradeOutput(BaseModel):
+    relevance: Literal["yes", "no"]
+    reason: str
+
+
+class CRAGState(TypedDict):
+    question: str
+    documents: List[str]
+    rewrite_count: int
+    web_search_needed: bool
+    answer: str
+
+
+def route_after_grading(state: CRAGState) -> Literal["generate", "rewrite_and_fallback", "abstain"]:
+    if state["documents"]:
+        return "generate"
+    if state["rewrite_count"] >= 2:
+        return "abstain"  # Hard loop cap prevents infinite retries
+    return "rewrite_and_fallback"
+```
+
+<Callout type="info" title="Troubleshooting Tips">
+  1. **ប្រើ Small/Fast Model ឬ Cross-Encoder សម្រាប់ Relevance Grader**៖ កុំប្រើ Frontier LLM ធំៗដាក់ពិន្ទុលើ Top-10 Chunks ម្តងមួយៗ (Sequential calls) ព្រោះនឹងបន្ថែម Latency ៣-៥ វិនាទី។ គួរប្រើ Cross-Encoder Reranker Threshold ឬ `gpt-4o-mini` Batch JSON Grading។
+  2. **Strip Prompt Injection មុន Web Fallback**៖ ឯកសារពី Web Search ជា Unverified Content — ត្រូវ Sanitize និង Wrap ក្នុង `<untrusted_web_context>` delimiters មុនបញ្ចូលក្នុង Prompt។
+</Callout>
+
+---
+
+## 9. លំហាត់អនុវត្តផ្ទាល់ (Hands-on Exercises)
+
+1. **កែតម្រូវ Thresholds**: ក្នុងស្គ្រីប Section 7 តើមានអ្វីកើតឡើងប្រសិនបើ `internal_docs` មាន `"int_05": "Purchase receipts are sent via email."` ហើយសំណួរគឺ `"How do I get my money back after purchase?"`? តើ `decide_crag_action` ត្រឡប់អ្វី?
+2. **បន្ថែម Loop Guardrail**: តើអ្នកត្រូវបន្ថែម Parameter `max_rewrites` នៅកន្លែងណាក្នុង `run_crag_pipeline` ប្រសិនបើ Fallback DB ក៏អាច Trigger ការ Rewrite ម្តងទៀត?
+3. **Self-RAG Conflict**: បើ `IsSup` Check រកឃើញថា ១ ក្នុងចំណោម ៣ ប្រយោគនៃចម្លើយ LLM គ្មានក្នុង Context តើប្រព័ន្ធគួរធ្វើអ្វីប្រសើរជាងគេ?
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    **១. ការវាយតម្លៃ `int_05`៖**
+    - ពាក្យសំខាន់ក្នុងសំណួរ (`how`, `get`, `money`, `back`, `after`, `purchase`) មាន ៦ ពាក្យ; `int_05` ត្រូវតែ ១ ពាក្យ (`purchase`) → `score = 1/6 ≈ 0.167 < 0.35` → នៅតែ **`INCORRECT`**! វាការពារមិនឱ្យ Chunks ដែលមានពាក្យជាន់តិចតួចបន្លំជា `CORRECT`។
+
+    **២. បន្ថែម `max_rewrites`៖**
+    - បង្កើត `for attempt in range(max_rewrites):` ជុំវិញជំហាន Rewrite + Retrieve ហើយ Break ភ្លាមនៅពេល `action == "CORRECT"` ឬពេល `attempt == max_rewrites - 1` ដោយ Return `ABSTAIN`។
+
+    **៣. ពេលប្រយោគ ១ ខ្វះភស្តុតាង៖**
+    - ផ្ញើ Draft + Evidence ត្រឡប់ទៅ Generator ជាមួយ Feedback ឱ្យលុបប្រយោគគ្មានភស្តុតាងចេញ ឬបន្ថែមឃ្លា *"ព័ត៌មានផ្នែកនេះមិនមានក្នុងឯកសារទេ"* (Regenerate once, not blindly emit)។
+  </Accordion>
+</Accordions>
+
+---
+
+## 10. សំណួរវាយតម្លៃ និងសំណួរសម្ភាសន៍ (Quiz & Interview Questions)
+
+<InteractiveQuiz
+  lessonId="08-agentic-rag/self-rag-and-crag"
+  questions={[
+    {
+      id: "q1",
+      prompt: "តើអ្វីជាភាពខុសគ្នាស្នូលរវាង Corrective RAG (CRAG) និង Naive RAG?",
+      options: [
+        "CRAG មិនប្រើ Vector Database ទេ",
+        "CRAG វាយតម្លៃគុណភាពឯកសារដែលទាញបាន (Correct/Ambiguous/Incorrect) មុន Generation ហើយចេះ Rewrite ឬ Fallback បើឯកសារមិនល្អ",
+        "CRAG ប្រើ Chunk Size ធំជាង 10,000 tokens ជានិច្ច",
+        "CRAG មិនអនុញ្ញាតឱ្យប្រើ Query Rewriting ទេ"
+      ],
+      correctIndex: 1,
+      explanation: "Naive RAG បញ្ជូន Top-K ទៅ LLM ដោយងងឹតងងល់ ចំណែក CRAG បញ្ចូល Relevance Grader និង Corrective Actions នៅចន្លោះ Retrieval និង Generation។"
+    },
+    {
+      id: "q2",
+      prompt: "ក្នុង CRAG នៅពេល Grader ផ្តល់លទ្ធផល 'INCORRECT' លើគ្រប់ឯកសារក្នុង Vector DB តើជំហានបន្ទាប់គួរធ្វើអ្វី?",
+      options: [
+        "ប្រាប់ LLM ឱ្យទាយចម្លើយពី Parametric Memory",
+        "បោះចោលឯកសារមិនពាក់ព័ន្ធទាំងនោះ Rewrite សំណួរ និង Fallback ទៅប្រភពបន្ថែម (ឬ Abstain បើអស់ Retry)",
+        "បង្កើន Temperature ដល់ 1.5",
+        "រក្សាទុកឯកសារខុសទាំងនោះហើយសង្ខេបវា"
+      ],
+      correctIndex: 1,
+      explanation: "ការបោះបង់ Irrelevant Chunks ការពារ Noise Poisoning ហើយការ Rewrite + Fallback ផ្តល់ឱកាសរកព័ត៌មានពិតមុននឹង Abstain។"
+    },
+    {
+      id: "q3",
+      prompt: "តើ Reflection Check ណាមួយក្នុង Self-RAG ដែលទទួលខុសត្រូវចាប់ Hallucination បន្ទាប់ពី LLM សរសេរចម្លើយរួច?",
+      options: [
+        "Retrieve Decision",
+        "IsSupported (Support / Faithfulness Verification ធៀបនឹង Context)",
+        "Token Fertility Check",
+        "Embedding Norm Check"
+      ],
+      correctIndex: 1,
+      explanation: "IsSupported ផ្ទៀងផ្ទាត់ថាចម្លើយរបស់ LLM ត្រូវបានគាំទ្រដោយភស្តុតាងក្នុង Retrieved Chunks ឬក៏បង្កើតឡើងដោយគ្មានប្រភព។"
+    }
+  ]}
+/>
+
+### សំណួរសម្ភាសន៍វិស្វករ RAG (Interview Questions)
+
+<Accordions>
+  <Accordion title="១. តើ CRAG និង Self-RAG បន្ថែម Latency ប៉ុន្មាន ហើយធ្វើដូចម្តេចកាត់បន្ថយវាក្នុង Production?">
+    បើប្រើ LLM Grader និង Post-Generation Critic ទាំងពីរ វាអាចបន្ថែម $1\text{–}3$ វិនាទី។ ក្នុង Production គេប្រើ **DeBERTa / BGE Cross-Encoder** ($\approx 40\text{ ms}$) ជំនួស LLM សម្រាប់ CRAG Relevance Grading និងប្រើ **Async Background Verification** ឬ Fast Small Model សម្រាប់ Support Check លើ High-Risk Domains (ច្បាប់/ហិរញ្ញវត្ថុ)។
+  </Accordion>
+  <Accordion title="២. តើ 'Knowledge Refinement (Decompose-then-Recompose)' ក្នុង CRAG ខុសពី Sentence Compression ធម្មតាដូចម្តេច?">
+    Knowledge Refinement ធ្វើឡើងបន្ទាប់ពី Grading សម្រេចថា Chunk នោះ `CORRECT` ឬ `AMBIGUOUS` — វាបំបែក Chunk ជា Knowledge Strips តូចៗ វាយតម្លៃ Strip នីមួយៗដាច់ដោយឡែកធៀបនឹង Query រួចផ្គុំតែ Strip ដែលពាក់ព័ន្ធឡើងវិញ ជួយលុប Off-topic paragraphs ក្នុង Chunk តែមួយ។
+  </Accordion>
+</Accordions>
+
+---
+
+## 11. សេចក្តីសង្ខេប (Summary)
+
+- **Corrective RAG (CRAG)** វាយតម្លៃ Retrieval ជា `Correct`, `Ambiguous`, ឬ `Incorrect` ដើម្បីចម្រោះ Knowledge Strips ឬ Rewrite/Fallback មុនពេលបញ្ជូនទៅ LLM។
+- **Self-RAG** បន្ថែមការត្រួតពិនិត្យខ្លួនឯងលើ ៤ ចំណុច៖ តម្រូវការ Retrieval, Relevance, Support (Faithfulness) និង Utility។
+- ត្រូវកំណត់ **Max Retry / Loop Cap** និង **Safe Abstention Fallback** ជានិច្ចដើម្បីការពារ Infinite Correction Loops។

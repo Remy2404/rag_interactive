@@ -2,6 +2,17 @@
   "title": "RAG Academy",
   "pages": [
     "index",
-    "foundations"
+    "01-ai-fundamentals",
+    "02-mathematics",
+    "03-embedding-engineering",
+    "04-document-engineering",
+    "05-vector-databases",
+    "06-basic-rag",
+    "07-advanced-rag",
+    "08-agentic-rag",
+    "09-rag-evaluation",
+    "10-production-rag",
+    "11-enterprise-capstone",
+    "12-advanced-ai-specialization"
   ]
 }

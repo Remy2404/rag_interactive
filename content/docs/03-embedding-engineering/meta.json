@@ -1,0 +1,11 @@
+{
+  "title": "03. Embedding Engineering",
+  "collapsible": true,
+  "defaultOpen": false,
+  "pages": [
+    "bi-encoders-vs-cross-encoders",
+    "multilingual-and-khmer-embeddings",
+    "sparse-and-late-interaction-embeddings",
+    "fine-tuning-and-matryoshka-embeddings"
+  ]
+}

@@ -1,0 +1,346 @@
+---
+title: Vectors, Norms & Dot Products
+description: ស្វែងយល់ពី Vector Space ℝ^d, ការគណនាប្រវែង L1/L2 Norms, Dot Product, Vector Projection និង Batch Matrix Multiplication សម្រាប់ RAG
+---
+
+<LessonProgress
+  lessonId="02-mathematics/vectors-and-linear-algebra"
+  lessonTitle="Module 2 · Lesson 1: វ៉ិចទ័រ, L2 Norms និង Dot Products"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- តំណាងអត្ថបទ ឬ Feature នីមួយៗជាវ៉ិចទ័រក្នុងលំហ $d$ វិមាត្រ $\mathbb{R}^d$។
+- គណនា **Vector Addition**, **Scalar Multiplication**, **$L_1$ Norm (Manhattan)** និង **$L_2$ Norm (Euclidean)** ទាំងដោយដៃ និងជាមួយ NumPy។
+- បកស្រាយអត្ថន័យធរណីមាត្រនៃ **Dot Product ($\mathbf{a} \cdot \mathbf{b}$)** និង **Vector Projection**។
+- អនុវត្ត **Matrix-Vector Multiplication ($\mathbf{D}\mathbf{q}$)** ដើម្បីគណនាពិន្ទុស្រដៀងគ្នាលើឯកសាររាប់ពាន់ក្នុង Batch តែមួយ។
+
+---
+
+## 2. បញ្ហា និងការប្រៀបធៀបក្នុងជីវិតពិត (Problem & Real-World Analogy)
+
+### បញ្ហា៖ តើកុំព្យូទ័រគណនាភាពស្រដៀងគ្នាលើឯកសារ ១០,០០០ ដុំក្នុង ១០ មិល្លីវិនាទីយ៉ាងដូចម្តេច?
+
+កុំព្យូទ័រមិនយល់អក្សរខ្មែរ ឬអង់គ្លេសដោយផ្ទាល់ទេ។ វាយល់តែលេខ និងប្រតិបត្តិការជួរដេក-ជួរឈរ (Linear Algebra) ប៉ុណ្ណោះ។ ប្រសិនបើអ្នកមានឯកសារ ១០,០០០ chunks ហើយរត់ `for` loop ក្នុង Python ដើម្បីប្រៀបធៀបម្តងមួយៗ ប្រព័ន្ធនឹងយឺត។ ប៉ុន្តែនៅពេលរៀបចំវ៉ិចទ័រទាំងអស់ជា **Matrix $\mathbf{D} \in \mathbb{R}^{N \times d}$** និង Query ជា **Vector $\mathbf{q} \in \mathbb{R}^d$** GPU/CPU SIMD អាចគណនា $\mathbf{D}\mathbf{q}$ ព្រមគ្នាក្នុងពេលតែមួយបានយ៉ាងលឿន!
+
+### ការប្រៀបធៀប៖ កូអរដោណេ GPS និងពិន្ទុជំនាញច្រើនផ្នែក
+
+ស្រមៃថាឯកសារនីមួយៗត្រូវបានវាយតម្លៃលើលក្ខណៈ ៣ យ៉ាង៖ `[AI, Cooking, Cloud]`។
+- ឯកសារទី ១ អំពី RAG: $\mathbf{d}_1 = [0.9, 0.0, 0.2]$
+- ឯកសារទី ២ អំពីសម្លម្ជូរ: $\mathbf{d}_2 = [0.0, 0.95, 0.0]$
+- សំណួរអ្នកប្រើ: $\mathbf{q} = [0.8, 0.0, 0.4]$
+
+**Dot Product** គឺជាការគុណពិន្ទុជំនាញនីមួយៗរួចបូកបញ្ចូលគ្នា៖ $\mathbf{d}_1 \cdot \mathbf{q} = (0.9)(0.8) + (0)(0) + (0.2)(0.4) = 0.80$ ខណៈ $\mathbf{d}_2 \cdot \mathbf{q} = 0$! កាលណាឯកសារ និងសំណួរមានតម្លៃធំនៅ Axis ដូចគ្នា ផលគុណ Dot Product កាន់តែធំ។
+
+---
+
+## 3. ទ្រឹស្តី (Theory)
+
+### ១. Vectors និង Vector Norms ($L_1$ vs $L_2$)
+
+វ៉ិចទ័រ $\mathbf{v} = [v_1, v_2, \dots, v_d]^\top \in \mathbb{R}^d$ គឺជាចំណុច ឬព្រួញចេញពីចំណុចគោល $(0, \dots, 0)$ ទៅកាន់កូអរដោណេនោះ។ ដើម្បីវាស់ "ទំហំ" ឬ "ប្រវែង" នៃវ៉ិចទ័រ យើងប្រើ **Norm**៖
+
+- **$L_1$ Norm (Manhattan Distance from Origin)**: បូកតម្លៃដាច់ខាតនៃធាតុទាំងអស់។ ពេញនិយមក្នុង Sparse Vectors (BM25 / SPLADE) និង L1 Regularization។
+- **$L_2$ Norm (Euclidean Length)**: ប្រវែងបន្ទាត់ត្រង់តាមទ្រឹស្តីបទពីតាគ័រ។ ជា Norm ស្តង់ដារសម្រាប់ Dense Embeddings និង Normalization។
+
+### ២. Dot Product និង Vector Projection
+
+**Dot Product (Inner Product)** រវាង $\mathbf{a}$ និង $\mathbf{b}$ មាននិយមន័យពីរដែលមានតម្លៃស្មើគ្នា៖
+1. **Algebraic**: $\mathbf{a} \cdot \mathbf{b} = \sum_{i=1}^{d} a_i b_i$ (ងាយស្រួលគណនាក្នុងកូដ)។
+2. **Geometric**: $\mathbf{a} \cdot \mathbf{b} = \|\mathbf{a}\|_2 \|\mathbf{b}\|_2 \cos\theta$ (បង្ហាញទំនាក់ទំនងជាមួយមុំ $\theta$)។
+
+**Vector Projection** ($\text{proj}_{\mathbf{b}}(\mathbf{a})$) គឺជាស្រមោលកែងរបស់វ៉ិចទ័រ $\mathbf{a}$ ទម្លាក់មកលើបន្ទាត់នៃវ៉ិចទ័រ $\mathbf{b}$៖
+- បើ $\mathbf{a}$ ស្របទិសដៅជាមួយ $\mathbf{b}$ ស្រមោលនោះវែង និងមានទិសដៅដូច $\mathbf{b}$។
+- បើ $\mathbf{a}$ កែងនឹង $\mathbf{b}$ ($\theta = 90^\circ$) ស្រមោលនោះរួមមកត្រឹម Zero Vector $[0, 0]$។
+
+### ៣. Matrix Multiplication ($\mathbf{D}\mathbf{q}$) ក្នុង Batch Retrieval
+
+ប្រសិនបើ Vector Store ផ្ទុក $N$ document embeddings ទំហំ $d$ ជា Matrix $\mathbf{D} \in \mathbb{R}^{N \times d}$ នោះជួរដេកទី $i$ គឺ $\mathbf{d}_i^\top$។ ការគុណ Matrix-Vector $\mathbf{s} = \mathbf{D}\mathbf{q} \in \mathbb{R}^N$ គណនា Dot Product រវាង $\mathbf{q}$ និងឯកសារទាំង $N$ ក្នុងប្រតិបត្តិការ BLAS/SIMD តែមួយ!
+
+<Callout type="warn" title="Dimension Mismatch គឺជា Bug ដែលកើតញឹកញាប់បំផុត">
+  ដើម្បីគណនា $\mathbf{D}\mathbf{q}$ បាន វិមាត្រជួរឈររបស់ $\mathbf{D}$ ត្រូវតែស្មើប្រវែង $\mathbf{q}$ ជានិច្ច ($d_D = d_q$)។ បើអ្នក Index ដោយ `bge-m3` ($d=1024$) ហើយ Query ដោយ `text-embedding-3-small` ($d=1536$) ប្រព័ន្ធនឹងបោះ Error `shapes not aligned`!
+</Callout>
+
+---
+
+## 4. ការពន្យល់តាមជំហានជាមួយរូបភាព (Step-by-Step Visual Explanation)
+
+តាមដានដំណើរការ ៤ ជំហានពី Document Vectors ទៅកាន់ Batch Matrix Scoring។
+
+<StepDiagram
+  title="ពី Vectors នីមួយៗទៅជា Batch Matrix Scoring"
+  objective="បង្ហាញលំហូរ ៤ ជំហាននៃ Linear Algebra ក្នុង Semantic Search។"
+  origin="simulated-toy"
+  nodes={[
+    { id: "vecs", label: "1. Build Matrix D", sublabel: "N × d Document Matrix", x: 16, y: 80, role: "data" },
+    { id: "norms", label: "2. L2 Norms", sublabel: "‖d_i‖₂ & ‖q‖₂", x: 204, y: 80, role: "process" },
+    { id: "dot", label: "3. Matrix Mul D·q", sublabel: "Batch Dot Products", x: 392, y: 80, role: "query" },
+    { id: "scores", label: "4. Score Vector s", sublabel: "Top-K Argmax", x: 580, y: 80, role: "output" },
+  ]}
+  edges={[
+    { id: "e1", from: "vecs", to: "norms", label: "row-wise" },
+    { id: "e2", from: "norms", to: "dot", label: "unit vectors" },
+    { id: "e3", from: "dot", to: "scores", label: "s ∈ ℝ^N" },
+  ]}
+  steps={[
+    {
+      id: "s1",
+      title: "រៀបចំឯកសារជា Matrix D (N × d)",
+      explanation: "ឯកសារ N ចំនួនត្រូវបានដាក់តម្រៀបជាជួរដេកក្នុង Matrix D ដែលមាន d ជួរឈរ។",
+      activeNodeIds: ["vecs"],
+      activeEdgeIds: [],
+      formula: "D shape = (N, d),  q shape = (d,)",
+    },
+    {
+      id: "s2",
+      title: "គណនាប្រវែង L2 Norm នៃជួរដេកនីមួយៗ",
+      explanation: "គណនា ‖d_i‖₂ = √(Σ d_ij²) សម្រាប់គ្រប់ឯកសារ ដើម្បីត្រៀម Normalize ទៅជា Unit Vectors។",
+      activeNodeIds: ["vecs", "norms"],
+      activeEdgeIds: ["e1"],
+      formula: "d̂_i = d_i / ‖d_i‖₂  ⇒  ‖d̂_i‖₂ = 1",
+    },
+    {
+      id: "s3",
+      title: "គុណ Matrix-Vector (D̂ · q̂)",
+      explanation: "BLAS/NumPy ប្រើ CPU SIMD ឬ GPU Tensor Cores ដើម្បីគុណធាតុរួមគ្នាលើគ្រប់ជួរដេកព្រមគ្នា។",
+      activeNodeIds: ["norms", "dot"],
+      activeEdgeIds: ["e2"],
+      formula: "s_i = Σ_j D̂_ij · q̂_j",
+    },
+    {
+      id: "s4",
+      title: "ទទួល Score Vector s ∈ ℝ^N",
+      explanation: "លទ្ធផលគឺជាបញ្ជីពិន្ទុ ១ តួសម្រាប់ឯកសារនីមួយៗ ហើយយើងរើសយក Index ដែលមានតម្លៃខ្ពស់ជាងគេ K ដំបូង។",
+      activeNodeIds: ["dot", "scores"],
+      activeEdgeIds: ["e3"],
+      formula: "top_k = argsort(s)[::-1][:K]",
+    },
+  ]}
+/>
+
+---
+
+## 5. មន្ទីរពិសោធន៍អន្តរកម្ម (Interactive Playground)
+
+អូសចំណុច **A** និង **B** លើក្រាប Cartesian ខាងក្រោម ហើយសាកបើក/បិទ **Projection**, **Unit Circle** និង **Vector Sum (A + B)** ដើម្បីសង្កេតមើលទំនាក់ទំនងធរណីមាត្រនៃ Dot Product និង Norms។
+
+<VectorPlayground />
+
+---
+
+## 6. ការពន្យល់តាមគណិតវិទ្យា (Mathematical Explanation)
+
+### ១. Vector Norms
+
+សម្រាប់វ៉ិចទ័រ $\mathbf{v} = [v_1, v_2, \dots, v_d] \in \mathbb{R}^d$៖
+
+$$
+\|\mathbf{v}\|_1 = \sum_{i=1}^{d} |v_i|, \qquad \|\mathbf{v}\|_2 = \sqrt{\sum_{i=1}^{d} v_i^2} = \sqrt{\mathbf{v} \cdot \mathbf{v}}
+$$
+
+### ២. Dot Product និង Vector Projection
+
+$$
+\mathbf{a} \cdot \mathbf{b} = \sum_{i=1}^{d} a_i b_i = \|\mathbf{a}\|_2 \, \|\mathbf{b}\|_2 \cos\theta
+$$
+
+ស្រមោលកែង (Orthogonal Projection) របស់ $\mathbf{a}$ ទៅលើ $\mathbf{b}$ ($\|\mathbf{b}\|_2 > 0$) គឺ៖
+
+$$
+\text{proj}_{\mathbf{b}}(\mathbf{a}) = \left(\frac{\mathbf{a} \cdot \mathbf{b}}{\mathbf{b} \cdot \mathbf{b}}\right)\mathbf{b} = \left(\frac{\mathbf{a} \cdot \mathbf{b}}{\|\mathbf{b}\|_2^2}\right)\mathbf{b}
+$$
+
+### ៣. ភាពស្មុគស្មាញនៃ Matrix-Vector Batch Multiplication
+
+សម្រាប់ Corpus ទំហំ $\mathbf{D} \in \mathbb{R}^{N \times d}$ និង Query $\mathbf{q} \in \mathbb{R}^d$៖
+- **Time Complexity**: $O(N \cdot d)$ — ត្រូវការ Multiply-Add ចំនួន $N \times d$ ដង។
+- **Space Complexity**: $O(N \cdot d)$ សម្រាប់ផ្ទុក Matrix $\mathbf{D}$ (ឧ. $N=100,000$, $d=1024$ ក្នុង `float32` = $100{,}000 \times 1024 \times 4\text{ bytes} \approx 390.6\text{ MiB}$)។
+
+---
+
+## 7. ឧទាហរណ៍ Python ដំណើរការបាន (Runnable Python Example)
+
+ស្គ្រីបខាងក្រោមប្រើតែ Python Standard Library (`math`) ដើម្បីអនុវត្ត $L_1$ Norm, $L_2$ Norm, Dot Product, Vector Projection និង Matrix-Vector Multiplication។
+
+- **តម្រូវការ**: Python 3.10+ (មិនត្រូវការ pip install)
+
+```python
+import math
+from typing import Sequence
+
+
+def l1_norm(v: Sequence[float]) -> float:
+    return sum(abs(x) for x in v)
+
+
+def l2_norm(v: Sequence[float]) -> float:
+    return math.sqrt(sum(x * x for x in v))
+
+
+def dot_product(a: Sequence[float], b: Sequence[float]) -> float:
+    if len(a) != len(b):
+        raise ValueError(f"Dimension mismatch: {len(a)} != {len(b)}")
+    return sum(x * y for x, y in zip(a, b))
+
+
+def project_vector(a: Sequence[float], b: Sequence[float]) -> list[float]:
+    denom = dot_product(b, b)
+    if denom == 0.0:
+        raise ValueError("Cannot project onto a zero vector.")
+    scale = dot_product(a, b) / denom
+    return [scale * x for x in b]
+
+
+def mat_vec_mul(matrix: Sequence[Sequence[float]], vec: Sequence[float]) -> list[float]:
+    return [dot_product(row, vec) for row in matrix]
+
+
+if __name__ == "__main__":
+    a = [3.0, 2.0]
+    b = [1.0, 4.0]
+    print(f"L1(a)={l1_norm(a):.2f}, L2(a)={l2_norm(a):.4f}, dot(a,b)={dot_product(a, b):.2f}")
+    proj = project_vector(a, b)
+    print(f"proj_b(a)={[round(x, 4) for x in proj]}")
+
+    # Batch scoring: 3 docs in 3D against 1 query
+    docs_matrix = [
+        [0.9, 0.1, 0.0],
+        [0.1, 0.8, 0.2],
+        [0.6, 0.6, 0.0],
+    ]
+    query = [1.0, 0.2, 0.0]
+    scores = mat_vec_mul(docs_matrix, query)
+    print("Batch scores:", [round(s, 4) for s in scores])
+```
+
+**លទ្ធផលរំពឹងទុក (Expected Output)**៖
+
+```text
+L1(a)=5.00, L2(a)=3.6056, dot(a,b)=11.00
+proj_b(a)=[0.6471, 2.5882]
+Batch scores: [0.92, 0.26, 0.72]
+```
+
+---
+
+## 8. ការអនុវត្តជាមួយ Library ជាក់ស្តែង (Library Implementation)
+
+ក្នុង Production ប្រើ **NumPy** ដែលភ្ជាប់ C/BLAS នៅពីក្រោយ (`@` operator និង `np.linalg.norm`) ដើម្បីគណនាលឿនជាង Python `for` loop រាប់រយដង។
+
+- **តម្រូវការ**: `pip install numpy`
+- **ប្រភពផ្លូវការ**: [NumPy Linear Algebra](https://numpy.org/doc/stable/reference/routines.linalg.html)
+
+```python
+import numpy as np
+
+# 10,000 normalized document embeddings of dim 384 (simulated example)
+rng = np.random.default_rng(42)
+D = rng.normal(size=(10_000, 384)).astype(np.float32)
+D /= np.linalg.norm(D, axis=1, keepdims=True)
+
+q = rng.normal(size=(384,)).astype(np.float32)
+q /= np.linalg.norm(q)
+
+# Single vectorized matrix-vector multiply computes all 10,000 cosine scores
+scores = D @ q
+top5_idx = np.argsort(scores)[::-1][:5]
+print("Top-5 indices:", top5_idx.tolist())
+print("Top-5 scores:", np.round(scores[top5_idx], 4).tolist())
+```
+
+<Callout type="info" title="Troubleshooting Tips">
+  1. **ប្រើ `float32` ជំនួស `float64`**: Embeddings ភាគច្រើនប្រើ `float32` (4 bytes) ដែលសន្សំ RAM ពាក់កណ្តាល និងលឿនជាង `float64` (default របស់ NumPy ពេលបង្កើតពី Python list)។
+  2. **Axis mistake ក្នុង `np.linalg.norm`**: ពេល Normalize Matrix `(N, d)` ត្រូវដាក់ `axis=1, keepdims=True` ជានិច្ច ដើម្បី Normalize តាម **ជួរដេកនីមួយៗ** មិនមែន Matrix ទាំងមូលទេ!
+</Callout>
+
+---
+
+## 9. លំហាត់អនុវត្តផ្ទាល់ (Hands-on Exercises)
+
+សូមសាកល្បងដោះស្រាយលំហាត់ទាំង ៣ ខាងក្រោមមុនបើកមើលចម្លើយ៖
+
+1. **គណនាដោយដៃ**: គណនា $\|\mathbf{v}\|_1$, $\|\mathbf{v}\|_2$ និង $\mathbf{v} \cdot \mathbf{w}$ សម្រាប់ $\mathbf{v} = [3, -4, 0]$ និង $\mathbf{w} = [2, 1, 5]$។
+2. **ការគណនា Memory**: ប្រសិនបើអ្នករក្សាទុក `50,000` chunk embeddings ដែលមានវិមាត្រ `d = 1536` ជា `float32` តើត្រូវការ RAM ប៉ុន្មាន MB (1 MB = $1024^2$ bytes)?
+3. **ពិសោធន៍ក្នុង VectorPlayground**: អូសចំណុច A និង B ឱ្យកែងគ្នា ($90^\circ$) ហើយសង្កេតមើលតម្លៃ `Dot Product` និងប្រវែងស្រមោល `Projection`។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    **១. គណនាដោយដៃ៖**
+    - $\|\mathbf{v}\|_1 = |3| + |-4| + |0| = 7$
+    - $\|\mathbf{v}\|_2 = \sqrt{3^2 + (-4)^2 + 0^2} = \sqrt{25} = 5$
+    - $\mathbf{v} \cdot \mathbf{w} = (3)(2) + (-4)(1) + (0)(5) = 6 - 4 + 0 = 2$
+
+    **២. ការគណនា RAM៖**
+    `50,000 * 1,536 * 4 bytes` = `307,200,000 bytes` $\div 1024^2 \approx 292.97\text{ MiB}$។
+
+    **៣. នៅពេល A និង B កែងគ្នា ($90^\circ$)៖**
+    `Dot Product` ក្លាយជា `0.000` ហើយស្រមោល `Projection` រួមចូលទៅចំណុចគោល `[0, 0]`។
+  </Accordion>
+</Accordions>
+
+---
+
+## 10. សំណួរវាយតម្លៃ និងសំណួរសម្ភាសន៍ (Quiz & Interview Questions)
+
+<InteractiveQuiz
+  lessonId="02-mathematics/vectors-and-linear-algebra"
+  questions={[
+    {
+      id: "q1",
+      prompt: "តើ L1 Norm និង L2 Norm នៃវ៉ិចទ័រ v = [-3, 4] ស្មើប៉ុន្មាន?",
+      options: [
+        "L1 = 1, L2 = 5",
+        "L1 = 7, L2 = 5",
+        "L1 = 7, L2 = 25",
+        "L1 = -1, L2 = 7"
+      ],
+      correctIndex: 1,
+      explanation: "L1 = |-3| + |4| = 3 + 4 = 7។ L2 = √((-3)² + 4²) = √(9 + 16) = √25 = 5។"
+    },
+    {
+      id: "q2",
+      prompt: "នៅក្នុង NumPy ហេតុអ្វីយើងត្រូវដាក់ axis=1, keepdims=True ក្នុង np.linalg.norm(D, axis=1, keepdims=True) ពេល Normalize Document Matrix D ទំហំ (N, d)?",
+      options: [
+        "ដើម្បីគណនា Norm ដាច់ដោយឡែកសម្រាប់ឯកសារជួរដេកនីមួយៗ ហើយអាចចែក Broadcasting ជាមួយ D បាន",
+        "ដើម្បីបម្លែង Matrix ទៅជា 1D Array",
+        "ដើម្បីលុបជួរឈរចុងក្រោយចោល",
+        "ដើម្បីបង្កើនវិមាត្រ d ទ្វេដង"
+      ],
+      correctIndex: 0,
+      explanation: "បើមិនដាក់ axis=1 ទេ NumPy នឹងគណនា Frobenius norm នៃ Matrix ទាំងមូលជាលេខតែមួយ ជំនួសឱ្យ Norm របស់ឯកសារនីមួយៗ។"
+    },
+    {
+      id: "q3",
+      prompt: "ប្រសិនបើ Vector Projection របស់ a លើ b ស្មើ [0, 0] (ដោយ a, b ≠ 0) តើអាចសន្និដ្ឋានអ្វីបាន?",
+      options: [
+        "a និង b មានទិសដៅដូចគ្នាបេះបិទ",
+        "a និង b កែងគ្នា (Orthogonal, a · b = 0)",
+        "a វែងជាង b ពីរដង",
+        "a និង b មានវិមាត្រខុសគ្នា"
+      ],
+      correctIndex: 1,
+      explanation: "ដោយសារ proj_b(a) = ((a·b)/(b·b))·b វាស្មើ [0,0] លុះត្រាតែ a·b = 0 ដែលមានន័យថាវ៉ិចទ័រទាំងពីរកែងគ្នា 90°។"
+    }
+  ]}
+/>
+
+### សំណួរសម្ភាសន៍វិស្វករ RAG (Interview Questions)
+
+<Accordions>
+  <Accordion title="១. ហេតុអ្វីបានជា D @ q (Matrix Multiplication) ក្នុង NumPy លឿនជាង Python loop គណនា dot product នីមួយៗ?">
+    NumPy ប្រើប្រាស់ Contiguous C memory layout និង BLAS routines ដែលទាញប្រយោជន៍ពី CPU SIMD vector instructions (AVX2/AVX-512) និង Cache locality ខណៈ Python `for` loop ត្រូវបង់ថ្លៃ Dynamic typing និង Interpreter overhead រាល់ជំហាន។
+  </Accordion>
+  <Accordion title="២. តើការគណនា RAM នៃ Vector Index ជួយអ្វីខ្លះក្នុងការរចនាប្រព័ន្ធ RAG?">
+    Vector Index (ដូចជា HNSW) ត្រូវរក្សា Vectors + Graph links ក្នុង RAM ដើម្បីស្វែងរកបានលឿន។ ការគណនា $N \times d \times 4\text{ bytes}$ ប្រាប់អ្នកភ្លាមថាត្រូវការ RAM ប៉ុន្មាន GB ឬគួរប្រើ Quantization (int8 / binary) ឬ Matryoshka dimension reduction ឬអត់។
+  </Accordion>
+</Accordions>
+
+---
+
+## 11. សេចក្តីសង្ខេប (Summary)
+
+- **Vectors ($\mathbf{v} \in \mathbb{R}^d$)** តំណាងទិន្នន័យ Semantic ជាកូអរដោណេលេខ។
+- **$L_1$** និង **$L_2$ Norms** វាស់ប្រវែងវ៉ិចទ័រ ខណៈ **Dot Product** និង **Projection** វាស់ភាពស្របទិសដៅគ្នា។
+- **Batch Matrix Multiplication ($\mathbf{D}\mathbf{q}$)** គឺជាមូលដ្ឋាននៃការស្វែងរកលឿនក្នុង Vector Databases និង NumPy ដោយមានភាពស្មុគស្មាញ $O(N \cdot d)$។

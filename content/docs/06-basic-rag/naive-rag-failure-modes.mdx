@@ -1,0 +1,383 @@
+---
+title: "Diagnosing Naive RAG Failure Modes"
+description: "ការវិភាគចំណុចខ្សោយនៃ Naive RAG"
+---
+
+<LessonProgress
+  lessonId="06-basic-rag/naive-rag-failure-modes"
+  lessonTitle="Module 6 · Lesson 4: ការវិភាគចំណុចខ្សោយនៃ Naive RAG"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- កំណត់អត្តសញ្ញាណ **៧ ចំណុចបរាជ័យស្តង់ដារនៃ Naive RAG** (តាមការសិក្សារបស់ Barnett et al., 2024)។
+- បំបែក **Retrieval Failures** (ទាញមិនបានឯកសារត្រឹមត្រូវ) ចេញពី **Generation Failures** (ទាញបានហើយ តែ LLM ឆ្លើយខុស ឬមិនតាមទម្រង់) តាមរយៈ Root Cause Analysis។
+- ប្រើ **Diagnostic Triage Script** ក្នុង Python ដើម្បីចាត់ថ្នាក់ Trace Logs ដោយស្វ័យប្រវត្តិ និងជ្រើសរើសវិធីកែលម្អ (Advanced RAG) ឱ្យចំគោលដៅ។
+
+---
+
+## 2. បញ្ហា និងការប្រៀបធៀបក្នុងជីវិតពិត (Problem & Real-World Analogy)
+
+### បញ្ហា៖ ការកែ Prompt រាប់សិបដង ទាំងដែលកំហុសស្ថិតនៅ Retriever!
+
+នៅពេល Naive RAG ឆ្លើយខុស ប្រតិកម្មដំបូងរបស់អ្នកអភិវឌ្ឍន៍ភាគច្រើនគឺកែ System Prompt ដដែលៗ។ ប៉ុន្តែប្រសិនបើ Retriever មិនបានបញ្ជូន Chunk ដែលមានចម្លើយទៅឱ្យ LLM ទាល់តែសោះ ទោះអ្នកសរសេរ Prompt ល្អប៉ុណ្ណាក៏ LLM មិនអាចឆ្លើយត្រូវដែរ! ផ្ទុយទៅវិញ បើ Retriever ទាញបាន Chunk ត្រឹមត្រូវហើយ ប៉ុន្តែ LLM បំភ្លេចវាចោល ការទៅដំឡើង `efSearch` ក្នុង Vector DB ក៏មិនជួយអ្វីដែរ។
+
+### ការប្រៀបធៀប៖ ការព្យាបាលរោគវិនិច្ឆ័យតាមដំណាក់កាល
+
+ប្រៀបដូចជាភោជនីយដ្ឋានមួយដែលអតិថិជនត្អូញត្អែរថាមុខម្ហូបមិនឆ្ងាញ់៖
+1. **Retrieval Failure (គ្រឿងផ្សំមិនដល់ផ្ទះបាយ)**៖
+   - *Missing Content*: ក្នុងឃ្លាំងគ្មានសាច់ត្រីនោះទេ (ឯកសារមិនទាន់ Index)។
+   - *Missed Top-Ranked*: មានក្នុងឃ្លាំង ប៉ុន្តែអ្នករត់តុទិញយកតែ ៣ មុខដំបូង ហើយភ្លេចត្រី។
+   - *Not in Context*: ទិញមកដល់ផ្ទះបាយហើយ ប៉ុន្តែធ្លាក់បាត់ក្រោមតុ (កាត់ចោលដោយ Token Budget)។
+2. **Generation Failure (ចុងភៅធ្វើខុស)**៖
+   - *Not Extracted*: ត្រីដាក់ចំពីមុខចុងភៅហើយ តែចុងភៅភ្លេចដាក់ចូលឆ្នាំង។
+   - *Wrong Format*: ភ្ញៀវកម្ម៉ង់ស៊ុប តែចុងភៅចៀន។
+   - *Incomplete*: ភ្ញៀវកម្ម៉ង់ឈុត ២ មុខ តែចុងភៅធ្វើតែ ១ មុខ។
+
+---
+
+## 3. ទ្រឹស្តី (Theory)
+
+ផ្អែកលើការសិក្សា **Barnett et al. (2024)** — *"Seven Failure Points When Engineering a Retrieval Augmented Generation System"* — កំហុសរបស់ Naive RAG ចែកជា ២ ក្រុមធំៗ៖
+
+### ក្រុមទី ១៖ Retrieval & Context Failures (FP1 – FP3)
+
+| លេខ | Failure Point | រោគសញ្ញា និងមូលហេតុ | ដំណោះស្រាយ (Module 07–08) |
+|---|---|---|---|
+| **FP1** | **Missing Content** | ចម្លើយគ្មានក្នុង Knowledge Base ទាល់តែសោះ | កំណត់ Safe Abstention + បន្ថែមឯកសារ ឬ Web Search fallback |
+| **FP2** | **Missed Top-Ranked** | ឯកសារមានក្នុង DB (ឧ. Rank #18) តែធ្លាក់ក្រៅ `top_k=5` | **Hybrid Search (BM25 + Dense)**, **Query Rewrite / HyDE**, ទាញ `top_50` + **Reranker** |
+| **FP3** | **Not in Context** | ឯកសារត្រូវបានទាញមក ប៉ុន្តែត្រូវកាត់ចោលដោយ Token Budget ឬកាត់ Chunk ដាច់កណ្តាល | **Context Compression**, **Parent-Child Chunking**, **Sandwich Ordering** |
+
+### ក្រុមទី ២៖ Generation Failures (FP4 – FP7)
+
+| លេខ | Failure Point | រោគសញ្ញា និងមូលហេតុ | ដំណោះស្រាយ (Module 07–08) |
+|---|---|---|---|
+| **FP4** | **Not Extracted** | ចម្លើយស្ថិតក្នុង Prompt Context ប៉ុន្តែ LLM មិនទាញយក (ដោយសារ Noise ឬ Conflict) | កាត់ Noise Chunks, **Reranking**, ឬ **Self-RAG / CRAG** |
+| **FP5** | **Wrong Format** | សុំ JSON/តារាង តែ LLM ឆ្លើយជាអត្ថបទវែង | **Structured Outputs (Pydantic/JSON Schema)**, Few-shot examples |
+| **FP6** | **Incorrect Specificity** | ចម្លើយទូទៅពេក ឬលម្អិតជ្រុលមិនចំបំណងអ្នកសួរ | **Query Clarification**, Intent Routing |
+| **FP7** | **Incomplete** | សំណួរមាន ២ ផ្នែក/ប្រៀបធៀប (Multi-Hop) តែឆ្លើយបានតែ ១ ផ្នែក | **Query Decomposition**, **Iterative Multi-Step Retrieval** |
+
+<Callout type="tip" title="ច្បាប់វិន័យ Root Cause Analysis (RCA)">
+  កុំស្មាន! រាល់ពេលសំណួរតេស្តបរាជ័យ ត្រូវពិនិត្យ ៣ ដំណាក់កាលតាមលំដាប់៖ **(១) មានក្នុង Corpus ឬអត់?** $\to$ **(២) មានក្នុង Top-50 / Top-K ឬអត់?** $\to$ **(៣) មានក្នុង Final Prompt ឬអត់?** ទើបសម្រេចថាកែ Retrieval ឬកែ Prompt។
+</Callout>
+
+---
+
+## 4. ការពន្យល់តាមជំហានជាមួយរូបភាព (Step-by-Step Visual Explanation)
+
+តាមដានដំណើរការ Root Cause Analysis (Decision Tree) ដើម្បីចាត់ថ្នាក់កំហុស Naive RAG ឱ្យចំគោលដៅ។
+
+<StepDiagram
+  title="Decision Tree សម្រាប់វិភាគកំហុស Naive RAG"
+  objective="បង្ហាញពីវិធីបំបែក Retrieval Failure (FP1-FP3) ចេញពី Generation Failure (FP4-FP7) តាមលំដាប់។"
+  origin="simulated-toy"
+  nodes={[
+    { id: "corpus", label: "1. Check Corpus", sublabel: "Ground Truth Exists?", x: 16, y: 80, role: "query" },
+    { id: "topk", label: "2. Check Top-K", sublabel: "In Retrieved Hits?", x: 204, y: 80, role: "data" },
+    { id: "ctx", label: "3. Check Prompt", sublabel: "In Packed Context?", x: 392, y: 80, role: "process" },
+    { id: "fix", label: "4. Target Fix", sublabel: "Retrieval vs Prompt", x: 580, y: 80, role: "output" },
+  ]}
+  edges={[
+    { id: "e1", from: "corpus", to: "topk", label: "exists = True" },
+    { id: "e2", from: "topk", to: "ctx", label: "in top_k" },
+    { id: "e3", from: "ctx", to: "fix", label: "in prompt" },
+  ]}
+  steps={[
+    {
+      id: "s1",
+      title: "ពិនិត្យ Corpus (FP1: Missing Content)",
+      explanation: "បើឯកសារពិតជាគ្មានព័ត៌មាននោះក្នុង Knowledge Base ទេ កំហុសគឺ FP1។ ប្រព័ន្ធគួរ Abstain ដោយសុវត្ថិភាព មិនមែនបង្ខំឱ្យឆ្លើយទេ។",
+      activeNodeIds: ["corpus"],
+      activeEdgeIds: [],
+      formula: "gold_chunk_id ∉ Corpus  ⇒  FP1 (Missing Content)",
+    },
+    {
+      id: "s2",
+      title: "ពិនិត្យ Top-K Retrieval (FP2: Missed Top-Ranked)",
+      explanation: "បើ Chunk ពិតមានក្នុង Corpus (ឧ. Rank #19 ក្នុង Top-50) ប៉ុន្តែមិនជាប់ Top-K (K=5) កំហុសគឺ FP2 (Retrieval Recall failure)។",
+      activeNodeIds: ["corpus", "topk"],
+      activeEdgeIds: ["e1"],
+      formula: "gold_id ∈ Top-50  AND  gold_id ∉ Top-K  ⇒  FP2",
+    },
+    {
+      id: "s3",
+      title: "ពិនិត្យ Final Packed Prompt (FP3: Not in Context)",
+      explanation: "បើ Chunk ជាប់ Top-K ហើយ ប៉ុន្តែត្រូវ Token Budget កាត់ចោលមុនបញ្ជូនឱ្យ LLM កំហុសគឺ FP3។",
+      activeNodeIds: ["topk", "ctx"],
+      activeEdgeIds: ["e2"],
+      formula: "gold_id ∈ Top-K  AND  gold_id ∉ Prompt  ⇒  FP3",
+    },
+    {
+      id: "s4",
+      title: "វិភាគ Generation (FP4 – FP7)",
+      explanation: "បើ Chunk ពិតស្ថិតក្នុង Final Prompt ហើយ តែ LLM នៅតែឆ្លើយខុស/ខ្វះ/ខុស Format នោះជា Generation Failure (FP4-FP7)។",
+      activeNodeIds: ["ctx", "fix"],
+      activeEdgeIds: ["e3"],
+      formula: "gold_id ∈ Prompt  AND  wrong_answer  ⇒  FP4–FP7",
+    },
+  ]}
+/>
+
+---
+
+## 5. មន្ទីរពិសោធន៍អន្តរកម្ម (Interactive Playground)
+
+ប្រើ **RAG Pipeline Explorer** ខាងក្រោមដើម្បីសង្កេតមើល **Failure Mode** ដោយផ្ទាល់៖
+
+1. ចុចប៊ូតុង **"Failure Mode (Recall Miss)"** នៅខាងលើស្តាំនៃ Explorer។
+2. ពិនិត្យ **Stage 3 (`Top-K Retrieval (Missed!)`)**: ប្រព័ន្ធទាញបាន `[Chunk #03 | cos=0.41]` អំពី Shipping ជំនួសឱ្យ Refund Policy (នេះគឺជា **FP2: Missed Top-Ranked**)។
+3. ពិនិត្យ **Stage 4 និង Stage 5**: ដោយសារ Context ខុស ដំណាក់កាល Generation ត្រូវពឹងផ្អែកលើ Safe Abstain Guardrail បើពុំនោះទេ LLM នឹងបង្កើត Hallucination!
+
+<RAGPipelineExplorer />
+
+---
+
+## 6. ការពន្យល់តាមគណិតវិទ្យា (Mathematical Explanation)
+
+### ១. Upper Bound នៃប្រសិទ្ធភាពប្រព័ន្ធ RAG (Pipeline Bottleneck Equation)
+
+ដោយសារដំណាក់កាលក្នុង Naive RAG រត់ជាស៊េរី (Sequential Pipeline) ប្រូបាប៊ីលីតេដែលចម្លើយចុងក្រោយត្រឹមត្រូវពេញលេញ $P(\text{Success})$ ត្រូវកំណត់ព្រំដែនលើដោយផលគុណនៃដំណាក់កាលនីមួយៗ៖
+
+$$
+P(\text{Success}) \le P(\text{InCorpus}) \cdot \text{Recall}@K \cdot P(\text{Packed} \mid \text{Top-}K) \cdot P(\text{Extracted} \mid \text{Prompt}) \cdot P(\text{ValidFormat})
+$$
+
+**អត្ថន័យវិស្វកម្ម (Multiplication Penalty)**៖
+ឧបមា `Recall@5 = 0.65` ($65\%$), `Packed = 0.95`, `Extracted = 0.90`, `ValidFormat = 0.95`៖
+
+$$
+P(\text{Success}) \le 1.0 \times 0.65 \times 0.95 \times 0.90 \times 0.95 \approx 0.528 \text{ (52.8\%)}
+$$
+
+សង្កេតឃើញថា ទោះបីជា LLM ឆ្លាតខ្លាំង (`Extracted = 99%`) ក៏ដោយ ប្រសិនបើ `Recall@5 = 65%` ប្រព័ន្ធ RAG ទាំងមូល **គ្មានថ្ងៃលើស 65% ឡើយ**! នោះហើយជាមូលហេតុដែល Module 07 (Advanced RAG) ផ្តោតខ្លាំងលើការបង្កើន Retrieval Recall & Reranking មុនគេ។
+
+---
+
+## 7. ឧទាហរណ៍ Python ដំណើរការបាន (Runnable Python Example)
+
+កូដខាងក្រោមសាងសង់ **Automated Failure-Mode Triage Classifier** ដែលវិភាគ Trace Logs នៃ Evaluation Set ដើម្បីចាត់ថ្នាក់កំហុសនីមួយៗទៅក្នុង FP1–FP5 និងបង្កើត Diagnostic Summary Report ដោយប្រើតែ **Python Standard Library** (`collections`, `dataclasses`, `enum`)។
+
+- **តម្រូវការ**: Python 3.10+ (មិនត្រូវការ pip install)
+
+```python
+from collections import Counter
+from dataclasses import dataclass
+from enum import Enum
+
+
+class FailureMode(str, Enum):
+    PASS = "PASS"
+    FP1_MISSING_CONTENT = "FP1_MISSING_CONTENT"
+    FP2_MISSED_TOP_K = "FP2_MISSED_TOP_K"
+    FP3_NOT_IN_CONTEXT = "FP3_NOT_IN_CONTEXT"
+    FP4_NOT_EXTRACTED = "FP4_NOT_EXTRACTED"
+    FP5_WRONG_FORMAT = "FP5_WRONG_FORMAT"
+
+
+@dataclass(frozen=True)
+class EvalTrace:
+    query_id: str
+    gold_chunk_id: str | None  # None means answer does not exist in corpus
+    top_50_ids: list[str]
+    top_k_ids: list[str]
+    packed_prompt_ids: list[str]
+    answer_is_correct: bool
+    format_is_valid: bool
+
+
+def diagnose_trace(trace: EvalTrace) -> FailureMode:
+    if trace.answer_is_correct and trace.format_is_valid:
+        return FailureMode.PASS
+
+    if trace.gold_chunk_id is None:
+        return FailureMode.FP1_MISSING_CONTENT
+
+    if trace.gold_chunk_id not in trace.top_k_ids:
+        # Check whether it exists deeper in Top-50 (ranking issue) or missed entirely
+        return FailureMode.FP2_MISSED_TOP_K
+
+    if trace.gold_chunk_id not in trace.packed_prompt_ids:
+        return FailureMode.FP3_NOT_IN_CONTEXT
+
+    if not trace.answer_is_correct:
+        return FailureMode.FP4_NOT_EXTRACTED
+
+    return FailureMode.FP5_WRONG_FORMAT
+
+
+if __name__ == "__main__":
+    traces = [
+        EvalTrace("q1", "c14", ["c14", "c15"], ["c14", "c15"], ["c14", "c15"], True, True),
+        EvalTrace("q2", "c88", ["c03", "c88"], ["c03"], ["c03"], False, True),
+        EvalTrace("q3", "c42", ["c10", "c42"], ["c10", "c42"], ["c10"], False, True),
+        EvalTrace("q4", "c09", ["c09"], ["c09"], ["c09"], False, True),
+        EvalTrace("q5", "c11", ["c11"], ["c11"], ["c11"], True, False),
+        EvalTrace("q6", None, ["c01"], ["c01"], ["c01"], False, True),
+    ]
+
+    counts = Counter()
+    for t in traces:
+        mode = diagnose_trace(t)
+        counts[mode.value] += 1
+        print(f"{t.query_id}: {mode.value}")
+
+    print("\n=== DIAGNOSTIC SUMMARY ===")
+    for mode_name, count in counts.most_common():
+        print(f"  {mode_name:<24} {count}")
+```
+
+**លទ្ធផលរំពឹងទុក (Expected Output)**៖
+
+```text
+q1: PASS
+q2: FP2_MISSED_TOP_K
+q3: FP3_NOT_IN_CONTEXT
+q4: FP4_NOT_EXTRACTED
+q5: FP5_WRONG_FORMAT
+q6: FP1_MISSING_CONTENT
+
+=== DIAGNOSTIC SUMMARY ===
+  PASS                     1
+  FP2_MISSED_TOP_K         1
+  FP3_NOT_IN_CONTEXT       1
+  FP4_NOT_EXTRACTED        1
+  FP5_WRONG_FORMAT         1
+  FP1_MISSING_CONTENT      1
+```
+
+---
+
+## 8. ការអនុវត្តជាមួយ Library ជាក់ស្តែង (Library Implementation)
+
+ក្នុង Production វិស្វករប្រើ Structured Logging (ដូចជា `structlog` ឬ OpenTelemetry) ដើម្បីកត់ត្រា Telemetry នៃ Request នីមួយៗ ដោយ **មិន Log PII របស់អ្នកប្រើ** ប៉ុន្តែរក្សា `top_k_ids`, `scores` និង `packed_ids` ដើម្បីរត់ Triage ដូចខាងលើ។
+
+- **តម្រូវការ**: `pip install structlog`
+- **ប្រភពផ្លូវការ**: [structlog Docs](https://www.structlog.org/) · [Seven Failure Points Paper (arXiv:2401.05856)](https://arxiv.org/abs/2401.05856)
+
+```python
+import structlog
+
+log = structlog.get_logger()
+
+def log_rag_trace(
+    trace_id: str,
+    top_50_ids: list[str],
+    top_k_ids: list[str],
+    packed_ids: list[str],
+    max_score: float,
+    abstained: bool,
+) -> None:
+    # Log retrieval IDs & metrics for offline RCA without storing raw user PII
+    log.info(
+        "rag_pipeline_completed",
+        trace_id=trace_id,
+        candidate_count=len(top_50_ids),
+        top_k_ids=top_k_ids,
+        packed_ids=packed_ids,
+        dropped_by_budget=list(set(top_k_ids) - set(packed_ids)),
+        max_score=round(max_score, 4),
+        abstained=abstained,
+    )
+```
+
+<Callout type="warn" title="Troubleshooting Tips ពេលវិភាគ Naive RAG">
+  1. **កុំប្រញាប់ប្តូរ LLM Model**: ប្រសិនបើ `FP2_MISSED_TOP_K` មានចំនួន ៦០% នៃកំហុស ការប្តូរពី `gpt-4o-mini` ទៅ Model ថ្លៃជាង $10\times$ នឹងមិនជួយដោះស្រាយអ្វីឡើយ ព្រោះចម្លើយមិនដែលចូលទៅក្នុង Prompt ផង!
+  2. **សម្គាល់ FP7 (Multi-Hop Incomplete)**: នៅពេលសំណួរត្រូវការឯកសារ ២ ដាច់ដោយឡែកពីគ្នា (ឧ. *"ប្រៀបធៀបប្រាក់បំណាច់ឆ្នាំ ២០២៣ និង ២០២៤"*) Vector Search តែ ១ ជំហានច្រើនតែទាញបានតែឆ្នាំ ២០២៤ ប៉ុណ្ណោះ។ នេះជាសញ្ញាថាអ្នកត្រូវឈានទៅ **Module 07 (Query Decomposition / Multi-Query)** ឬ **Module 08 (Agentic Multi-Step)**!
+</Callout>
+
+---
+
+## 9. លំហាត់អនុវត្តផ្ទាល់ (Hands-on Exercises)
+
+1. **គណនា Pipeline Upper Bound**: ប្រព័ន្ធ RAG មួយមាន `Recall@5 = 0.70`, `Packed = 1.0`, `Extracted = 0.85`, `Format = 0.90`។
+   - (ក) គណនា $P(\text{Success})$ បច្ចុប្បន្ន។
+   - (ខ) បើវិស្វករចំណាយពេល ១ សប្តាហ៍បង្កើន `Extracted` ពី `0.85` ទៅ `0.95` vs បង្កើន `Recall@5` ពី `0.70` ទៅ `0.92` តើជម្រើសមួយណាផ្តល់ផលចំណេញធំជាង?
+2. **បន្ថែម FP7 (Incomplete Multi-Hop) ក្នុង Diagnostic Script**: កែប្រែ `EvalTrace` ក្នុងផ្នែកទី ៧ ឱ្យទទួល `gold_chunk_ids: set[str]` (ច្រើន Chunks) ជំនួសឱ្យ `gold_chunk_id` តែ ១ ដើម្បីចាប់ករណីទាញបានតែ ១ ក្នុងចំណោម ២ Chunks (`FP7_INCOMPLETE`)!
+3. **សាកល្បង `RAGPipelineExplorer`**: បង្ហាញថាហេតុអ្វី Stage 4 ក្នុង `Failure Mode` មានសភាពងាយរងគ្រោះ (Vulnerable) បើគ្មាន `Answer strictly from CONTEXT`។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    **១. ការគណនា Pipeline Upper Bound:**
+    - (ក) បច្ចុប្បន្ន៖ $0.70 \times 1.0 \times 0.85 \times 0.90 = 0.5355$ ($53.6\%$)។
+    - (ខ) បើបង្កើន `Extracted → 0.95`៖ $0.70 \times 0.95 \times 0.90 = 59.9\%$ ($+6.3\%$)។ បើបង្កើន `Recall@5 → 0.92`៖ $0.92 \times 0.85 \times 0.90 = 70.4\%$ ($+16.8\%$)! ការជួសជុល Retrieval ចំណេញជាងជិត ៣ ដង។
+
+    **២. Multi-Hop Check (`FP7_INCOMPLETE`) ក្នុង Python:**
+    ```python
+    missing_from_topk = gold_chunk_ids - set(trace.top_k_ids)
+    if missing_from_topk and len(missing_from_topk) < len(gold_chunk_ids):
+        return "FP7_INCOMPLETE_MULTI_HOP"
+    ```
+
+    **៣. ហេតុអ្វី Stage 4 ងាយរងគ្រោះ:**
+    ដោយសារ LLM ត្រូវបាន Pre-train ឱ្យជួយឆ្លើយសំណួរអ្នកប្រើ បើ Prompt មិនបញ្ជាក់ការហាមប្រាមតឹងរ៉ឹងទេ LLM នឹងប្រើ Parametric Memory មកស្មានចម្លើយ Refund Policy របស់ក្រុមហ៊ុនផ្សេង (ឧ. 30 ថ្ងៃ) ជំនួសឱ្យការបដិសេធ។
+  </Accordion>
+</Accordions>
+
+---
+
+## 10. សំណួរវាយតម្លៃ និងសំណួរសម្ភាសន៍ (Quiz & Interview Questions)
+
+<InteractiveQuiz
+  lessonId="06-basic-rag/naive-rag-failure-modes"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ក្នុង Root Cause Analysis ប្រសិនបើ Chunk ពិតប្រាកដស្ថិតនៅ Rank #15 ក្នុង Vector Store ប៉ុន្តែអ្នកទាញយកតែ `top_k = 5` តើនេះជា Failure Mode អ្វី?",
+      options: [
+        "FP1: Missing Content",
+        "FP2: Missed Top-Ranked Documents",
+        "FP4: Not Extracted",
+        "FP5: Wrong Format"
+      ],
+      correctIndex: 1,
+      explanation: "ឯកសារមានក្នុង Corpus ហើយថែមទាំងត្រូវបានរកឃើញនៅ Rank #15 ប៉ុន្តែធ្លាក់ក្រៅ Top-5។ ដំណោះស្រាយគឺ Hybrid Search + Reranker (ទាញ Top-30 រួច Rerank មក Top-5)។"
+    },
+    {
+      id: "q2",
+      prompt: "ប្រសិនបើ Chunk ដែលមានចម្លើយស្ថិតនៅក្នុង Final Prompt ដែលបញ្ជូនទៅ LLM រួចហើយ ប៉ុន្តែ LLM នៅតែឆ្លើយខុស ឬនិយាយថាគ្មានទិន្នន័យ តើនេះជាប្រភេទកំហុសអ្វី?",
+      options: [
+        "FP1: Missing Content",
+        "FP2: Missed Top-Ranked",
+        "FP4: Not Extracted (Generation / Context Noise Failure)",
+        "HNSW Graph Disconnection"
+      ],
+      correctIndex: 2,
+      explanation: "Retrieval បានបំពេញតួនាទីរួចហើយ (FP1-FP3 ឆ្លងផុត)។ កំហុស FP4 កើតឡើងនៅពេល Context មាន Noise ច្រើន ឬបាត់ក្នុង Lost-in-the-Middle ធ្វើឱ្យ LLM មិនអាចទាញយកការពិតបាន។"
+    },
+    {
+      id: "q3",
+      prompt: "ហេតុអ្វីបានជា Naive RAG (Single-Step Top-K Vector Search) តែងតែជួបបញ្ហា FP7 (Incomplete) លើសំណួរប្រៀបធៀបដូចជា 'ប្រៀបធៀបគោលការណ៍របស់ក្រុមហ៊ុន A និងក្រុមហ៊ុន B'?",
+      options: [
+        "Vector Search តែ ១ ជំហានងាយទាញបាន Chunks ភាគច្រើនពីក្រុមហ៊ុនតែ ១ (ឬភ្លេចម្ខាងទៀត) ហើយខ្វះ Query Decomposition",
+        "Cosine Similarity មិនអាចគណនាលើពាក្យប្រៀបធៀបបានទេ",
+        "LLM មិនចេះសរសេរប្រៀបធៀប",
+        "Tokenization លុបអក្សរធំចោល"
+      ],
+      correctIndex: 0,
+      explanation: "សំណួរ Multi-hop/Comparison ត្រូវការការបំបែកជា Sub-queries ២ (Query A និង Query B) រួចស្វែងរកដាច់ដោយឡែកពីគ្នា មុននឹងបញ្ចូលក្នុង Prompt តែមួយ។"
+    }
+  ]}
+/>
+
+### សំណួរសម្ភាសន៍វិស្វករ RAG (Interview Questions)
+
+<Accordions>
+  <Accordion title="១. តើកំហុសណាខ្លះក្នុងចំណោម ៧ ចំណុចរបស់ Naive RAG ដែលត្រូវបានដោះស្រាយដោយ Module 07 (Advanced RAG) និង Module 08 (Agentic RAG)?">
+    - **FP2 (Missed Top-Ranked)** $\to$ ដោះស្រាយដោយ **Hybrid Search (BM25 + Dense + RRF)**, **Query Rewriting**, និង **Cross-Encoder Reranking** (Module 07)។
+    - **FP3 & FP4 (Not in Context / Not Extracted)** $\to$ ដោះស្រាយដោយ **Context Compression** និង **CRAG / Self-RAG** (Module 07 & 08)។
+    - **FP7 (Incomplete Multi-Hop)** $\to$ ដោះស្រាយដោយ **Query Decomposition**, **GraphRAG** និង **Iterative Agentic Retrieval** (Module 07 & 08)។
+  </Accordion>
+  <Accordion title="២. ហេតុអ្វីបានជាការវាស់ End-to-End Answer Accuracy តែមួយមុខ (ដោយមិន Log Intermediate Retrieval IDs) ធ្វើឱ្យក្រុម Engineering ដោះស្រាយបញ្ហាយឺត?">
+    ព្រោះ End-to-End Score លាយឡំកំហុស Retrieval និង Generation ចូលគ្នា។ នៅពេលគ្មាន Telemetry នៃ `top_50_ids`, `top_k_ids` និង `packed_ids` ក្រុមការងារមិនដឹងថាត្រូវបន្ទោស Chunker, Embedder, Reranker ឬ Prompt ទេ ដែលនាំឱ្យមានការកែស្មានឥតប្រយោជន៍។
+  </Accordion>
+</Accordions>
+
+---
+
+## 11. សេចក្តីសង្ខេប (Summary)
+
+- **Naive RAG** មានចំណុចបរាជ័យសំខាន់ ៧ យ៉ាង (FP1–FP7) ដែលបែងចែកជា **Retrieval Failures (FP1–FP3)** និង **Generation Failures (FP4–FP7)**។
+- **Pipeline Bottleneck Equation** បញ្ជាក់ថា End-to-End Accuracy មិនអាចលើស `Recall@K` បានទេ — ត្រូវជួសជុល Retrieval មុន Prompt Tuning។
+- **Systematic Triage** តាមរយៈ `PipelineTrace` Logs គឺជាស្ពានភ្ជាប់ទៅកាន់ **Module 07: Advanced RAG Techniques** (HyDE, Hybrid RRF, Reranking និង GraphRAG)។

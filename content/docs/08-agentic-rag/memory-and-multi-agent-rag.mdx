@@ -1,0 +1,412 @@
+---
+title: "Conversational Memory & Multi-Agent Retrieval"
+description: "Memory និងការសហការគ្នារវាង Retrieval Agents"
+---
+
+<LessonProgress
+  lessonId="08-agentic-rag/memory-and-multi-agent-rag"
+  lessonTitle="Module 8 · Lesson 4: Conversational Memory & Multi-Agent Retrieval"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- បែងចែកស្ថាបត្យកម្ម Memory ទាំង ៣ ស្រទាប់ក្នុង Agentic RAG៖ **Working Context (Short-Term)**, **Episodic Memory (User/Session History)** និង **Shared Knowledge Base (Semantic Memory)**។
+- រចនា **Session-Scoped & Tenant-Isolated Memory Retrieval** ដើម្បីការពារការលេចធ្លាយព័ត៌មានឆ្លងអ្នកប្រើប្រាស់។
+- រៀបចំលំនាំ **Multi-Agent Retrieval (Planner → Specialist Retrievers → Critic/Synthesizer)** និងវាស់វែង Cost vs Accuracy Trade-offs។
+- វិភាគដោយភាពចាស់ទុំថា **ពេលណា Single-Agent Workflow ប្រសើរជាង Multi-Agent** ដើម្បីជៀសវាង Over-Engineering។
+
+---
+
+## 2. បញ្ហា និងការប្រៀបធៀបក្នុងជីវិតពិត (Problem & Real-World Analogy)
+
+### បញ្ហា៖ Agent ភ្លេចចំណូលចិត្តអ្នកប្រើ ឬប្រើ Multi-Agent ខុសកន្លែង
+
+ក្រុមវិស្វករជាច្រើនជួបបញ្ហា ២ ផ្ទុយគ្នាពេលសាងសង់ Conversational Agentic RAG៖
+1. **Amnesia (បាត់បង់ Memory ឆ្លង Session)**៖ អ្នកប្រើធ្លាប់ប្រាប់កាលពីសប្តាហ៍មុនថា *"ខ្ញុំប្រើ PostgreSQL 16 នៅ AWS Singapore"* ប៉ុន្តែថ្ងៃនេះ Agent ភ្លេចអស់ ហើយណែនាំដំណោះស្រាយសម្រាប់ MySQL Windows វិញ។ ផ្ទុយទៅវិញ បើបញ្ចូល Chat History ២០០ វេនចូល Prompt ទាំងអស់ វានឹងផ្ទុះ Context Window និងកើនថ្លៃដើម!
+2. **Multi-Agent Over-Engineering**៖ ដាក់ ៥ Agents ជជែកគ្នាសម្រាប់សំណួរ FAQ សាមញ្ញ ធ្វើឱ្យ Latency ឡើង ១២ វិនាទី និងចំណាយ Tokens គុណនឹង ៨ ដោយគ្មានផលចំណេញ Accuracy។
+
+### ការប្រៀបធៀប៖ បុគ្គលិកជំនួយផ្ទាល់ខ្លួន vs ក្រុមប្រឹក្សាជំនាញ
+
+- **Working Context** ដូចជា **ក្រដាសកត់ត្រាលើតុ** ពេលកំពុងនិយាយទូរស័ព្ទ (វេនសន្ទនាបច្ចុប្បន្ន + ចំណុចសង្ខេបខ្លី)។
+- **Episodic Memory** ដូចជា **សៀវភៅកំណត់ហេតុអតិថិជន** (User Preferences, ប្រវត្តិ Ticket មុនៗ — ទាញមកតែពេលពាក់ព័ន្ធ និងឯកជនសម្រាប់អតិថិជនម្នាក់ៗ)។
+- **Shared Knowledge Base** ដូចជា **បណ្ណាល័យសៀវភៅផ្លូវការរបស់ក្រុមហ៊ុន** (Product Docs ដែលគ្រប់គ្នាចូលអានតាមសិទ្ធិ ACL)។
+- **Multi-Agent vs Single-Agent**៖ បើភ្ញៀវសួរតែម៉ោងបើកហាង បុគ្គលិកម្នាក់ (Single-Agent) ឆ្លើយក្នុង ១ វិនាទីល្អជាងបង្កើតគណៈកម្មការ ៤ នាក់ប្រជុំគ្នា! ប្រើ Multi-Agent តែពេលត្រូវការជំនាញឯកទេសច្រើនស្របគ្នា (ឧ. Legal Agent + SQL Financial Agent + Reviewer Agent)។
+
+---
+
+## 3. ទ្រឹស្តី (Theory)
+
+### ១. ប្រភេទ Memory ទាំង ៣ ក្នុង Agentic RAG
+
+| ប្រភេទ Memory | Scope & Lifetime | អ្វីដែលផ្ទុក | វិធីទាញយក |
+|---|---|---|---|
+| **Working Context** | Single Request / Turn | System Prompt, Last $N$ turns + Rolling Summary, Current Tool Outputs | ដាក់ផ្ទាល់ក្នុង Context Window |
+| **Episodic Memory** | Per-User (`user_id` isolated) | ប្រវត្តិការសម្រេចចិត្ត ចំណូលចិត្ត User (ឧ. Tech Stack, ភាសា) និង Past Interaction Summaries | Vector/Metadata Lookup ដោយ Enforce `user_id` |
+| **Shared Knowledge Base** | Organization / Tenant-wide | ឯកសារផលិតផល គោលការណ៍ តារាង SQL (អានបានគ្រប់ User ដែលមាន ACL) | Hybrid Search + ACL Pre-Filtering |
+
+### ២. Multi-Agent Collaboration Patterns (Planner–Retriever–Synthesizer)
+1. **Supervisor / Planner Agent**៖ បំបែកភារកិច្ចធំទៅជា Sub-tasks និងចាត់តាំងទៅ Specialist Agents (`DocsAgent`, `SQLAgent`, `CodeAgent`) ដែលមាន Toolsets តូចនិងច្បាស់លាស់រៀងៗខ្លួន។
+2. **Parallel Specialist Retrievers**៖ Worker Agents រត់ស្របគ្នាដោយមាន Isolated Context Window (ការពារកុំឱ្យ Noise ពី Tool A បំពុល Prompt របស់ Tool B)។
+3. **Critic / Synthesizer Agent**៖ ប្រមូលលទ្ធផលសង្ខេបពី Workers មកផ្ទៀងផ្ទាត់ Conflict និងសរសេរចម្លើយចុងក្រោយ។
+
+<Callout type="warn" title="សុវត្ថិភាព Memory Poisoning & Cross-User Leakage">
+  - **Tenant/User Isolation**៖ Episodic Memory ត្រូវតែ Filter ដោយ `user_id` (និង `tenant_id`) នៅកម្រិត Database Query ជានិច្ច — កុំឱ្យ Memory របស់ User A លេចធ្លាយទៅ User B ជាដាច់ខាត!
+  - **Memory Consolidation Overwrite**៖ បើ User ប្តូរចំណូលចិត្ត (ឧ. *"ខ្ញុំប្តូរពី MySQL មក PostgreSQL ហើយ"*) ត្រូវ Update/Invalidate Memory ចាស់ កុំបន្ថែម Record ថ្មីដែលផ្ទុយគ្នានៅទន្ទឹមគ្នា។
+</Callout>
+
+---
+
+## 4. ការពន្យល់តាមជំហានជាមួយរូបភាព (Step-by-Step Visual Explanation)
+
+តាមដានស្ថាបត្យកម្ម **Memory-Aware Planner & Specialist Multi-Agent RAG** ទាំង ៤ ជំហានខាងក្រោម៖
+
+<StepDiagram
+  title="Memory-Aware Multi-Agent RAG Architecture"
+  objective="បង្ហាញការផ្សំ Working + Episodic Memory ជាមួយ Planner និង Specialist Retrievers មុនសំយោគចម្លើយ។"
+  origin="simulated-toy"
+  nodes={[
+    { id: "mem", label: "1. Memory Loader", sublabel: "Working + Episodic (ACL)", x: 16, y: 80, role: "query" },
+    { id: "plan", label: "2. Planner Agent", sublabel: "Delegate Sub-tasks", x: 204, y: 80, role: "process" },
+    { id: "workers", label: "3. Specialist Agents", sublabel: "DocsAgent + SQLAgent", x: 392, y: 80, role: "data" },
+    { id: "synth", label: "4. Synthesizer & Save", sublabel: "Answer + Update Memory", x: 580, y: 80, role: "output" },
+  ]}
+  edges={[
+    { id: "e1", from: "mem", to: "plan", label: "user context" },
+    { id: "e2", from: "plan", to: "workers", label: "parallel tasks" },
+    { id: "e3", from: "workers", to: "synth", label: "verified facts" },
+  ]}
+  steps={[
+    {
+      id: "s1",
+      title: "ផ្ទុក Working Context & Episodic Memory (Isolated by user_id)",
+      explanation: "ប្រព័ន្ធទាញប្រវត្តិសន្ទនា ៤ វេនចុងក្រោយ (Working) និងចំណូលចិត្ត User: 'stack=PostgreSQL 16, region=ap-southeast-1' (Episodic)។",
+      activeNodeIds: ["mem"],
+      activeEdgeIds: [],
+      formula: "Episodic(user_42): {db: PostgreSQL 16, lang: Khmer}",
+    },
+    {
+      id: "s2",
+      title: "Planner Agent សម្រេចចិត្ត Single vs Multi-Agent",
+      explanation: "សំណួរត្រូវការទាំងឯកសារ Upgrade Guide និងស្ថិតិ DB ផ្ទាល់ខ្លួន ដូច្នេះ Planner បញ្ជូនភារកិច្ចប៉ារ៉ាឡែលទៅ DocsAgent និង MetricsAgent។",
+      activeNodeIds: ["mem", "plan"],
+      activeEdgeIds: ["e1"],
+      formula: "Plan: [DocsAgent(pg16 upgrade), MetricsAgent(db_size)]",
+    },
+    {
+      id: "s3",
+      title: "Specialist Agents ស្វែងរកក្នុង Context ឯករាជ្យ",
+      explanation: "DocsAgent ស្វែងរក Shared KB ដោយភ្ជាប់ Filter 'PostgreSQL 16' ពី Episodic Memory។ MetricsAgent ទាញទិន្នន័យ SQL ក្នុង Sandbox ដាច់ដោយឡែក។",
+      activeNodeIds: ["plan", "workers"],
+      activeEdgeIds: ["e2"],
+      formula: "DocsAgent → 2 chunks | MetricsAgent → 420 GB",
+    },
+    {
+      id: "s4",
+      title: "Synthesizer ផ្គុំចម្លើយ និងកត់ត្រា Episodic Memory ថ្មី",
+      explanation: "Synthesizer បង្កើតចម្លើយស្របតាម PostgreSQL 16 និងភាសាខ្មែរ ហើយរក្សាទុកហេតុការណ៍ថ្មីចូល Episodic Memory (មាន TTL / Conflict Check)។",
+      activeNodeIds: ["workers", "synth"],
+      activeEdgeIds: ["e3"],
+      formula: "Emit Grounded Reply + Upsert Episodic(last_topic=pg16_upgrade)",
+    },
+  ]}
+/>
+
+---
+
+## 5. មន្ទីរពិសោធន៍អន្តរកម្ម (Interactive Playground)
+
+ប្រៀបធៀប **Single-Agent Workflow** ទល់នឹង **Multi-Agent RAG** លើ Cost, Latency និង Accuracy តាមប្រភេទភារកិច្ច៖
+
+<AnimatedExplainer
+  title="Single-Agent vs Multi-Agent RAG — Cost & Accuracy Trade-off"
+  objective="ដឹងពេលណា Single-Agent + Tools គ្រប់គ្រាន់ និងពេលណា Multi-Agent ផ្តល់តម្លៃបន្ថែមពិតប្រាកដ។"
+  origin="simulated-toy"
+  steps={[
+    {
+      id: "single-faq",
+      title: "១. សំណួរធម្មតា (Single-Agent ឈ្នះដាច់)",
+      explanation: "សម្រាប់សំណួរ ១-២ Tools (ឧ. ទាញ HR Policy + ឆ្លើយ) Single-Agent ចំណាយ 1 LLM Call លឿនជាង 4x និងថោកជាង 5x ដោយមាន Accuracy ស្មើគ្នា (94% vs 94%)។",
+      formula: "Single-Agent: 1.2s, $0.002 | Multi-Agent: 5.4s, $0.014 (Overkill!)",
+      inputPreview: 'Query: "តើគោលការណ៍ឈប់សម្រាកប្រចាំឆ្នាំមានប៉ុន្មានថ្ងៃ?"',
+      outputPreview: "Winner: Single-Agent + Hybrid Search",
+      visualBars: [
+        { label: "Single-Agent Accuracy", value: 0.94, highlight: true },
+        { label: "Single-Agent Speed Score", value: 0.92, highlight: true },
+        { label: "Multi-Agent Speed Score", value: 0.28, highlight: false },
+      ],
+    },
+    {
+      id: "context-bloat",
+      title: "២. បញ្ហា Context Bloat ពេល Single-Agent កាន់ 15+ Tools",
+      explanation: "ប្រសិនបើ Single-Agent ត្រូវកាន់ Tools ១៥ មុខ + Chat History វែង + 30 Chunks ពី Domain ខុសៗគ្នា វាងាយច្រឡំ Tool និង Lost-in-the-Middle (Accuracy ធ្លាក់មក 71%)។",
+      formula: "15 Tools in 1 Prompt → Tool Confusion & Context Pollution",
+      inputPreview: "15 Tools + Legal Chunks + SQL Rows + Logs in 1 Context",
+      outputPreview: "Single-Agent Accuracy drops to 71%",
+      visualBars: [
+        { label: "Single-Agent (15 Tools)", value: 0.71, highlight: false },
+        { label: "Multi-Agent (3 Specialists)", value: 0.91, highlight: true },
+      ],
+    },
+    {
+      id: "multi-win",
+      title: "៣. ជ័យជម្នះរបស់ Multi-Agent (Parallel Domain Isolation)",
+      explanation: "នៅពេលបំបែកជា DocsAgent (3 tools), SQLAgent (2 tools) និង SecurityCritic ដោយរត់ប៉ារ៉ាឡែល Context នីមួយៗស្អាត ហើយ Accuracy ឡើងដល់ 91% ក្នុង Latency សមរម្យ។",
+      formula: "Isolated Contexts + Parallel Execution → High Accuracy on Complex Tasks",
+      inputPreview: 'Query: "Audit Q1 vendor compliance against SLA policy & invoice SQL."',
+      outputPreview: "Winner: Planner + Parallel Specialists (LegalAgent || SQLAgent)",
+      visualBars: [
+        { label: "Multi-Agent Accuracy", value: 0.91, highlight: true },
+        { label: "Context Cleanliness", value: 0.95, highlight: true },
+      ],
+    },
+  ]}
+/>
+
+---
+
+## 6. ការពន្យល់តាមគណិតវិទ្យា (Mathematical Explanation)
+
+### ១. Recency-Weighted Memory Retrieval Score
+សម្រាប់ Episodic Memory $m$ ដែលបង្កើតនៅពេល $t_m$ (អាយុ $\Delta t = t_{\text{now}} - t_m$ គិតជាថ្ងៃ) យើងផ្សំ **Semantic Relevance**, **Recency Decay** និង **Importance Weight** $I_m \in [0, 1]$ (ដូចក្នុង Generative Agents — Park et al., 2023)៖
+
+$$
+S_{\text{mem}}(q, m) = \alpha \cdot \cos\big(E(q), E(m)\big) + \beta \cdot e^{-\lambda \Delta t} + \gamma \cdot I_m
+$$
+
+ដែល $\alpha + \beta + \gamma = 1$ និង $\lambda > 0$ ជា Decay Rate (ឧ. $\lambda = 0.05$ មានន័យថា Memory អាយុ ១៤ ថ្ងៃថយឥទ្ធិពលប្រហែលពាក់កណ្តាល៖ $e^{-0.05 \times 14} \approx 0.50$)។
+
+### ២. Token & Cost Multiplier នៃ Multi-Agent Systems
+បើ Single-Agent ចំណាយ $C_1$ tokens ក្នុង ១ សំណួរ Multi-Agent ដែលមាន Planner, $K$ Parallel Workers និង Synthesizer ចំណាយប្រមាណ៖
+
+$$
+C_{\text{multi}} \approx C_{\text{plan}} + \sum_{k=1}^{K} C_{\text{worker}, k} + C_{\text{synth}} \approx (K + 2) \cdot C_1
+$$
+
+**ច្បាប់វិស្វកម្ម**៖ បន្ថែម Agent ថ្មីមួយ លុះត្រាតែវាជួយបង្កើន Task Success Rate បានច្រើនជាងការចំណាយ $(K+2)\times$ និង Latency បន្ថែម!
+
+---
+
+## 7. ឧទាហរណ៍ Python ដំណើរការបាន (Runnable Python Example)
+
+ស្គ្រីបខាងក្រោមប្រើ **Python 3.10+ Stdlib (`math`, `dataclasses`)** ដើម្បីអនុវត្ត **Tenant-Isolated Episodic Memory Store** ជាមួយ Recency Decay & Fact Overwrite និង **Planner–Worker Multi-Agent Orchestrator**។
+
+- **តម្រូវការ (Requirements)**: Python 3.10+ (Stdlib only)
+
+```python
+import math
+import re
+from dataclasses import dataclass
+from typing import Dict, List, Tuple
+
+VOCAB = ["postgres", "mysql", "aws", "singapore", "upgrade", "billing", "invoice", "refund"]
+
+
+def unit_vec(text: str) -> List[float]:
+    toks = re.findall(r"[a-z0-9]+", text.lower())
+    v = [float(toks.count(w)) for w in VOCAB]
+    n = math.sqrt(sum(x * x for x in v))
+    return [x / n for x in v] if n > 0 else v
+
+
+def cosine(a: List[float], b: List[float]) -> float:
+    return sum(x * y for x, y in zip(a, b))
+
+
+@dataclass
+class MemoryItem:
+    mem_id: str
+    user_id: str
+    fact_key: str  # Used to overwrite conflicting preferences (e.g. "database")
+    content: str
+    age_days: float
+    importance: float = 0.8
+
+
+class EpisodicMemoryStore:
+    def __init__(self, decay_lambda: float = 0.05) -> None:
+        self.decay_lambda = decay_lambda
+        self._items: Dict[Tuple[str, str], MemoryItem] = {}
+
+    def upsert(self, item: MemoryItem) -> None:
+        # Overwrite older preference for same (user_id, fact_key) to prevent contradictions
+        self._items[(item.user_id, item.fact_key)] = item
+
+    def recall(self, user_id: str, query: str, top_k: int = 2) -> List[Tuple[float, MemoryItem]]:
+        q_vec = unit_vec(query)
+        scored: List[Tuple[float, MemoryItem]] = []
+        for (uid, _), item in self._items.items():
+            if uid != user_id:  # Strict user isolation!
+                continue
+            rel = cosine(q_vec, unit_vec(item.content))
+            recency = math.exp(-self.decay_lambda * item.age_days)
+            score = 0.6 * rel + 0.25 * recency + 0.15 * item.importance
+            scored.append((score, item))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        return scored[:top_k]
+
+
+def docs_specialist(query: str, user_prefs: List[str]) -> str:
+    return f"[DocsAgent] Retrieved upgrade steps tailored for {', '.join(user_prefs) or 'default'}."
+
+
+def billing_specialist(user_id: str) -> str:
+    return f"[BillingAgent] Verified active Pro plan for {user_id} (no overdue invoices)."
+
+
+def run_orchestrator(user_id: str, query: str, mem_store: EpisodicMemoryStore) -> str:
+    memories = mem_store.recall(user_id, query, top_k=2)
+    prefs = [m.content for _, m in memories]
+
+    # Simple planner: dispatch only required specialists
+    outputs = [docs_specialist(query, prefs)]
+    if any(w in query.lower() for w in ("billing", "invoice", "plan")):
+        outputs.append(billing_specialist(user_id))
+    return "\n".join(outputs)
+
+
+if __name__ == "__main__":
+    store = EpisodicMemoryStore()
+    store.upsert(MemoryItem("m1", "user_42", "database", "Uses MySQL 8", age_days=30.0))
+    # User switches database -> overwrites ("user_42", "database")
+    store.upsert(MemoryItem("m2", "user_42", "database", "Uses PostgreSQL 16 on AWS Singapore", age_days=1.0))
+    # Another user's private memory must never leak to user_42
+    store.upsert(MemoryItem("m3", "user_99", "database", "Uses Oracle DB", age_days=0.0))
+
+    print("=== Query 1 (Docs only, personalized) ===")
+    print(run_orchestrator("user_42", "How do I upgrade my Postgres database?", store))
+    print("\n=== Query 2 (Docs + Billing specialist) ===")
+    print(run_orchestrator("user_42", "Can I upgrade Postgres under my billing plan?", store))
+```
+
+**លទ្ធផលរំពឹងទុក (Expected Output)**៖
+
+```text
+=== Query 1 (Docs only, personalized) ===
+[DocsAgent] Retrieved upgrade steps tailored for Uses PostgreSQL 16 on AWS Singapore.
+
+=== Query 2 (Docs + Billing specialist) ===
+[DocsAgent] Retrieved upgrade steps tailored for Uses PostgreSQL 16 on AWS Singapore.
+[BillingAgent] Verified active Pro plan for user_42 (no overdue invoices).
+```
+
+---
+
+## 8. ការអនុវត្តជាមួយ Library ជាក់ស្តែង (Library Implementation)
+
+ក្នុង Production គេប្រើ **LangGraph Checkpointer + Store** (ឬ Mem0 / Zep) សម្រាប់បំបែក **Thread-Level Working Memory** (`thread_id`) ចេញពី **Cross-Thread Episodic Memory** (`namespace=(tenant_id, user_id)`).
+
+- **តម្រូវការ**: `pip install langgraph`
+
+```python
+from langgraph.store.memory import InMemoryStore
+
+# Namespace enforces strict (tenant_id, user_id) isolation at the storage layer
+store = InMemoryStore()
+
+def save_user_preference(tenant_id: str, user_id: str, key: str, value: dict):
+    namespace = (tenant_id, user_id, "preferences")
+    store.put(namespace, key, value)
+
+def load_user_preferences(tenant_id: str, user_id: str):
+    namespace = (tenant_id, user_id, "preferences")
+    return [item.value for item in store.search(namespace)]
+
+save_user_preference("acme", "user_42", "db_stack", {"engine": "PostgreSQL 16", "region": "ap-southeast-1"})
+print(load_user_preferences("acme", "user_42"))
+print("Other user isolated:", load_user_preferences("acme", "user_99"))
+```
+
+<Callout type="info" title="Troubleshooting Tips">
+  1. **ប្រើ Rolling Summary + Last-K Turns សម្រាប់ Working Context**៖ កុំទុក Chat History ពេញលេញឥតដែនកំណត់។ រក្សាទុក **6 វេនចុងក្រោយ** ជា Exact Messages និងសង្ខេបវេនចាស់ៗជា Bullet Summary។
+  2. **កុំបន្ថែម Agent បើ Tool Function ធម្មតាអាចដោះស្រាយបាន**៖ Worker Agent នីមួយៗមាន System Prompt និង LLM Call ផ្ទាល់ខ្លួន។ បើគ្រាន់តែទាញ SQL ឬ Vector Search មួយមុខ **Deterministic Tool Call** លឿន និងថោកជាងបង្កើត Agent ថ្មី!
+</Callout>
+
+---
+
+## 9. លំហាត់អនុវត្តផ្ទាល់ (Hands-on Exercises)
+
+1. **គណនា Recency Decay**: ប្រើ $\lambda = 0.05$ គណនាតម្លៃ $e^{-\lambda \Delta t}$ សម្រាប់ Memory ដែលមានអាយុ $\Delta t = 0$, $14$, និង $60$ ថ្ងៃ។
+2. **ការពារ Contradiction ក្នុង Episodic Memory**: ហេតុអ្វីបានជា `EpisodicMemoryStore.upsert` ប្រើ `(user_id, fact_key)` ជា Key ជំនួសឱ្យការ Append ចូល List ថ្មីជារៀងរាល់ដង?
+3. **Single vs Multi-Agent Decision**: ក្រុមហ៊ុនចង់ធ្វើ HR FAQ Chatbot ដែលប្រើតែ Hybrid Search លើឯកសារ HR ៥០ ទំព័រ និង Tool ពិនិត្យថ្ងៃឈប់សម្រាក ១ មុខ។ តើគួរប្រើ Single-Agent ឬ 4-Agent Swarm?
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    **១. ការគណនា Recency Decay ($\lambda = 0.05$)៖**
+    - $\Delta t = 0$: $e^0 = 1.000$
+    - $\Delta t = 14$: $e^{-0.7} \approx 0.497$
+    - $\Delta t = 60$: $e^{-3.0} \approx 0.050$ (Memory អាយុ ២ ខែសល់ឥទ្ធិពលតែ 5% បើគ្មាន Importance ខ្ពស់)។
+
+    **២. ការប្រើ `(user_id, fact_key)`៖**
+    - បើ Append រាល់ដង Agent នឹងទាញទាំង `"Uses MySQL 8"` និង `"Uses PostgreSQL 16"` ចូល Prompt ព្រមគ្នា ធ្វើឱ្យ LLM ច្រឡំថា User ប្រើអ្វីពិតប្រាកដ។ Overwrite តាម `fact_key` (ឬដាក់ Timestamp + `superseded=True`) ធានាភាពទាន់សម័យ។
+
+    **៣. HR FAQ Chatbot៖**
+    - **Single-Agent** ឈ្នះដាច់! មាន Tool តែ ២ មុខ មិនមាន Context Pollution ទេ ដូច្នេះ Single-Agent លឿន ថោក និងងាយ Debug ជាង Multi-Agent ឆ្ងាយ។
+  </Accordion>
+</Accordions>
+
+---
+
+## 10. សំណួរវាយតម្លៃ និងសំណួរសម្ភាសន៍ (Quiz & Interview Questions)
+
+<InteractiveQuiz
+  lessonId="08-agentic-rag/memory-and-multi-agent-rag"
+  questions={[
+    {
+      id: "q1",
+      prompt: "តើអ្វីជាភាពខុសគ្នាសំខាន់រវាង Episodic Memory និង Shared Knowledge Base ក្នុង Agentic RAG?",
+      options: [
+        "Episodic Memory ផ្ទុកឯកសារ PDF សាធារណៈ ចំណែក Shared KB ផ្ទុក Chat History",
+        "Episodic Memory ជាទិន្នន័យប្រវត្តិ និងចំណូលចិត្តផ្ទាល់ខ្លួនរបស់ User (ត្រូវ Isolate តាម user_id) ចំណែក Shared KB ជាឯកសារចំណេះដឹងរួមរបស់ស្ថាប័ន",
+        "Episodic Memory មិនអាចប្រើ Vector Search បានទេ",
+        "Shared KB ត្រូវលុបចោលរាល់ពេលចប់ Session"
+      ],
+      correctIndex: 1,
+      explanation: "ការបំបែក Episodic Memory (user-scoped) ពី Shared KB (org-scoped with ACL) ការពារកុំឱ្យព័ត៌មានផ្ទាល់ខ្លួនរបស់ User A លេចធ្លាយទៅ User B។"
+    },
+    {
+      id: "q2",
+      prompt: "ក្នុងស្ថានភាពណាដែល Multi-Agent Retrieval (Planner + Specialist Agents) មានប្រៀបជាង Single-Agent Workflow?",
+      options: [
+        "នៅពេលប្រព័ន្ធមានតែ ១ Vector Store និងសំណួរ FAQ សាមញ្ញ",
+        "នៅពេលភារកិច្ចស្មុគស្មាញមាន Tools 10+ ពី Domain ខុសគ្នា ហើយការបំបែក Context Window ជួយបង្ការ Tool Confusion និងអាចរត់ប៉ារ៉ាឡែល",
+        "នៅពេលអ្នកចង់បង្កើន Latency ឱ្យបានយូរជាង ១០ វិនាទី",
+        "នៅពេលអ្នកមិនចង់ប្រើ System Prompts"
+      ],
+      correctIndex: 1,
+      explanation: "Multi-Agent ដោះស្រាយបញ្ហា Context Bloat និង Tool Confusion លើប្រព័ន្ធធំស្មុគស្មាញ ប៉ុន្តែវាមិនគួរប្រើលើកិច្ចការសាមញ្ញដែល Single-Agent ធ្វើបានលឿន និងថោកជាងឡើយ។"
+    },
+    {
+      id: "q3",
+      prompt: "តើហានិភ័យសុវត្ថិភាពអ្វីអាចកើតឡើងប្រសិនបើ Episodic Memory មិនបាន Filter តាម tenant_id និង user_id នៅកម្រិត Query?",
+      options: [
+        "Cross-User Data Leakage (IDOR): អ្នកប្រើម្នាក់អាចទាញយកប្រវត្តិ និងព័ត៌មានឯកជនរបស់អ្នកប្រើម្នាក់ទៀត",
+        "Embedding Dimensions នឹងក្លាយជា 0",
+        "Recency Decay នឹងកើនឡើង ១០០ ដង",
+        "Tokenization ភាសាខ្មែរនឹងឈប់ដំណើរការ"
+      ],
+      correctIndex: 0,
+      explanation: "ការទុកឱ្យ Semantic Similarity រក Memory ដោយគ្មាន Metadata Pre-filter (tenant_id + user_id) គឺជាកំហុសសុវត្ថិភាព IDOR ធ្ងន់ធ្ងរ។"
+    }
+  ]}
+/>
+
+### សំណួរសម្ភាសន៍វិស្វករ RAG (Interview Questions)
+
+<Accordions>
+  <Accordion title="១. តើអ្នកការពារកុំឱ្យ Long-Term Episodic Memory ពោរពេញដោយព័ត៌មានឥតប្រយោជន៍ (Memory Noise) យ៉ាងដូចម្តេច?">
+    ប្រើ **Salience Filter + Consolidation**៖ កុំរក្សាទុកគ្រប់សារជជែកទាំងអស់! ឱ្យ Background Extractor សម្រេចចិត្តរក្សាទុកតែ Durable Facts (ចំណូលចិត្ត, Tech Stack, ការសម្រេចចិត្ត) ដែលមាន Importance Score លើស Threshold, ធ្វើ Deduplicate/Overwrite តាម `fact_key` និងដាក់ TTL Expiration សម្រាប់ព័ត៌មានបណ្តោះអាសន្ន។
+  </Accordion>
+  <Accordion title="២. នៅពេល Multi-Agent System ត្រឡប់ចម្លើយខុស តើអ្នក Debug យ៉ាងដូចម្តេច?">
+    ត្រូវមាន **Structured Trace Log (OpenTelemetry)** ដែលភ្ជាប់ `trace_id` ពី Planner Decision → Worker Input/Output → Memory Items Recalled → Final Synthesis។ វាអនុញ្ញាតឱ្យយើងបំបែកច្បាស់ថា កំហុសមកពី Planner ចាត់តាំងខុស, Worker ទាញ Document ខុស, Memory ចាស់បំពុល ឬ Synthesizer បកស្រាយខុស។
+  </Accordion>
+</Accordions>
+
+---
+
+## 11. សេចក្តីសង្ខេប (Summary)
+
+- **3-Layer Memory**: **Working Context** (វេនបច្ចុប្បន្ន), **Episodic Memory** (ចំណូលចិត្ត User ដែលមាន `user_id` Isolation និង Recency Decay) និង **Shared KB** (ឯកសារស្ថាប័នមាន ACL)។
+- **Multi-Agent RAG (Planner–Specialists–Synthesizer)** មានប្រយោជន៍នៅពេល Tools ច្រើនបង្ក Context Pollution ហើយត្រូវការ Parallel Domain Isolation។
+- **Pragmatic Rule**: ប្រើ **Single-Agent** ជាមូលដ្ឋានជានិច្ច; បំបែកជា Multi-Agent លុះត្រាតែការវាស់វែងបង្ហាញថា Accuracy កើនឡើងសមនឹង Cost/Latency បន្ថែម។

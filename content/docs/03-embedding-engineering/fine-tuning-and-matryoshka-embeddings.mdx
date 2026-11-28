@@ -1,0 +1,397 @@
+---
+title: Fine-Tuning & Matryoshka Embeddings
+description: ស្វែងយល់ពី Contrastive Fine-Tuning (InfoNCE + Hard Negatives) និង Matryoshka Representation Learning (MRL) ដើម្បីកាត់បន្ថយ Dimension និងថ្លៃដើម Vector DB
+---
+
+<LessonProgress
+  lessonId="03-embedding-engineering/fine-tuning-and-matryoshka-embeddings"
+  lessonTitle="Module 3 · Lesson 4: Fine-Tuning & Matryoshka Embeddings"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- កំណត់ពេលណាដែល Off-the-shelf Embeddings មិនគ្រប់គ្រាន់ និងត្រូវការ **Domain Fine-Tuning** (វេជ្ជសាស្ត្រ, ច្បាប់ខ្មែរ, កូដផ្ទៃក្នុង)។
+- រៀបចំទិន្នន័យ **(Query, Positive, Hard Negatives)** និងយល់ពី **InfoNCE / MultipleNegativesRankingLoss**។
+- ពន្យល់ពី **Matryoshka Representation Learning (MRL)** ដែលអនុញ្ញាតឱ្យកាត់ទំហំ Vector (ឧទាហរណ៍ $1024 \to 256$ dims) ដោយបាត់បង់ Recall តិចតួចបំផុត។
+- ការពារ **Embedding Drift** និងរៀបចំ Re-indexing ដោយសុវត្ថិភាពក្រោយពី Fine-tune។
+
+---
+
+## 2. បញ្ហា និងការប្រៀបធៀបក្នុងជីវិតពិត (Problem & Real-World Analogy)
+
+### បញ្ហា៖ Domain Jargon និងតម្លៃ RAM ដ៏ថ្លៃនៃ Vector ធំៗ
+
+1. **បញ្ហា Domain Gap**: ម៉ូដែលទូទៅមិនស្គាល់ពាក្យកាត់ផ្ទៃក្នុងក្រុមហ៊ុន (ឧទាហរណ៍ `"KHR-AML-04"` ទល់នឹង `"ប្រឆាំងការសម្អាតប្រាក់"`) ឬឯកសារច្បាប់ខ្មែរកម្រ។
+2. **បញ្ហា Storage & RAM**: ប្រសិនបើអ្នកមាន 10M chunks ជាមួយ Vector វិមាត្រ $1536$ (`float32` 4 bytes) នោះទំហំ Vector សុទ្ធគឺ $10^7 \times 1536 \times 4 \approx 61.4\text{ GB}$ RAM — ថ្លៃខ្លាំងសម្រាប់ HNSW Vector DB!
+
+### ការប្រៀបធៀប៖ តុក្កតា Matryoshka (រូបតុក្កតាដាក់តម្រួតក្នុងគ្នា)
+
+ស្រមៃរូបតុក្កតា Matryoshka របស់រុស្ស៊ី៖
+- តុក្កតាធំបំផុត ($1024$ dims) មានព័ត៌មានលម្អិតគ្រប់យ៉ាង។
+- បើអ្នកបើកយកតែតុក្កតាកណ្តាល ($256$ dims) វានៅតែជា **រូបតុក្កតាពេញលេញ** មិនមែនដៃ ឬក្បាលដាច់ដោយឡែកទេ!
+- ដូចគ្នាដែរ **Matryoshka Embeddings** បង្រៀន Model ឱ្យដាក់ព័ត៌មានសំខាន់បំផុតនៅ **Dimensions ខាងមុខ (`[:256]`)** ដូច្នេះពេល Production អ្នកអាច Slice យកតែ $256$ វិមាត្រដំបូង ហើយ Re-normalize រួចសន្សំ RAM បាន $75\%$!
+
+---
+
+## 3. ទ្រឹស្តី (Theory)
+
+### ១. Contrastive Fine-Tuning និង Hard Negatives
+
+ដើម្បីបង្រៀន Embedding Model ថ្មី គេប្រើគូទិន្នន័យ Triplets $(q, d^+, \{d_j^-\})$៖
+- **Positive ($d^+$)**: ឯកសារដែលមានចម្លើយត្រឹមត្រូវសម្រាប់ $q$។
+- **In-batch Negatives**: ឯកសារ $d^+$ នៃសំណួរផ្សេងក្នុង Batch តែមួយ (ងាយស្រួល និងលឿន)។
+- **Hard Negatives ($d_{\text{hard}}^-$)**: ឯកសារដែលមើលទៅ **ស្រដៀងគ្នាខ្លាំង** ឬមាន Keyword ដូច $q$ ប៉ុន្តែ **មិនមែនជាចម្លើយទេ** (ឧទាហរណ៍ ច្បាប់ពន្ធឆ្នាំ 2021 ទល់នឹងឆ្នាំ 2025)។ Hard Negatives គឺជាគន្លឹះធំបំផុតដែលធ្វើឱ្យ Fine-tuning ជោគជ័យ!
+
+### ២. Matryoshka Representation Learning (MRL)
+
+ក្នុង Model ធម្មតា ព័ត៌មានត្រូវបានចែកចាយស្មើៗគ្នាគ្រប់វិមាត្រ $d$ ដូច្នេះការកាត់យក `vec[:256]` នឹងខូចអត្ថន័យ។ **MRL** កែប្រែ Loss function ដោយគណនា Contrastive Loss **ព្រមគ្នា** លើ Prefix dimensions ជាច្រើន៖
+
+$$
+\mathcal{M} = \{64, 128, 256, 512, 1024\}
+$$
+
+Model ត្រូវរៀនតម្រៀប Features សំខាន់ៗទៅដាក់នៅដើម Vector (Course-to-fine hierarchy) ដោយសារ Dimensions ដំបូងត្រូវបានវាយតម្លៃក្នុងគ្រប់ Term នៃ Loss។
+
+### ៣. Funnel Search (Two-Stage MRL)
+
+វិស្វករអាចប្រើ MRL ដើម្បីធ្វើ **Funnel Retrieval**៖
+1. រក្សាទុក **Short Vectors (`d=128`)** ក្នុង RAM (HNSW) ដើម្បីទាញ Top-100 លឿន និងសន្សំ RAM $8\times$។
+2. ប្រើ **Full Vectors (`d=1024`)** ពី Disk ដើម្បី Rescore យក Top-10។
+
+---
+
+## 4. ការពន្យល់តាមជំហានជាមួយរូបភាព (Step-by-Step Visual Explanation)
+
+តាមដានដំណើរការ Fine-Tuning ជាមួយ Hard Negatives និង Matryoshka Slicing៖
+
+<StepDiagram
+  title="Contrastive Fine-Tuning & Matryoshka Truncation"
+  objective="បង្ហាញពីការជ្រើស Hard Negatives ការបង្ហាត់ InfoNCE + MRL Loss និងការ Slice/Normalize មុន Index។"
+  origin="simulated-toy"
+  nodes={[
+    { id: "mine", label: "1. Hard Negatives", sublabel: "Mine (q, d+, d-)", x: 16, y: 80, role: "query" },
+    { id: "mrl", label: "2. MRL Loss", sublabel: "InfoNCE @ 64..1024", x: 204, y: 80, role: "process" },
+    { id: "slice", label: "3. Slice & L2 Norm", sublabel: "vec[:256] / ‖·‖", x: 392, y: 80, role: "data" },
+    { id: "index", label: "4. Blue-Green Index", sublabel: "Re-embed Corpus", x: 580, y: 80, role: "output" },
+  ]}
+  edges={[
+    { id: "e1", from: "mine", to: "mrl", label: "triplets" },
+    { id: "e2", from: "mrl", to: "slice", label: "model weights" },
+    { id: "e3", from: "slice", to: "index", label: "4× less RAM" },
+  ]}
+  steps={[
+    {
+      id: "s1",
+      title: "រុករក Hard Negatives ពី Corpus របស់អ្នក",
+      explanation: "ប្រើ Base model + BM25 ទាញ Top-20 ហើយជ្រើសឯកសារដែលជាប់ចំណាត់ថ្នាក់ខ្ពស់ប៉ុន្តែខុសចម្លើយមកធ្វើជា Hard Negatives។",
+      activeNodeIds: ["mine"],
+      activeEdgeIds: [],
+      formula: "triplet = (query, positive_doc, hard_negative_doc)",
+    },
+    {
+      id: "s2",
+      title: "បង្ហាត់ដោយ Matryoshka + InfoNCE Loss",
+      explanation: "គណនា Contrastive Loss លើ Prefix dims [64, 128, 256, 512, 1024] ដើម្បីទាញ Positive មកជិត និងរុញ Hard Negative ចេញ។",
+      activeNodeIds: ["mine", "mrl"],
+      activeEdgeIds: ["e1"],
+      formula: "L_MRL = Σ_{m ∈ M} w_m · L_InfoNCE(v[:m])",
+    },
+    {
+      id: "s3",
+      title: "Slice Vector មក 256d និង L2-Normalize ឡើងវិញ",
+      explanation: "ក្រោយ Slice វ៉ិចទ័រពី 1024 មក 256 ប្រវែង L2 Norm លែងស្មើ 1 ទៀតហើយ! ដូច្នេះដាច់ខាតត្រូវ Normalize ឡើងវិញ។",
+      activeNodeIds: ["mrl", "slice"],
+      activeEdgeIds: ["e2"],
+      formula: "v_256 = normalize(v_1024[:256])",
+    },
+    {
+      id: "s4",
+      title: "Re-embed Corpus ក្នុង Index ថ្មី (Zero Drift)",
+      explanation: "Model ដែល Fine-tune រួចមាន Coordinate Space ថ្មី ដូច្នេះត្រូវ Re-embed ឯកសារទាំងអស់ក្នុង Collection ថ្មីមុន Switch traffic។",
+      activeNodeIds: ["slice", "index"],
+      activeEdgeIds: ["e3"],
+      formula: "RAM: 61.4 GB → 15.4 GB (-75%)",
+    },
+  ]}
+/>
+
+---
+
+## 5. មន្ទីរពិសោធន៍អន្តរកម្ម (Interactive Playground)
+
+សង្កេតមើលឥទ្ធិពលនៃ **Matryoshka Truncation + Re-Normalization** និងការផ្លាស់ប្តូរ Cosine Similarity ក្នុង `AnimatedExplainer` ខាងក្រោម៖
+
+<AnimatedExplainer
+  title="ការធ្វើ Matryoshka Slicing & Re-Normalization"
+  objective="មើលពីមូលហេតុដែលត្រូវធ្វើ L2-normalize ឡើងវិញបន្ទាប់ពីកាត់ Vector ហើយប្រៀបធៀប RAM Savings។"
+  origin="exact-math"
+  steps={[
+    {
+      id: "full",
+      title: "1. Full 8D Toy Matryoshka Unit Vector",
+      explanation: "វ៉ិចទ័រដើមមាន 8 dimensions (L2 Norm = 1.000) ដែល Features សំខាន់ៗប្រមូលផ្តុំនៅ 4 តួដំបូង។",
+      formula: "v_full = [0.70, 0.50, 0.40, 0.25, 0.12, 0.09, 0.06, 0.04]",
+      outputPreview: "‖v_full‖₂ = 1.000, Storage = 32 bytes/vec",
+    },
+    {
+      id: "slice",
+      title: "2. Slice យក 4 Dimensions ដំបូង ([:4])",
+      explanation: "ពេលកាត់យក 4 dims ដំបូង L2 Norm ធ្លាក់ចុះមក 0.981 ព្រោះបាត់បង់ 4 dims ខាងក្រោយ។",
+      formula: "v_slice = [0.70, 0.50, 0.40, 0.25]",
+      inputPreview: "Truncated [:4]",
+      outputPreview: "‖v_slice‖₂ = 0.981 (Not a unit vector yet!)",
+    },
+    {
+      id: "renorm",
+      title: "3. L2 Re-Normalize វ៉ិចទ័រ 4D",
+      explanation: "ចែក v_slice នឹង 0.981 ដើម្បីឱ្យ ‖v_mrl‖₂ = 1.000 វិញ ទើបអាចប្រើ Dot Product ក្នុង Vector DB បានត្រឹមត្រូវ។",
+      formula: "v_mrl = v_slice / 0.981 = [0.713, 0.510, 0.408, 0.255]",
+      outputPreview: "‖v_mrl‖₂ = 1.000, Storage = 16 bytes (-50%)",
+    },
+    {
+      id: "tradeoff",
+      title: "4. Trade-off ជាក់ស្តែងលើ BGE / OpenAI MRL Models",
+      explanation: "ការកាត់ពី 1024 → 256 dims ជាទូទៅរក្សាបាន ~97–99% នៃ Retrieval Quality ខណៈពេលសន្សំ Storage និង Memory 75%។",
+      outputPreview: "1024d (100% RAM) vs 256d (25% RAM, ~98% Recall)",
+      visualBars: [
+        { label: "1024 dims (100% RAM)", value: 1.0, highlight: false },
+        { label: "512 dims (50% RAM)", value: 0.99, highlight: false },
+        { label: "256 dims (25% RAM)", value: 0.98, highlight: true },
+        { label: "64 dims (6.25% RAM)", value: 0.91, highlight: false },
+      ],
+    },
+  ]}
+/>
+
+---
+
+## 6. ការពន្យល់តាមគណិតវិទ្យា (Mathematical Explanation)
+
+### ១. InfoNCE Contrastive Loss
+
+សម្រាប់ Query $q_i$, Positive $d_i^+$ និងបណ្តុំ Negatives $\{d_{i,j}^-\}_{j=1}^K$ ជាមួយ Temperature $\tau$៖
+
+$$
+\mathcal{L}_{\text{InfoNCE}}^{(m)} = -\log \frac{\exp\!\big(\text{sim}(\mathbf{q}_i^{(1:m)}, \mathbf{d}_i^{+(1:m)}) / \tau\big)}{\exp\!\big(\text{sim}(\mathbf{q}_i^{(1:m)}, \mathbf{d}_i^{+(1:m)}) / \tau\big) + \sum_{j=1}^{K} \exp\!\big(\text{sim}(\mathbf{q}_i^{(1:m)}, \mathbf{d}_{i,j}^{-(1:m)}) / \tau\big)}
+$$
+
+### ២. Matryoshka Loss Across Nested Sub-Dimensions
+
+$$
+\mathcal{L}_{\text{MRL}} = \sum_{m \in \mathcal{M}} c_m \, \mathcal{L}_{\text{InfoNCE}}^{(m)}, \qquad \mathcal{M} = \{64, 128, 256, 512, 1024\}
+$$
+
+### ៣. ការគណនា Memory Savings
+
+សម្រាប់ $N$ vectors ទំហំ `float32` (4 bytes) មុន និងក្រោយ Truncation ពី $d_{\text{full}}$ មក $d_{\text{mrl}}$៖
+
+$$
+\text{Savings} = 1 - \frac{d_{\text{mrl}}}{d_{\text{full}}}, \qquad \text{RAM}_{\text{bytes}} = N \cdot d_{\text{mrl}} \cdot 4
+$$
+
+---
+
+## 7. ឧទាហរណ៍ Python ដំណើរការបាន (Runnable Python Example)
+
+ស្គ្រីប Python 3.10+ (Stdlib only) ខាងក្រោមគណនា **InfoNCE Loss**, ធ្វើ **Matryoshka Truncation + Re-Normalization** និងបង្ហាញការសន្សំ Memory។
+
+- **តម្រូវការ**: Python 3.10+ (Stdlib only)
+
+```python
+import math
+from typing import List, Sequence
+
+
+def normalize(vec: Sequence[float]) -> List[float]:
+    norm = math.sqrt(sum(x * x for x in vec))
+    if norm == 0.0:
+        return [0.0] * len(vec)
+    return [x / norm for x in vec]
+
+
+def matryoshka_truncate(vec: Sequence[float], target_dim: int) -> List[float]:
+    """Slice prefix dimensions and re-normalize to unit L2 length."""
+    if target_dim <= 0 or target_dim > len(vec):
+        raise ValueError(f"Invalid target_dim={target_dim} for dim={len(vec)}")
+    return normalize(vec[:target_dim])
+
+
+def infonce_loss(pos_sim: float, neg_sims: Sequence[float], temperature: float = 0.05) -> float:
+    """Numerically stable InfoNCE loss for one (query, positive, negatives) instance."""
+    logits = [pos_sim / temperature] + [s / temperature for s in neg_sims]
+    max_logit = max(logits)
+    exp_sum = sum(math.exp(z - max_logit) for z in logits)
+    return -(logits[0] - max_logit - math.log(exp_sum))
+
+
+if __name__ == "__main__":
+    # Toy Matryoshka-ordered 8D unit vectors (important info in first 4 dims)
+    q_full = normalize([0.85, 0.45, 0.25, 0.10, 0.04, 0.02, 0.01, 0.01])
+    pos_full = normalize([0.82, 0.48, 0.24, 0.12, 0.05, 0.01, 0.02, 0.01])
+    neg_full = normalize([0.15, 0.20, 0.78, 0.55, 0.10, 0.05, 0.02, 0.02])
+
+    for dim in (8, 4, 2):
+        q_m = matryoshka_truncate(q_full, dim)
+        p_m = matryoshka_truncate(pos_full, dim)
+        n_m = matryoshka_truncate(neg_full, dim)
+        pos_cos = sum(a * b for a, b in zip(q_m, p_m))
+        neg_cos = sum(a * b for a, b in zip(q_m, n_m))
+        loss = infonce_loss(pos_cos, [neg_cos])
+        print(f"dim={dim}: pos_cos={pos_cos:.4f}, neg_cos={neg_cos:.4f}, InfoNCE={loss:.4f}")
+```
+
+**លទ្ធផលរំពឹងទុក (Expected Output)**៖
+
+```text
+dim=8: pos_cos=0.9987, neg_cos=0.4761, InfoNCE=0.0000
+dim=4: pos_cos=0.9989, neg_cos=0.4744, InfoNCE=0.0000
+dim=2: pos_cos=0.9991, neg_cos=0.9046, InfoNCE=0.1407
+```
+
+សង្កេតឃើញថានៅ `dim=4` (សន្សំ RAM $50\%$) ពិន្ទុបែងចែក Positive/Negative ស្ទើរតែដូច `dim=8` បេះបិទ។
+
+---
+
+## 8. ការអនុវត្តជាមួយ Library ជាក់ស្តែង (Library Implementation)
+
+`sentence-transformers` v3+ គាំទ្រ **MatryoshkaLoss** រុំពីលើ `MultipleNegativesRankingLoss` ដោយផ្ទាល់។
+
+- **តម្រូវការ**: `pip install sentence-transformers datasets`
+- **ប្រភពផ្លូវការ**: [Sentence Transformers Training Overview](https://www.sbert.net/docs/sentence_transformer/training_overview.html)
+
+```python
+from datasets import Dataset
+from sentence_transformers import (
+    SentenceTransformer,
+    SentenceTransformerTrainer,
+    SentenceTransformerTrainingArguments,
+)
+from sentence_transformers.losses import MatryoshkaLoss, MultipleNegativesRankingLoss
+
+model = SentenceTransformer("BAAI/bge-m3")
+
+# Training dataset: (anchor=query, positive=answer_chunk, negative=hard_negative)
+train_dataset = Dataset.from_dict({
+    "anchor": ["តើអត្រាពន្ធលើប្រាក់ចំណូលសហគ្រាសប៉ុន្មាន?"],
+    "positive": ["ពន្ធលើប្រាក់ចំណូលសហគ្រាសស្តង់ដារគឺ ២០% នៃប្រាក់ចំណេញជាប់ពន្ធ។"],
+    "negative": ["ពន្ធលើប្រាក់បៀវត្សត្រូវកាត់ទុកប្រចាំខែតាមអត្រាកំណើនតាមថ្នាក់។"],
+})
+
+base_loss = MultipleNegativesRankingLoss(model=model)
+mrl_loss = MatryoshkaLoss(
+    model=model,
+    loss=base_loss,
+    matryoshka_dims=[1024, 512, 256, 128],
+)
+
+args = SentenceTransformerTrainingArguments(
+    output_dir="models/khmer-tax-bge-mrl",
+    num_train_epochs=2,
+    per_device_train_batch_size=16,
+    learning_rate=2e-5,
+    fp16=True,
+)
+
+trainer = SentenceTransformerTrainer(
+    model=model,
+    args=args,
+    train_dataset=train_dataset,
+    loss=mrl_loss,
+)
+# trainer.train()
+```
+
+<Callout type="warn" title="Troubleshooting Tips">
+  1. **ភ្លេច Re-normalize ក្រោយ Slice**: ប្រសិនបើអ្នកហៅ `emb[:256]` ហើយមិនបាន L2-normalize ឡើងវិញទេ នោះ Dot Product នឹងលែងស្មើ Cosine Similarity! ម៉ូដែលថ្មីក្នុង `SentenceTransformer(..., truncate_dim=256)` ធ្វើ Slice + Normalize ឱ្យដោយស្វ័យប្រវត្តិ។
+  2. **Catastrophic Forgetting**: ការ Fine-tune លើ Domain តូចពេកដោយ Learning rate ខ្ពស់ ($\gt 5\text{e-}5$) អាចធ្វើឱ្យ Model ភ្លេចសមត្ថភាពទូទៅ — គួររក្សា Learning rate ទាប ($1\text{e-}5\text{–}2\text{e-}5$) និងលាយទិន្នន័យ General pairs ខ្លះ។
+</Callout>
+
+---
+
+## 9. លំហាត់អនុវត្តផ្ទាល់ (Hands-on Exercises)
+
+1. **គណនា RAM Footprint**: ក្រុមហ៊ុនមួយមាន 4,000,000 chunks ហើយប្រើ Embedding វិមាត្រ $1024$ (`float32`)។ ប្រសិនបើប្តូរមកប្រើ Matryoshka `truncate_dim=256` តើ RAM សម្រាប់ Raw vectors ធ្លាក់ចុះពីប៉ុន្មាន GB មកប៉ុន្មាន GB?
+2. **រក Hard Negative**: សម្រាប់សំណួរ *"តើប្រាក់កក់ជួលផ្ទះអាចដកវិញបានទេបើឈប់ជួលមុនកិច្ចសន្យា?"* ចូរសរសេរឧទាហរណ៍នៃ **Easy Negative** និង **Hard Negative** ១ ម្នាក់។
+3. **សាកល្បង `dim=1`**: ក្នុងកូដ Section 7 ខាងលើ តើមានអ្វីកើតឡើងប្រសិនបើអ្នកកាត់ `target_dim=1` ហើយធ្វើ `normalize`?
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    **១. ការគណនា RAM Savings៖**
+    - Full $1024$d: $4,000,000 \times 1024 \times 4\text{ bytes} = 16,384,000,000\text{ bytes} \approx 15.26\text{ GiB}$ (ឬ $16.38\text{ GB}$)។
+    - MRL $256$d: $15.26 / 4 \approx 3.81\text{ GiB}$ — សន្សំ RAM បាន $11.45\text{ GiB}$!
+
+    **២. Easy vs Hard Negative៖**
+    - *Easy Negative*: *"ម៉ោងធ្វើការនៃការិយាល័យចាប់ពី ៨ ព្រឹកដល់ ៥ ល្ងាច។"* (គ្មានពាក្យពាក់ព័ន្ធសោះ)។
+    - *Hard Negative*: *"ការបង់ប្រាក់កក់ដំបូងត្រូវផ្ទេរតាម ABA មុនពេលចូលស្នាក់នៅ។"* (មានពាក្យ `ប្រាក់កក់` និង `ស្នាក់នៅ` ដូចគ្នា តែមិនឆ្លើយអំពីលក្ខខណ្ឌឈប់ជួលមុនកិច្ចសន្យាទេ)។
+
+    **៣. ករណី `target_dim=1`៖**
+    - ក្រោយ `normalize` តម្លៃវ៉ិចទ័រ 1D ក្លាយជា `[+1.0]` ឬ `[-1.0]` ប៉ុណ្ណោះ ដែលអាចបែងចែកបានតែទិសដៅ ២ យ៉ាងគត់ និងបាត់បង់អត្ថន័យស្ទើរទាំងស្រុង!
+  </Accordion>
+</Accordions>
+
+---
+
+## 10. សំណួរវាយតម្លៃ និងសំណួរសម្ភាសន៍ (Quiz & Interview Questions)
+
+<InteractiveQuiz
+  lessonId="03-embedding-engineering/fine-tuning-and-matryoshka-embeddings"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជាយើងមិនអាចកាត់យក 256 dims ដំបូងពី Embedding Model ធម្មតា (Non-Matryoshka) បានល្អ?",
+      options: [
+        "Model ធម្មតាប្រើ Python list មិនអាច slice បាន",
+        "Model ធម្មតាចែកចាយព័ត៌មានស្មើៗគ្នាគ្រប់វិមាត្រ ដោយមិនបានតម្រៀបព័ត៌មានសំខាន់នៅខាងមុខ",
+        "256 dims តូចជាង Vector DB អាចទទួលបាន",
+        "ការកាត់ Vector ធ្វើឱ្យ UTF-8 ខូច"
+      ],
+      correctIndex: 1,
+      explanation: "Matryoshka Representation Learning បង្ហាត់ដោយ Loss លើ Prefix dims ច្រើនជាន់ដើម្បីតម្រៀបព័ត៌មានសំខាន់ទៅផ្នែកខាងមុខនៃ Vector។"
+    },
+    {
+      id: "q2",
+      prompt: "តើជំហានចាំបាច់អ្វីដែលត្រូវធ្វើភ្លាមៗបន្ទាប់ពីកាត់ Matryoshka Vector ពី 1024 មក 256 dims?",
+      options: [
+        "បម្លែងទៅជា Integer",
+        "ធ្វើ L2 Re-normalization (v / ‖v‖₂) ឡើងវិញ",
+        "បន្ថែមសូន្យ 768 តួនៅខាងក្រោយ",
+        "គុណនឹង -1"
+      ],
+      correctIndex: 1,
+      explanation: "ការកាត់ Prefix ធ្វើឱ្យ L2 Norm តូចជាង 1.0 ដូច្នេះត្រូវ Re-normalize ឡើងវិញដើម្បីរក្សា Dot Product == Cosine Similarity។"
+    },
+    {
+      id: "q3",
+      prompt: "ប្រសិនបើអ្នក Fine-tune Embedding Model ថ្មីរួចរាល់ តើអាចយកវាទៅ Query លើ Vector Index ចាស់បានទេ?",
+      options: [
+        "បាន ព្រោះឈ្មោះ Model ដូចគ្នា",
+        "មិនបានទេ — ត្រូវ Re-embed ឯកសារទាំងអស់ឡើងវិញក្នុង Index ថ្មី ដើម្បីជៀសវាង Embedding Space Drift",
+        "បាន ប្រសិនបើកាត់ dim មក 256",
+        "បាន ប្រសិនបើប្រើ Euclidean Distance"
+      ],
+      correctIndex: 1,
+      explanation: "ការកែប្រែ Weights ប្តូរទិសដៅនៃ Latent Space។ Query vectors ពី Model ថ្មីមិនអាចប្រៀបធៀបជាមួយ Document vectors ពី Model ចាស់បានឡើយ។"
+    }
+  ]}
+/>
+
+### សំណួរសម្ភាសន៍វិស្វករ RAG (Interview Questions)
+
+<Accordions>
+  <Accordion title="១. មុននឹងសម្រេចចិត្ត Fine-tune Embedding Model តើអ្នកគួរសាកល្បងអ្វីខ្លះជាមុនសិន?">
+    ជាទូទៅគួរសាកល្បង៖ (១) កែលម្អ Chunking និង Metadata Context, (២) បន្ថែម Hybrid Search (BM25 + Dense), និង (៣) បន្ថែម Cross-Encoder Reranker។ Fine-tuning ចាំបាច់នៅពេល Vocabulary/Domain ខុសឆ្ងាយពី Pretraining ខ្លាំង ហើយយើងមានទិន្នន័យ (Query, Positive) គ្រប់គ្រាន់។
+  </Accordion>
+  <Accordion title="២. តើធ្វើដូចម្តេចដើម្បី Deploy Embedding Model ដែលទើប Fine-tune ដោយគ្មាន Downtime?">
+    ប្រើ **Blue-Green Indexing**: បង្កើត Collection ថ្មី (`docs_v2`), Re-embed ឯកសារទាំងអស់ជាមួយ Model ថ្មី, ផ្ទៀងផ្ទាត់ Evaluation metrics (Recall@K), រួចប្តូរ Collection Alias ពី `docs_v1` ទៅ `docs_v2` ព្រមគ្នានឹង Query service។
+  </Accordion>
+</Accordions>
+
+---
+
+## 11. សេចក្តីសង្ខេប (Summary)
+
+- **Contrastive Fine-Tuning** ជាមួយ **Hard Negatives** ជួយបង្រួមចម្ងាយរវាង Query និង Domain-specific documents ក្នុង Latent space។
+- **Matryoshka Embeddings (MRL)** អនុញ្ញាតឱ្យកាត់ទំហំ Vector (ឧ. $1024 \to 256$) ដោយរក្សា Recall ខ្ពស់ និងសន្សំ RAM ដល់ $75\%$ (កុំភ្លេច **L2 Re-normalize**)។
+- រាល់ការផ្លាស់ប្តូរ Embedding weights តម្រូវឱ្យ **Re-embed ឯកសារទាំងមូល** ដោយប្រើ Blue-Green index swap។

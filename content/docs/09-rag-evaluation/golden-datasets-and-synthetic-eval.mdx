@@ -1,0 +1,410 @@
+---
+title: "Golden Datasets & LLM-as-a-Judge"
+description: "ការរចនា Golden Evaluation Dataset គ្រប់ជ្រុងជ្រោយ និងការ Calibrate LLM-as-a-Judge ដើម្បីកាត់បន្ថយ Position & Verbosity Bias"
+---
+
+<LessonProgress
+  lessonId="09-rag-evaluation/golden-datasets-and-synthetic-eval"
+  lessonTitle="Module 9 · Lesson 3: Golden Datasets & LLM-as-a-Judge"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- រចនា **Golden Dataset** ដែលគ្របដណ្តប់លើករណីពិតប្រាកដ (Single-hop, Multi-hop, Unanswerable, Adversarial និង Bilingual Khmer-English)។
+- ជៀសវាងអន្ទាក់នៃ **Synthetic QA Generation** (សំណួរងាយពេក ឬ Copy ពាក្យពី Chunk ត្រង់ៗ)។
+- កំណត់ និងកាត់បន្ថយលំអៀងរបស់ **LLM-as-a-Judge** (Position Bias, Verbosity Bias, Self-Enhancement Bias)។
+- វាស់ស្ទង់ **Inter-Annotator Agreement** រវាងអ្នកជំនាញមនុស្ស និង LLM Judge ដោយប្រើ **Cohen's Kappa ($\kappa$)**។
+
+---
+
+## 2. បញ្ហា និងការប្រៀបធៀបក្នុងជីវិតពិត (Problem & Real-World Analogy)
+
+### បញ្ហា៖ ប្រឡងជាប់ ១០០% លើតេស្តក្លែងក្លាយ ប៉ុន្តែធ្លាក់ក្នុង Production
+
+ក្រុមវិស្វករមួយបានបង្កើតសំណួរតេស្ត ៥០ ដោយឱ្យ LLM អាន Chunk ម្តងមួយៗហើយសរសេរសំណួរ។ លទ្ធផលគឺ `Recall@5 = 0.98`! ប៉ុន្តែនៅពេលបើកឱ្យអតិថិជនប្រើប្រាស់ ពួកគេសួរសំណួរខ្លីៗ មានពាក្យខុសអក្ខរាវិរុទ្ធ សួរប្រៀបធៀបឯកសារ ២ ឬសួរអ្វីដែល **មិនមានក្នុងឯកសារសោះ** — ហើយប្រព័ន្ធធ្លាក់គុណភាពមកត្រឹម 50%។
+
+បញ្ហាមួយទៀតគឺនៅពេលប្រើ **LLM-as-a-Judge** ដើម្បីដាក់ពិន្ទុចម្លើយ A ទល់នឹង B ដោយមិនបាន Calibrate៖ Judge តែងតែជ្រើសរើសចម្លើយដែល **វែងជាង** ឬចម្លើយដែលដាក់នៅ **ទីតាំងទី ១** ជានិច្ច!
+
+### ការប្រៀបធៀប៖ ការសាកល្បងស្តង់ដារសុវត្ថិភាពរថយន្ត (Crash Test Dummies)
+
+- ប្រសិនបើអ្នកសាកល្បងរថយន្តតែលើផ្លូវត្រង់ស្ងាត់ម៉ោង ២ យប់ (Synthetic Easy Queries) អ្នកនឹងគិតថារថយន្តល្អឥតខ្ចោះ។
+- **Golden Dataset** ប្រៀបដូចជាវិញ្ញាសាសាកល្បងផ្លូវភ្លៀង ផ្លូវកោង ការហ្វ្រាំងបន្ទាន់ និងឧបសគ្គមិននឹកស្មានដល់ (Edge cases & Negative queries)។
+- **Judge Calibration** ប្រៀបដូចជាការផ្ទៀងផ្ទាត់ជញ្ជីងវាស់ទម្ងន់ជាមួយទម្ងន់ស្តង់ដារមនុស្ស (Human Ground Truth) មុននឹងជឿជាក់លើលទ្ធផលវាស់ស្វ័យប្រវត្តិ។
+
+---
+
+## 3. ទ្រឹស្តី (Theory)
+
+### ១. រចនាសម្ព័ន្ធនៃ Golden Dataset ដែលមានគុណភាព
+
+Golden Dataset ល្អមិនមែនគ្រាន់តែជាបញ្ជីសំណួរ-ចម្លើយទេ វាត្រូវការ Stratification តាមប្រភេទនៃអ្នកប្រើប្រាស់៖
+
+1. **Single-Hop Factual (40%)**៖ ចម្លើយស្ថិតក្នុង Chunk តែមួយ ប៉ុន្តែសំណួរត្រូវប្រើ **Paraphrase** (ពាក្យខុសពី Chunk) ដើម្បីតេស្ត Semantic Understanding ពិតប្រាកដ។
+2. **Multi-Hop Synthesis (25%)**៖ ទាមទារការភ្ជាប់ព័ត៌មានពី 2–3 Chunks ផ្សេងគ្នា (ឧ. តារាងតម្លៃ + លក្ខខណ្ឌបញ្ចុះតម្លៃ)។
+3. **Unanswerable / Negative Cases (20%)**៖ សំណួរដែលគ្មានចម្លើយក្នុង Knowledge Base ដើម្បីតេស្តថាប្រព័ន្ធចេះ **Abstain (បដិសេធដោយសុវត្ថិភាព)** មិនមែនប្រឌិត។
+4. **Adversarial & Out-of-Distribution (15%)**៖ ពាក្យបំភ្លៃ សំណួរលាយភាសាខ្មែរ-អង់គ្លេស (Code-switching) កូដ Error និងការប៉ុនប៉ង Prompt Injection។
+
+### ២. Synthetic Data Generation — របៀបបង្កើតឱ្យមានប្រយោជន៍
+
+Synthetic QA អាចជួយបង្កើនទំហំ Dataset ពី 0 ទៅ 500+ បានលឿន ប៉ុន្តែត្រូវ៖
+- បង្កើតសំណួរដោយបញ្ជាឱ្យ LLM **ហាមប្រើពាក្យគន្លឹះដដែលៗពីអត្ថបទ** (Persona-based & Evol-Instruct)។
+- ផ្ទៀងផ្ទាត់ដោយ **Human-in-the-loop** យ៉ាងតិច ២០% នៃ Dataset (Golden Core) ជាពិសេសសំណួរ Unanswerable និង Multi-hop។
+
+### ៣. លំអៀងធំៗទាំង ៣ របស់ LLM-as-a-Judge
+
+1. **Position Bias**៖ ក្នុង Pairwise Comparison (A vs B) LLM និយមរើស Choice ទី ១ (ឬទី ២)។ **ដំណោះស្រាយ**៖ រត់ **Position Swapping** (សាកទាំង `(A, B)` និង `(B, A)`) ហើយទទួលស្គាល់ឈ្នះ-ចាញ់តែពេលលទ្ធផលទាំងពីរស្របគ្នា បើមិនស្របចាត់ទុកជា `Tie`។
+2. **Verbosity Bias**៖ LLM ឱ្យពិន្ទុខ្ពស់ដល់ចម្លើយវែងអន្លាយ ទោះបីសរសេរដដែលៗ។ **ដំណោះស្រាយ**៖ ប្រើ **Rubric 1–5 ឬ Binary Checklist** ដែលដកពិន្ទុភាពវែងឥតន័យ។
+3. **Self-Enhancement Bias**៖ Model A មានទំនោរឱ្យពិន្ទុខ្ពស់ដល់ចម្លើយដែលសរសេរដោយ Model A ខ្លួនឯង។ **ដំណោះស្រាយ**៖ ប្រើ Judge Family ខុសពី Generator ឬ Calibrate ជាមួយ Human Labels។
+
+---
+
+## 4. ការពន្យល់តាមជំហានជាមួយរូបភាព (Step-by-Step Visual Explanation)
+
+តាមដានដំណើរការបង្កើត និងផ្ទៀងផ្ទាត់ LLM Judge ប្រកបដោយស្តង់ដារ (Calibrated Eval Pipeline)៖
+
+<StepDiagram
+  title="ការកសាង Golden Set និងការ Calibrate LLM Judge"
+  objective="បង្ហាញពីរបៀបផ្សំ Human Core Labels ជាមួយ Synthetic QA និងការត្រួតពិនិត្យ Cohen's Kappa។"
+  origin="simulated-toy"
+  nodes={[
+    { id: "corpus", label: "1. Stratified Docs", sublabel: "ជ្រើស Chunks ចម្រុះ", x: 16, y: 80, role: "data" },
+    { id: "synth", label: "2. QA & Edge Cases", sublabel: "Single/Multi/Negative", x: 204, y: 80, role: "process" },
+    { id: "human", label: "3. Human Audit", sublabel: "Review & Rubric", x: 392, y: 80, role: "query" },
+    { id: "calibrate", label: "4. Judge Calibration", sublabel: "Swap + Cohen's κ ≥ 0.7", x: 580, y: 80, role: "output" },
+  ]}
+  edges={[
+    { id: "e1", from: "corpus", to: "synth", label: "evol-prompt" },
+    { id: "e2", from: "synth", to: "human", label: "sample 25%" },
+    { id: "e3", from: "human", to: "calibrate", label: "kappa check" },
+  ]}
+  steps={[
+    {
+      id: "s1",
+      title: "ជ្រើសរើសឯកសារតាមប្រធានបទ (Stratification)",
+      explanation: "កុំយកតែឯកសារងាយ ត្រូវបូករួមទាំងតារាង គោលការណ៍ស្មុគស្មាញ និងឯកសារពហុភាសា។",
+      activeNodeIds: ["corpus"],
+      activeEdgeIds: [],
+      formula: "Topics: Policies (40%), Tech Docs (35%), FAQs (25%)",
+    },
+    {
+      id: "s2",
+      title: "បង្កើតសំណួរចម្រុះ និង Unanswerable Cases",
+      explanation: "បង្កើតសំណួរដោយប្តូរទម្រង់ពាក្យ (Paraphrase), Multi-hop និងសំណួរដែលគ្មានចម្លើយក្នុង Corpus។",
+      activeNodeIds: ["corpus", "synth"],
+      activeEdgeIds: ["e1"],
+      formula: "Dataset = 40% Single + 25% Multi + 20% Negative + 15% Hard",
+    },
+    {
+      id: "s3",
+      title: "ការផ្ទៀងផ្ទាត់ដោយអ្នកជំនាញមនុស្ស (Human Audit)",
+      explanation: "មនុស្សដាក់ពិន្ទុគំរូ 100 ករណីតាម Rubric ត្រឹមត្រូវ ដើម្បីបង្កើតស្តង់ដារ Gold Reference សម្រាប់វាស់ Judge។",
+      activeNodeIds: ["synth", "human"],
+      activeEdgeIds: ["e2"],
+      formula: "Human Gold Subset = 100 annotated pairs",
+    },
+    {
+      id: "s4",
+      title: "Calibrate Judge ដោយ Position Swap & Cohen's κ",
+      explanation: "ពិនិត្យភាពស៊ីសង្វាក់គ្នារវាង LLM Judge និងមនុស្ស។ ប្រសិនបើ κ ≥ 0.70 ទើបអាចទុកចិត្ត Judge លើករណីផ្សេងទៀតបាន។",
+      activeNodeIds: ["human", "calibrate"],
+      activeEdgeIds: ["e3"],
+      formula: "κ = (0.86 - 0.50) / (1 - 0.50) = 0.720 (Pass!)",
+    },
+  ]}
+/>
+
+---
+
+## 5. មន្ទីរពិសោធន៍អន្តរកម្ម (Interactive Playground)
+
+សង្កេតមើលឥទ្ធិពលនៃ **Position Bias** និងរបៀបដែល **Position Swapping + Rubric** ជួសជុលភាពលម្អៀងរបស់ LLM Judge៖
+
+<AnimatedExplainer
+  title="ការកាត់បន្ថយ Position & Verbosity Bias ក្នុង LLM-as-a-Judge"
+  objective="តាមដានលទ្ធផលប្រៀបធៀប A vs B មុន និងក្រោយពេលអនុវត្ត Position Swapping និង Rubric Calibration។"
+  origin="simulated-toy"
+  steps={[
+    {
+      id: "naive-order1",
+      title: "ជំហាន ១៖ ដាក់ចម្លើយវែងតែខុសនៅទីតាំង A (Order A→B)",
+      explanation: "ចម្លើយ A វែង ៣ កថាខណ្ឌតែមិនឆ្លើយចំ ឯ B ខ្លីតែត្រឹមត្រូវ។ Judge គ្មាន Rubric ជ្រើសរើស A ដោយសារ Position + Verbosity Bias។",
+      formula: "Pass 1 (A vs B) ⇒ Winner = A (Biased!)",
+      inputPreview: "Slot 1 (A): 180 words (fluff)\nSlot 2 (B): 28 words (exact)",
+      outputPreview: "Raw Judge Choice: Slot 1 (A) ❌",
+      visualBars: [
+        { label: "A Win Rate (Biased)", value: 0.78, highlight: true },
+        { label: "B Win Rate (True Best)", value: 0.22, highlight: false },
+      ],
+    },
+    {
+      id: "swap-order2",
+      title: "ជំហាន ២៖ ត្រឡប់ទីតាំង B ទៅ Slot 1 (Position Swap B→A)",
+      explanation: "នៅពេលប្តូរទីតាំង B មកខាងមុខ Judge ប្តូរចិត្តមករើស B វិញ! ការមិនស៊ីសង្វាក់គ្នានេះបង្ហាញថា Judge កំពុងមាន Position Bias។",
+      formula: "Pass 1: A wins | Pass 2: B wins ⇒ Inconsistent ⇒ TIE",
+      inputPreview: "Slot 1 (B): 28 words (exact)\nSlot 2 (A): 180 words (fluff)",
+      outputPreview: "Swapped Judge Choice: Slot 1 (B) ⚠️",
+      visualBars: [
+        { label: "Consistent Decisions", value: 0.54, highlight: false },
+        { label: "Position-Flipped (Tie)", value: 0.46, highlight: true },
+      ],
+    },
+    {
+      id: "rubric-calibrated",
+      title: "ជំហាន ៣៖ បន្ថែម Binary Checklist Rubric + Swap",
+      explanation: "នៅពេលបញ្ជាឱ្យ Judge ពិនិត្យតាម Criterion ជាក់លាក់ (1. មានតួលេខត្រឹមត្រូវ? 2. គ្មានពាក្យឥតប្រយោជន៍?) Agreement ជាមួយមនុស្សឡើងដល់ κ = 0.76។",
+      formula: "Both (A,B) and (B,A) agree ⇒ Winner = B (Calibrated!)",
+      inputPreview: "Checklist: [Accuracy, Conciseness, Citation]\nSwapped: Consistent",
+      outputPreview: "Calibrated Verdict: B wins ✅ (κ = 0.76)",
+      visualBars: [
+        { label: "Human-Judge Agreement (p_o)", value: 0.88, highlight: true },
+        { label: "Cohen's Kappa (κ)", value: 0.76, highlight: true },
+      ],
+    },
+  ]}
+/>
+
+---
+
+## 6. ការពន្យល់តាមគណិតវិទ្យា (Mathematical Explanation)
+
+ដើម្បីផ្ទៀងផ្ទាត់ថាតើ LLM Judge យល់ស្របនឹងអ្នកជំនាញមនុស្សឬអត់ យើងមិនគួរមើលតែភាគរយត្រូវធម្មតា ($p_o$) ទេ ព្រោះបើទិន្នន័យមាន `90% Pass` ការទស្សន៍ទាយ "Pass" រហូតក៏ត្រូវ `90%` ដែរ។ យើងត្រូវប្រើ **Cohen's Kappa ($\kappa$)**៖
+
+$$
+\kappa = \frac{p_o - p_e}{1 - p_e}
+$$
+
+ដែល៖
+- $p_o = \frac{1}{N} \sum_{c} n_{cc}$ គឺជា **Observed Agreement** (ភាគរយដែលមនុស្ស និង LLM Judge ឆ្លើយដូចគ្នា)។
+- $p_e = \sum_{c} \left(\frac{n_{c\cdot}}{N} \cdot \frac{n_{\cdot c}}{N}\right)$ គឺជា **Expected Chance Agreement** (ប្រូបាប៊ីលីតេដែលត្រូវគ្នាដោយចៃដន្យតាមសមាមាត្រនៃ Class $c$ នីមួយៗ)។
+
+### ការបកស្រាយតម្លៃ $\kappa$ (Landis & Koch Benchmark)
+
+- $\kappa \lt 0.40$៖ ខ្សោយ — ត្រូវសរសេរ Rubric/Prompt ឡើងវិញ ឬប្តូរ Judge Model។
+- $0.40 \le \kappa \lt 0.70$៖ មធ្យម — អាចប្រើសម្រាប់ Exploratory screening ប៉ុន្តែមិនទាន់ស័ក្តិសមធ្វើ Automated Gate ទេ។
+- $\kappa \ge 0.70$៖ ល្អ/រឹងមាំ — សមស្របសម្រាប់ Continuous Evaluation ក្នុងគម្រោង RAG។
+
+### ភាពស្មុគស្មាញ (Complexity & Eval Cost)
+
+- **Pairwise Position Swapping**: បង្កើនចំនួន Judge Calls $2\times$ (Time $O(2N)$) ដូច្នេះក្នុង Production គេនិយមប្រើ **Pointwise Binary/Rubric Scoring ($O(N)$)** សម្រាប់រាល់ PR ហើយប្រើ Position-Swapped Pairwise សម្រាប់ A/B Model Selection ធំៗ។
+
+---
+
+## 7. ឧទាហរណ៍ Python ដំណើរការបាន (Runnable Python Example)
+
+ស្គ្រីបខាងក្រោមប្រើ **Python Standard Library (`collections`)** ដើម្បីអនុវត្ត **Position-Swapped Pairwise Aggregation** និងគណនា **Cohen's Kappa ($\kappa$)** រវាង Human Labels និង LLM Judge Labels។
+
+- **តម្រូវការ**: Python 3.10+
+- **ដំណើរការ**: `python judge_calibration.py`
+
+```python
+from collections import Counter
+from typing import Literal, Sequence
+
+Verdict = Literal["A", "B", "TIE"]
+
+
+def reconcile_swapped_pair(forward: Verdict, backward: Verdict) -> Verdict:
+    """
+    Reconcile judgments when slots are swapped:
+    - forward evaluates (A, B)
+    - backward evaluates (B, A), so 'A' in backward actually means candidate B!
+    """
+    mapped_backward: Verdict = (
+        "B" if backward == "A" else "A" if backward == "B" else "TIE"
+    )
+    if forward == mapped_backward:
+        return forward
+    return "TIE"
+
+
+def cohens_kappa(human_labels: Sequence[int], judge_labels: Sequence[int]) -> float:
+    if len(human_labels) != len(judge_labels) or not human_labels:
+        raise ValueError("Label lists must be non-empty and of equal length.")
+
+    n = len(human_labels)
+    classes = sorted(set(human_labels) | set(judge_labels))
+    observed = sum(1 for h, j in zip(human_labels, judge_labels) if h == j) / n
+
+    h_counts = Counter(human_labels)
+    j_counts = Counter(judge_labels)
+    expected = sum((h_counts[c] / n) * (j_counts[c] / n) for c in classes)
+
+    if expected == 1.0:
+        return 1.0
+    return (observed - expected) / (1.0 - expected)
+
+
+if __name__ == "__main__":
+    # 1) Test position-bias mitigation on 4 pairwise comparisons
+    pairs: list[tuple[Verdict, Verdict]] = [
+        ("A", "B"),  # Consistent: A won forward, and B (which was A) won backward -> A
+        ("A", "A"),  # Biased: Judge always picked Slot 1 -> TIE
+        ("B", "A"),  # Consistent: B won forward, and A (which was B) won backward -> B
+        ("TIE", "TIE"),
+    ]
+    print("Position-Swapped Pairwise Reconciliation:")
+    for idx, (fwd, bwd) in enumerate(pairs, start=1):
+        print(f"  Case #{idx}: fwd={fwd:<3} bwd={bwd:<3} => final={reconcile_swapped_pair(fwd, bwd)}")
+
+    # 2) Compute Cohen's Kappa on 10 binary Pass(1)/Fail(0) items
+    human = [1, 1, 1, 0, 1, 0, 0, 1, 1, 0]
+    judge = [1, 1, 0, 0, 1, 0, 0, 1, 1, 0]  # 9/10 match
+    kappa = cohens_kappa(human, judge)
+    raw_acc = sum(1 for h, j in zip(human, judge) if h == j) / len(human)
+    print(f"\nRaw Agreement (p_o): {raw_acc:.3f}")
+    print(f"Cohen's Kappa (κ)  : {kappa:.3f}")
+```
+
+**លទ្ធផលរំពឹងទុក (Expected Output)**៖
+
+```text
+Position-Swapped Pairwise Reconciliation:
+  Case #1: fwd=A   bwd=B   => final=A
+  Case #2: fwd=A   bwd=A   => final=TIE
+  Case #3: fwd=B   bwd=A   => final=B
+  Case #4: fwd=TIE bwd=TIE => final=TIE
+
+Raw Agreement (p_o): 0.900
+Cohen's Kappa (κ)  : 0.800
+```
+
+---
+
+## 8. ការអនុវត្តជាមួយ Library ជាក់ស្តែង (Library Implementation)
+
+ក្នុងការអនុវត្តជាក់ស្តែង អ្នកអាចប្រើ **`pydantic`** + Structured Outputs ដើម្បីបង្ខំឱ្យ LLM Judge សរសេរ **Chain-of-Thought Reasoning មុន** ទើបដាក់ពិន្ទុ និងប្រើ **`scikit-learn`** (`cohen_kappa_score`) ដើម្បីផ្ទៀងផ្ទាត់ Alignment ជាមួយមនុស្ស។
+
+- **តម្រូវការ**: `pip install pydantic openai scikit-learn`
+- **ប្រភពផ្លូវការ**: [scikit-learn `cohen_kappa_score`](https://scikit-learn.org/stable/modules/generated/sklearn.metrics.cohen_kappa_score.html) · [Pydantic Docs](https://docs.pydantic.dev/)
+
+```python
+from pydantic import BaseModel, Field
+from sklearn.metrics import cohen_kappa_score
+
+
+class JudgeVerdict(BaseModel):
+    reasoning: str = Field(description="Step-by-step verification against the rubric")
+    supported_by_context: bool
+    concise_no_fluff: bool
+    passed: bool
+
+
+JUDGE_SYSTEM_PROMPT = """
+You are a strict RAG evaluator. Grade based ONLY on the retrieved context.
+Checklist:
+1) Every factual claim in the answer must be entailed by the context.
+2) If the context lacks the answer, the model MUST abstain instead of guessing.
+3) Ignore answer length; penalize repetition or unsupported additions.
+Provide reasoning first, then set boolean flags.
+"""
+
+# Example calibration check between Human Audit and Judge Output
+human_audit = [1, 1, 0, 1, 0, 0, 1, 1, 0, 1]
+judge_preds = [1, 1, 0, 1, 0, 1, 1, 1, 0, 1]
+
+kappa = cohen_kappa_score(human_audit, judge_preds)
+print(f"Judge Calibration Cohen's Kappa: {kappa:.3f}")
+```
+
+<Callout type="info" title="Troubleshooting Tips">
+  1. ដាក់ `reasoning` field **នៅមុន** `passed` / `score` ជានិច្ចក្នុង JSON Schema ព្រោះ Autoregressive LLMs ត្រូវការបង្កើតហេតុផលជាមុន ទើបការសម្រេចចិត្តខាងក្រោយត្រឹមត្រូវ។
+  2. កំណត់ `temperature=0` សម្រាប់ Judge Model និងរក្សា Version របស់ Judge Prompt ជាមួយ Git ដើម្បីកុំឱ្យ Baseline ប្រែប្រួលដោយមិនដឹងខ្លួន។
+</Callout>
+
+---
+
+## 9. លំហាត់អនុវត្តផ្ទាល់ (Hands-on Exercises)
+
+1. **រចនា Golden Set**: ចំពោះប្រព័ន្ធ RAG នៃធនាគារមួយ សរសេរឧទាហរណ៍សំណួរ ៣ ប្រភេទ៖ Single-hop paraphrased, Multi-hop និង Unanswerable negative case។
+2. **គណនា Cohen's Kappa**: ឧបមាថា Human និង Judge វាយតម្លៃ 100 items៖ ទាំងពីរថា Pass 70, ទាំងពីរថា Fail 15, Human ថា Pass តែ Judge ថា Fail 10, និង Human ថា Fail តែ Judge ថា Pass 5។ គណនា $p_o$, $p_e$ និង $\kappa$។
+3. **Position Swap Logic**: ប្រសិនបើក្នុង Pairwise A vs B Judge រើស `B` នៅ Forward pass និង `B` នៅ Backward pass តើលទ្ធផលចុងក្រោយគឺជាអ្វី?
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    **១. ឧទាហរណ៍ Golden Set សម្រាប់ធនាគារ៖**
+    - *Single-hop Paraphrased*: *"តើខ្ញុំត្រូវបង់ថ្លៃសេវាប៉ុន្មានប្រសិនបើបាត់កាត ATM ហើយស្នើធ្វើថ្មី?"* (ខណៈឯកសារប្រើពាក្យ `"Card replacement fee"` មិនមែន `"បាត់កាត"` ទេ)។
+    - *Multi-hop*: *"តើគណនីសន្សំប្រភេទ Gold ទទួលបានអត្រាការប្រាក់ប៉ុន្មាន ហើយតើត្រូវរក្សាសមតុល្យអប្បបរមាប៉ុន្មានដើម្បីរួចផុតពីថ្លៃសេវាប្រចាំខែ?"* (ទាញពីតារាងការប្រាក់ + តារាងកម្រៃសេវា)។
+    - *Unanswerable*: *"តើធនាគារអាចព្យាករណ៍ថាតម្លៃមាសនឹងឡើងដល់ប៉ុន្មាននៅឆ្នាំក្រោយ?"* (គ្មានក្នុងឯកសារ គួរបដិសេធដោយសុវត្ថិភាព)។
+
+    **២. គណនា Cohen's Kappa ($\kappa$)៖**
+    - $N = 100$
+    - $p_o = (70 + 15) / 100 = 0.85$
+    - Human Pass = $70 + 10 = 80$ ($0.80$), Human Fail = $20$ ($0.20$)
+    - Judge Pass = $70 + 5 = 75$ ($0.75$), Judge Fail = $25$ ($0.25$)
+    - $p_e = (0.80 \times 0.75) + (0.20 \times 0.25) = 0.60 + 0.05 = 0.65$
+    - $\kappa = \frac{0.85 - 0.65}{1 - 0.65} = \frac{0.20}{0.35} \approx 0.5714$ (កម្រិតមធ្យម — គួរកែលម្អ Rubric បន្ថែម)។
+
+    **៣. Position Swap៖**
+    - នៅ Forward (`(A, B)`) Judge រើស `B` (Slot 2)។
+    - នៅ Backward (`(B, A)`) Judge រើស `B` (Slot 2 គឺ Candidate `A`)!
+    - ដូច្នេះ Judge រើស Slot 2 ជានិច្ចដោយសារ Position Bias $\implies$ លទ្ធផលចុងក្រោយត្រូវកំណត់ជា **`TIE`**។
+  </Accordion>
+</Accordions>
+
+---
+
+## 10. សំណួរវាយតម្លៃ និងសំណួរសម្ភាសន៍ (Quiz & Interview Questions)
+
+<InteractiveQuiz
+  lessonId="09-rag-evaluation/golden-datasets-and-synthetic-eval"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជា Golden Dataset ត្រូវតែរួមបញ្ចូល Unanswerable / Negative Queries (ប្រហែល ១៥–២០%)?",
+      options: [
+        "ដើម្បីបង្កើនល្បឿន Vector Database",
+        "ដើម្បីតេស្តថាតើប្រព័ន្ធចេះបដិសេធដោយសុវត្ថិភាព (Abstain) នៅពេលគ្មានភស្តុតាង ឬលួចប្រឌិតចម្លើយ",
+        "ដើម្បីធ្វើឱ្យ Recall@K កើនឡើង ១០០%",
+        "ព្រោះ LLM Judge មិនអាចដាក់ពិន្ទុលើសំណួរធម្មតាបានទេ"
+      ],
+      correctIndex: 1,
+      explanation: "បើ Golden Dataset មានតែសំណួរដែលអាចឆ្លើយបាន ប្រព័ន្ធដែលតែងតែទស្សន៍ទាយដោយគ្មាន Threshold នឹងមើលទៅល្អ ប៉ុន្តែវានឹងបង្ក Hallucination ធ្ងន់ធ្ងរក្នុង Production។"
+    },
+    {
+      id: "q2",
+      prompt: "តើ Position Swapping ក្នុង Pairwise LLM-as-a-Judge ដោះស្រាយបញ្ហាអ្វី?",
+      options: [
+        "ការបំប្លែងទិន្នន័យ PDF ទៅជា Markdown",
+        "ការលម្អៀងរបស់ LLM ដែលចូលចិត្តជ្រើសរើសជម្រើសទី ១ ឬទី ២ ដោយមិនខ្វល់ពីគុណភាពចម្លើយ",
+        "ការកាត់បន្ថយថ្លៃដើម Token ៥០%",
+        "ការបង្កើន Precision នៃ BM25"
+      ],
+      correctIndex: 1,
+      explanation: "ដោយសារ LLM អាចលម្អៀងទៅ Slot 1 ឬ Slot 2 ការរត់ទាំង (A, B) និង (B, A) បង្ហាញថាការសម្រេចចិត្តពិតជាផ្អែកលើខ្លឹមសារ មិនមែនទីតាំង។"
+    },
+    {
+      id: "q3",
+      prompt: "ប្រសិនបើ Raw Agreement ស្មើ 0.90 នៅលើ Dataset ដែលមាន 90% Pass និង 10% Fail ហេតុអ្វីបានជា Cohen's Kappa អាចទាបខ្លាំង?",
+      options: [
+        "ព្រោះ Cohen's Kappa ដកឥទ្ធិពលនៃការត្រូវគ្នាដោយចៃដន្យ (Expected Chance Agreement p_e) ចេញ",
+        "ព្រោះ Cohen's Kappa មិនអាចគណនាលើ 0 និង 1 បានទេ",
+        "ព្រោះ p_o ត្រូវតែធំជាង 1.0",
+        "ព្រោះ Dataset មានទំហំតូចជាង 1000"
+      ],
+      correctIndex: 0,
+      explanation: "នៅពេល Class មិនស្មើគ្នា (90% Pass) ការទស្សន៍ទាយ Pass គ្រប់ករណីធ្វើឱ្យ p_e ខ្ពស់ខ្លាំង (0.82+) ដូច្នេះ κ = (p_o - p_e)/(1 - p_e) នឹងទាប ប្រសិនបើ Judge រក Fail Cases មិនឃើញ។"
+    }
+  ]}
+/>
+
+### សំណួរសម្ភាសន៍វិស្វករ RAG (Interview Questions)
+
+<Accordions>
+  <Accordion title="១. ប្រសិនបើអ្នកទើបចាប់ផ្តើមគម្រោង RAG ថ្មីហើយមិនទាន់មាន User Logs តើអ្នកបង្កើត Golden Dataset ដំបូងយ៉ាងដូចម្តេច?">
+    ចាប់ផ្តើមពី **50–100 Seed Examples** ដោយផ្សំ៖ (១) សំណួរពិតពីក្រុម Support/Domain Experts (ប្រហែល ៣០–៤០%), (២) Synthetic QA ដែលបង្កើតពី Stratified Chunks ដោយបង្ខំឱ្យប្រើ Paraphrasing និង Multi-hop, និង (៣) Adversarial / Unanswerable queries។ បន្ទាប់មក Human review ១០០% លើ Seed set នោះមុនប្រើធ្វើ Baseline។
+  </Accordion>
+  <Accordion title="២. តើអ្នកជ្រើសរើសរវាង Pointwise Scoring (1–5 ឬ Pass/Fail) និង Pairwise Comparison នៅពេលណា?">
+    ប្រើ **Pointwise Binary/Rubric Scoring** សម្រាប់ Regression Testing តាមដាន Metric ជាប្រចាំ (ព្រោះវាអាចប្រៀបធៀបឆ្លង Version បាន និងចំណាយ $O(N)$)។ ប្រើ **Position-Swapped Pairwise** នៅពេលជ្រើសរើស Model ឬ Prompt Strategy ថ្មី (A/B bake-off) ដែលភាពខុសគ្នាល្អិតល្អន់ពិបាកដាក់ពិន្ទុដាច់ដោយឡែក។
+  </Accordion>
+</Accordions>
+
+---
+
+## 11. សេចក្តីសង្ខេប (Summary)
+
+- **Golden Dataset** ត្រូវការភាពចម្រុះ (Single-hop paraphrased, Multi-hop, Unanswerable និង Adversarial) មិនមែនគ្រាន់តែ Synthetic QA ងាយៗទេ។
+- **LLM-as-a-Judge** មានលំអៀងសំខាន់ៗដូចជា **Position Bias**, **Verbosity Bias** និង **Self-Enhancement Bias**។
+- ត្រូវប្រើ **Position Swapping**, **Binary/Checklist Rubrics** និងដាក់ Reasoning មុន Verdict ជានិច្ច។
+- ផ្ទៀងផ្ទាត់គុណភាព Judge ជាមួយអ្នកជំនាញមនុស្សដោយប្រើ **Cohen's Kappa ($\kappa \ge 0.70$)** មុនទុកចិត្តលទ្ធផលស្វ័យប្រវត្តិ។

@@ -18,13 +18,13 @@ export function baseOptions(): BaseLayoutProps {
     },
     links: [
       {
-        text: "Curriculum",
+        text: "Curriculum (12 Modules)",
         url: "/docs",
         active: "nested-url",
       },
       {
         text: "Flagship Lesson",
-        url: "/docs/foundations/embeddings-and-cosine-similarity",
+        url: "/docs/02-mathematics/embeddings-and-cosine-similarity",
       },
     ],
   };

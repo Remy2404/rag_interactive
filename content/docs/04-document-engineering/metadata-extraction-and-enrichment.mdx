@@ -1,0 +1,415 @@
+---
+title: Metadata Extraction & Contextual Enrichment
+description: ស្វែងយល់ពីការរចនា Metadata Schema សម្រាប់ Pre-Filtering & ACLs និងបច្ចេកទេស Contextual Retrieval ដើម្បីការពារការបាត់បង់បរិបទនៃ Chunk
+---
+
+<LessonProgress
+  lessonId="04-document-engineering/metadata-extraction-and-enrichment"
+  lessonTitle="Module 4 · Lesson 3: Metadata Extraction & Contextual Enrichment"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- រចនា **Metadata Schema** ស្តង់ដារ (`doc_id`, `source`, `effective_date`, `section_path`, `acl_roles`, `tenant_id`) សម្រាប់ Vector Database Filtering និងសុវត្ថិភាព។
+- ដោះស្រាយបញ្ហា **"Orphaned Pronoun / Missing Subject"** តាមរយៈ **Contextual Headers** និង **Contextual Retrieval** (បន្ថែម Document Summary/Breadcrumb មុន Embed)។
+- បំបែកលក្ខណៈ Metadata ជា **Deterministic Extraction** (Regex, File path, Headers) ទល់នឹង **LLM-Extracted Metadata** (Topics, Entities)។
+- អនុវត្ត Chunk Context Enrichment ជា Python និងដឹងពីការរក្សាទុក Indexed Payload Fields។
+
+---
+
+## 2. បញ្ហា និងការប្រៀបធៀបក្នុងជីវិតពិត (Problem & Real-World Analogy)
+
+### បញ្ហា៖ Chunk ដែលគ្មានក្បាល ឬកន្ទុយ (Context-Free Chunk)
+
+ស្រមៃថាអ្នកមានឯកសារ ២ ច្បាប់៖ គោលការណ៍ធនាគារឆ្នាំ ២០២១ និងឆ្នាំ ២០២៥។ ក្រោយពី Chunking, Chunk លេខ #42 អានថា៖
+
+> *"ប្រាក់ចំណូលរបស់ក្រុមហ៊ុនបានកើនឡើង ៣% បើធៀបនឹងត្រីមាសមុន ប៉ុន្តែអត្រានេះអនុវត្តចំពោះសាខាភ្នំពេញប៉ុណ្ណោះ។"*
+
+សំណួរ៖ **ក្រុមហ៊ុនណា? ឆ្នាំណា? ត្រីមាសណា?**
+ប្រសិនបើអ្នកប្រើសួរថា *"តើប្រាក់ចំណូល ACME ក្នុង Q2 2025 កើនឡើងប៉ុន្មាន?"* នោះ Embedding នៃ Chunk #42 មិនមានពាក្យ `ACME` ឬ `Q2 2025` សោះ — ដូច្នេះ Retriever អាចរកវាមិនឃើញ ឬអាចទាញ Chunk ឆ្នាំ ២០២១ មកច្រឡំ!
+
+### ការប្រៀបធៀប៖ ទំព័រសៀវភៅដែលហែកចេញពីគម្រប
+
+Chunk មួយដែលគ្មាន Metadata និង Contextual Header ដូចជា **ទំព័រកណ្តាល ១ សន្លឹកដែលហែកចេញពីសៀវភៅ** — អ្នកមិនដឹងថាសៀវភៅឈ្មោះអ្វី ជំពូកទីប៉ុន្មាន ឬបោះពុម្ពឆ្នាំណាទេ។ **Metadata + Contextual Enrichment** គឺជាការបោះត្រាឈ្មោះសៀវភៅ ជំពូក កាលបរិច្ឆេទ និងសិទ្ធិអាននៅក្បាលទំព័រនីមួយៗមុននឹងរៀបចូលទូឯកសារ។
+
+---
+
+## 3. ទ្រឹស្តី (Theory)
+
+### ១. Metadata Schema ពីរប្រភេទក្នុង Vector DB
+
+1. **System & Security Metadata (Mandatory)**:
+   - `doc_id`, `chunk_id`, `chunk_index`
+   - `tenant_id`, `acl_roles` (សំខាន់បំផុតសម្រាប់ **Authorization Filtering** ដើម្បីការពារ IDOR!)
+   - `source_uri`, `page_number`, `content_hash`
+2. **Domain & Filtering Metadata**:
+   - `doc_type` (`policy`, `contract`, `invoice`), `effective_date` (Unix timestamp integer សម្រាប់ Range filter `>=`), `language` (`km`, `en`), `section_path` (`HR > Leave > Annual`).
+
+### ២. Contextual Enrichment (Contextual Retrieval)
+
+មានវិធី ២ កម្រិតដើម្បីបញ្ចូលបរិបទទៅក្នុង Chunk មុនពេល Embed (និង BM25 indexing)៖
+- **កម្រិតទី ១ — Structural Breadcrumb Header (Zero LLM Cost)**: បន្ថែមឈ្មោះឯកសារ កាលបរិច្ឆេទ និង Section path នៅខាងលើ Chunk text៖
+  `[Doc: ACME Q2 2025 Report | Section: Phnom Penh Revenue] <chunk_text>`
+- **កម្រិតទី ២ — LLM Contextual Retrieval (Anthropic pattern)**: ឱ្យ LLM តូច/លឿន បង្កើតប្រយោគសង្ខេបខ្លី (50–80 tokens) ពន្យល់ទីតាំង Chunk ក្នុងឯកសារទាំងមូល រួចភ្ជាប់នៅពីមុខ Chunk មុន Embed និង BM25។ វិធីនេះកាត់បន្ថយ Retrieval Failure បានយ៉ាងច្រើន (រាយការណ៍ប្រហែល $-49\%$ failure rate លើ benchmarks ជាមួយ Hybrid + Rerank)។
+
+### ៣. ការបែងចែក "អ្វីសម្រាប់ Embed" ទល់នឹង "អ្វីសម្រាប់ Filter"
+
+- **Embed into Vector**: `Contextual Header + Clean Chunk Text` (និងពាក្យពន្យល់ប្រធានបទ)។
+- **Store in Structured Payload Indexes (Filter only)**: `tenant_id`, `acl_roles`, `effective_timestamp`, `doc_type` — ត្រូវរក្សាជា Payload fields ដើម្បីធ្វើ **Exact Boolean/Range Pre-filtering** ក្នុង Vector DB មិនមែនសង្ឃឹមលើ Semantic similarity ដើម្បីត្រងឆ្នាំ ឬសិទ្ធិអ្នកប្រើទេ!
+
+---
+
+## 4. ការពន្យល់តាមជំហានជាមួយរូបភាព (Step-by-Step Visual Explanation)
+
+តាមដានដំណើរការបន្ថែម Metadata និង Contextual Prefix មុនពេល Index ចូល Vector DB៖
+
+<StepDiagram
+  title="Metadata Extraction & Contextual Enrichment Flow"
+  objective="បង្ហាញពីការទាញ Structural & Security Metadata រួចបញ្ចូល Contextual Header មុនពេល Embed និង Index។"
+  origin="simulated-toy"
+  nodes={[
+    { id: "chunk", label: "1. Raw Chunk", sublabel: "ខ្វះប្រធាន/កាលបរិច្ឆេទ", x: 16, y: 80, role: "query" },
+    { id: "meta", label: "2. Extract Meta", sublabel: "ACL, Date, Section", x: 204, y: 80, role: "process" },
+    { id: "enrich", label: "3. Enrich Text", sublabel: "Prepend Context Header", x: 392, y: 80, role: "data" },
+    { id: "store", label: "4. Dual Index", sublabel: "Vector + Payload Filter", x: 580, y: 80, role: "output" },
+  ]}
+  edges={[
+    { id: "e1", from: "chunk", to: "meta", label: "lineage" },
+    { id: "e2", from: "meta", to: "enrich", label: "prepend" },
+    { id: "e3", from: "enrich", to: "store", label: "embed + store" },
+  ]}
+  steps={[
+    {
+      id: "s1",
+      title: "Chunk ដើមខ្វះបរិបទ (Orphaned Chunk)",
+      explanation: "អត្ថបទដើមមានតែ 'កើនឡើង 3% សម្រាប់សាខាភ្នំពេញ' ដោយមិនបញ្ជាក់ឈ្មោះក្រុមហ៊ុន ឬត្រីមាស។",
+      activeNodeIds: ["chunk"],
+      activeEdgeIds: [],
+      formula: 'raw = "កើនឡើង 3% សម្រាប់សាខាភ្នំពេញ"',
+    },
+    {
+      id: "s2",
+      title: "ទាញ Deterministic + Security Metadata",
+      explanation: "ទាញឈ្មោះឯកសារ, Section breadcrumb, Timestamp និង acl_roles ពីប្រភពដើម (File/CMS/Auth system)។",
+      activeNodeIds: ["chunk", "meta"],
+      activeEdgeIds: ["e1"],
+      formula: 'payload = {tenant:"acme", year:2025, acl:["finance"]}',
+    },
+    {
+      id: "s3",
+      title: "ភ្ជាប់ Contextual Header ពីមុខ Chunk",
+      explanation: "បង្កើត Enrichment text សម្រាប់ Embed ដោយដាក់ Document Title + Section Path (+ Optional LLM Context) ពីមុខ។",
+      activeNodeIds: ["meta", "enrich"],
+      activeEdgeIds: ["e2"],
+      formula: 'embed_text = "[ACME Q2 2025 | Revenue] " + raw',
+    },
+    {
+      id: "s4",
+      title: "Index ទាំង Vector និង Structured Payload",
+      explanation: "Vector ទទួលបាន Context ពេញលេញ ចំណែក Payload fields ត្រូវបង្កើត Keyword/Integer Index សម្រាប់ Pre-filtering។",
+      activeNodeIds: ["enrich", "store"],
+      activeEdgeIds: ["e3"],
+      formula: "Filter(acl='finance' AND year>=2025) → Vector Search",
+    },
+  ]}
+/>
+
+---
+
+## 5. មន្ទីរពិសោធន៍អន្តរកម្ម (Interactive Playground)
+
+សង្កេតមើលឥទ្ធិពលនៃ **Contextual Enrichment** និង **Metadata Pre-Filtering** លើការរកឃើញ Chunk ត្រឹមត្រូវ៖
+
+<AnimatedExplainer
+  title="ឥទ្ធិពលនៃ Contextual Header & Metadata Filtering"
+  objective="ប្រៀបធៀប Retrieval លើ Raw Orphaned Chunks ទល់នឹង Contextually Enriched Chunks + Payload Filter។"
+  origin="simulated-toy"
+  steps={[
+    {
+      id: "query",
+      title: "សំណួរ: 'តើប្រាក់ចំណូល ACME Q2 2025 នៅភ្នំពេញកើនប៉ុន្មាន?'",
+      explanation: "ប្រព័ន្ធមាន Chunk 2021 និង Chunk 2025 ដែលនិយាយពាក្យស្រដៀងគ្នា ប៉ុន្តែ Chunk 2025 ដើមមិនមានពាក្យ 'ACME Q2 2025' ទេ។",
+      inputPreview: "User role: finance | Query: ACME Q2 2025 Phnom Penh revenue",
+      outputPreview: "Searching across 2 similar revenue chunks...",
+    },
+    {
+      id: "raw-fail",
+      title: "គ្មាន Enrichment & Filter: ច្រឡំ Chunk ឆ្នាំ 2021",
+      explanation: "Chunk 2021 មានពាក្យ 'ប្រាក់ចំណូល' និង 'ភ្នំពេញ' ច្រើនជាង ដូច្នេះ Raw Vector Search ទាញ Chunk 2021 (ហួសសម័យ) មកលេខ #1!",
+      outputPreview: "#1: 2021 Report (cos=0.79) vs #2: 2025 Report (cos=0.74)",
+      visualBars: [
+        { label: "2021 Chunk (Wrong Year!)", value: 0.79, highlight: false },
+        { label: "2025 Chunk (Target)", value: 0.74, highlight: false },
+      ],
+    },
+    {
+      id: "enriched",
+      title: "បន្ថែម Contextual Header + Metadata Filter (year >= 2025)",
+      explanation: "Metadata Filter ដក 2021 ចេញមុន ហើយ Contextual Header '[ACME Q2 2025 | Revenue]' ជំរុញ Cosine Similarity ឡើងដល់ 0.91។",
+      formula: "WHERE tenant='acme' AND year >= 2025 AND 'finance' IN acl",
+      outputPreview: "#1: Enriched 2025 Chunk (cos=0.91) — 2021 filtered out!",
+      visualBars: [
+        { label: "2025 Enriched Chunk (Target)", value: 0.91, highlight: true },
+        { label: "2021 Chunk (Filtered Out)", value: 0.0, highlight: false },
+      ],
+    },
+  ]}
+/>
+
+---
+
+## 6. ការពន្យល់តាមគណិតវិទ្យា (Mathematical Explanation)
+
+### ១. Contextual Retrieval Objective
+
+ប្រសិនបើ Chunk $c_i$ ជាកម្មសិទ្ធិរបស់ Document $D$ និងមាន Context Prefix $h_i = \text{Context}(D, c_i)$ នោះ Vector Representation និង Lexical Index ប្រើ Input ថ្មី៖
+
+$$
+\tilde{c}_i = h_i \oplus c_i, \qquad \mathbf{v}_i = E(\tilde{c}_i)
+$$
+
+ប៉ុន្តែនៅពេលបង្ហាញប្រភពយោង (Citation) ទៅអ្នកប្រើប្រាស់ យើងរក្សា Raw text $c_i$ និង `display_title` ដាច់ដោយឡែកពី $h_i$ (ឬ Format ឱ្យស្អាត) ដើម្បីកុំឱ្យអ្នកប្រើឃើញ Prefix ស្ទួនគ្នា។
+
+### ២. Hard Metadata Pre-Filtering
+
+សម្រាប់ Query $q$ ដែលភ្ជាប់លក្ខខណ្ឌ Security & Domain Filter $\Phi(m)$ លើ Metadata $m_i$ សំណុំបេក្ខជនដែលអនុញ្ញាតគឺ៖
+
+$$
+\mathcal{D}_{\Phi} = \{i \in \{1..N\} \mid \Phi(m_i) = \text{True}\}
+$$
+
+ការគណនា Top-$K$ ត្រូវកំណត់ត្រឹម $i \in \mathcal{D}_{\Phi}$ មុន (Pre-filtering) ដើម្បីការពារការលេចធ្លាយទិន្នន័យឆ្លងសិទ្ធិ (ACL Leak) និងការទទួលបាន Top-$K$ ទទេ។
+
+---
+
+## 7. ឧទាហរណ៍ Python ដំណើរការបាន (Runnable Python Example)
+
+ស្គ្រីប Python 3.10+ (Stdlib only) ខាងក្រោមបង្ហាញពីការបង្កើត Structured `EnrichedChunk`, ការភ្ជាប់ **Breadcrumb Contextual Header**, និងការត្រងតាម **ACL + Date Filter**។
+
+- **តម្រូវការ**: Python 3.10+ (Stdlib only)
+
+```python
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Any, Dict, List, Sequence
+
+
+@dataclass
+class EnrichedChunk:
+    chunk_id: str
+    doc_title: str
+    section_path: str
+    effective_date: int  # YYYYMMDD integer for range filtering
+    acl_roles: List[str]
+    raw_text: str
+    extra: Dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def text_for_embedding(self) -> str:
+        return (
+            f"[Document: {self.doc_title} | Section: {self.section_path} "
+            f"| Date: {self.effective_date}]\n{self.raw_text}"
+        )
+
+
+def filter_authorized_chunks(
+    chunks: Sequence[EnrichedChunk],
+    user_roles: Sequence[str],
+    min_date: int,
+) -> List[EnrichedChunk]:
+    role_set = set(user_roles)
+    return [
+        c
+        for c in chunks
+        if c.effective_date >= min_date and bool(role_set & set(c.acl_roles))
+    ]
+
+
+if __name__ == "__main__":
+    chunks = [
+        EnrichedChunk(
+            chunk_id="c1",
+            doc_title="ACME Financial Report 2021",
+            section_path="Phnom Penh > Revenue",
+            effective_date=20210630,
+            acl_roles=["finance", "exec"],
+            raw_text="Revenue increased by 5% compared to the prior quarter.",
+        ),
+        EnrichedChunk(
+            chunk_id="c2",
+            doc_title="ACME Q2 Report 2025",
+            section_path="Phnom Penh > Revenue",
+            effective_date=20250630,
+            acl_roles=["finance"],
+            raw_text="Revenue increased by 3% compared to the prior quarter.",
+        ),
+        EnrichedChunk(
+            chunk_id="c3",
+            doc_title="Executive M&A Plan 2025",
+            section_path="Confidential > Valuation",
+            effective_date=20250701,
+            acl_roles=["exec"],
+            raw_text="Confidential acquisition target valuation details.",
+        ),
+    ]
+
+    allowed = filter_authorized_chunks(chunks, user_roles=["finance"], min_date=20250101)
+    for c in allowed:
+        print(f"Allowed: {c.chunk_id}")
+        print(c.text_for_embedding)
+```
+
+**លទ្ធផលរំពឹងទុក (Expected Output)**៖
+
+```text
+Allowed: c2
+[Document: ACME Q2 Report 2025 | Section: Phnom Penh > Revenue | Date: 20250630]
+Revenue increased by 3% compared to the prior quarter.
+```
+
+សង្កេតឃើញថា `c1` (ឆ្នាំ 2021) និង `c3` (សិទ្ធិ `exec` ប៉ុណ្ណោះ) ត្រូវបានត្រងចេញដោយសុវត្ថិភាព!
+
+---
+
+## 8. ការអនុវត្តជាមួយ Library ជាក់ស្តែង (Library Implementation)
+
+ក្នុង Production ជាមួយ **Qdrant** ឬ **PostgreSQL (`pgvector`)** ត្រូវបង្កើត **Payload Indexes** លើ Fields ដែលប្រើ Filter ញឹកញាប់ (`tenant_id`, `acl_roles`, `effective_date`) ដើម្បីឱ្យ Filtered ANN search រត់ក្នុងល្បឿន Milliseconds។
+
+- **តម្រូវការ**: `pip install qdrant-client`
+- **ប្រភពផ្លូវការ**: [Qdrant Payload & Filtering](https://qdrant.tech/documentation/concepts/filtering/) · [Anthropic Contextual Retrieval](https://www.anthropic.com/news/contextual-retrieval)
+
+```python
+from qdrant_client import QdrantClient, models
+
+client = QdrantClient(":memory:")
+COLLECTION = "company_docs"
+
+client.create_collection(
+    collection_name=COLLECTION,
+    vectors_config=models.VectorParams(size=1024, distance=models.Distance.COSINE),
+)
+
+# Create payload indexes for fast pre-filtering & ACL enforcement
+client.create_payload_index(COLLECTION, "tenant_id", models.PayloadSchemaType.KEYWORD)
+client.create_payload_index(COLLECTION, "acl_roles", models.PayloadSchemaType.KEYWORD)
+client.create_payload_index(COLLECTION, "effective_date", models.PayloadSchemaType.INTEGER)
+
+# Query with mandatory tenant + ACL + date filter
+def search_with_acl(query_vec: list[float], tenant_id: str, user_roles: list[str], min_date: int):
+    return client.query_points(
+        collection_name=COLLECTION,
+        query=query_vec,
+        query_filter=models.Filter(
+            must=[
+                models.FieldCondition(key="tenant_id", match=models.MatchValue(value=tenant_id)),
+                models.FieldCondition(key="acl_roles", match=models.MatchAny(any=user_roles)),
+                models.FieldCondition(key="effective_date", range=models.Range(gte=min_date)),
+            ]
+        ),
+        limit=5,
+    )
+```
+
+<Callout type="warn" title="Troubleshooting Tips">
+  1. **កុំប្រើ String Date (`"2025-06-30"`) សម្រាប់ Range Filter ក្នុង Vector DB ខ្លះ**: បម្លែងកាលបរិច្ឆេទទៅជា Unix Epoch Seconds ឬ Integer `20250630` ដើម្បីអាចប្រើ Numeric Range `gte` / `lte` បានគ្រប់ Vector DB។
+  2. **Prompt Caching សម្រាប់ LLM Contextual Enrichment**: ប្រសិនបើអ្នកប្រើ LLM បង្កើត Context ឱ្យ 50 chunks ក្នុងឯកសារ ១ សូមបញ្ជូន Full Document នៅក្នុង **System/Cached Prefix** ដើម្បីសន្សំថ្លៃ Input tokens រហូតដល់ $75\%\text{–}90\%$!
+</Callout>
+
+---
+
+## 9. លំហាត់អនុវត្តផ្ទាល់ (Hands-on Exercises)
+
+1. **រចនា Metadata Schema**: ក្រុមហ៊ុនមេធាវីមួយមានឯកសារច្បាប់ខ្មែរ កិច្ចសន្យាអតិថិជន និងឯកសារសម្ងាត់ HR។ ចូរសរសេរ JSON Metadata schema ដែលមាន Fields យ៉ាងតិច ៦ សម្រាប់ការពារការលេចធ្លាយទិន្នន័យ និងគាំទ្រការស្វែងរកតាមឆ្នាំ។
+2. **រក Orphaned Chunk**: តើកត្តាអ្វីខ្លះដែលធ្វើឱ្យ Chunk មួយពិបាកយល់ពេលដាច់ចេញពីឯកសារដើម? រៀបរាប់ ៣ ករណី។
+3. **Deterministic vs LLM Metadata**: ហេតុអ្វីយើងមិនគួរប្រើ LLM ទាញ `acl_roles` ឬ `effective_date` ប្រសិនបើទិន្នន័យទាំងនោះមានស្រាប់ក្នុង Database/SharePoint metadata?
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    **១. គំរូ Metadata Schema (JSON)៖**
+    ```json
+    {
+      "doc_id": "contract-2025-088",
+      "tenant_id": "client_abc",
+      "doc_type": "contract",
+      "acl_roles": ["legal_team", "partner"],
+      "effective_date": 20250115,
+      "section_path": "Article 4 > Termination"
+    }
+    ```
+
+    **២. ៣ ករណីនៃ Orphaned Chunks៖**
+    - ប្រើសព្វនាម (*"វា", "ក្រុមហ៊ុននោះ", "This policy"*) ដោយគ្មានឈ្មោះប្រធាន។
+    - បាត់បង់កាលបរិច្ឆេទ ឬ Version (*"អត្រាពន្ធគឺ ១០%"* — មិនដឹងឆ្នាំណា)។
+    - ជួរតារាងដែលបាត់បង់ Title នៃតារាង និងប្រភពឯកសារ។
+
+    **៣. មូលហេតុដែល Security/Date Metadata ត្រូវទាញបែប Deterministic៖**
+    - `acl_roles` ជា Security boundary — LLM អាច Hallucinate role ខុស ដែលនាំឱ្យកើត IDOR / Data leak! ត្រូវយកពី Source-of-Truth IAM/CMS ជានិច្ច។
+  </Accordion>
+</Accordions>
+
+---
+
+## 10. សំណួរវាយតម្លៃ និងសំណួរសម្ភាសន៍ (Quiz & Interview Questions)
+
+<InteractiveQuiz
+  lessonId="04-document-engineering/metadata-extraction-and-enrichment"
+  questions={[
+    {
+      id: "q1",
+      prompt: "តើគោលបំណងចម្បងនៃ 'Contextual Retrieval' (បន្ថែម Document/Section summary នៅពីមុខ Chunk មុន Embed) គឺជាអ្វី?",
+      options: [
+        "បង្កើនទំហំឯកសារឱ្យធំជាង Context window",
+        "ដោះស្រាយបញ្ហា Chunk ដាច់បរិបទ (ដូចជាបាត់ប្រធាន ឬកាលបរិច្ឆេទ) ដើម្បីឱ្យទាំង Dense Vector និង BM25 រកឃើញបានត្រឹមត្រូវ",
+        "លុប Metadata ចេញពី Vector DB",
+        "ជំនួសការប្រើ Cosine Similarity"
+      ],
+      correctIndex: 1,
+      explanation: "ការបន្ថែម Document title, section path ឬ LLM summary ពីមុខ Chunk ជួយឱ្យ Embedding និង Keyword index ភ្ជាប់ព័ត៌មានលម្អិតទៅនឹងប្រធានបទដើមរបស់វា។"
+    },
+    {
+      id: "q2",
+      prompt: "ហេតុអ្វីបានជាអ្នកត្រូវរក្សាទុក 'acl_roles' និង 'tenant_id' ជា Indexed Payload Fields សម្រាប់ Filtering ជំនួសឱ្យការដាក់តែក្នុង Chunk text?",
+      options: [
+        "ព្រោះ Vector Similarity ជា Probability មិនអាចធានាសុវត្ថិភាពសិទ្ធិចូលប្រើ 100% ទេ (Strict Access Control ត្រូវការ Exact Filter)",
+        "ព្រោះ Vector DB មិនអាច Embed អក្សរអង់គ្លេស",
+        "ព្រោះ Payload fields ប្រើ GPU ច្រើនជាង",
+        "ដើម្បីឱ្យអ្នកប្រើគ្រប់គ្នាអាចអានឯកសារសម្ងាត់បាន"
+      ],
+      correctIndex: 0,
+      explanation: "សុវត្ថិភាព Authorization (ACL/Multi-tenancy) ត្រូវការ Boolean Exact Filtering ដាច់ខាតមុនពេលបង្ហាញលទ្ធផល ដើម្បីការពារ IDOR leak។"
+    },
+    {
+      id: "q3",
+      prompt: "តើទម្រង់កាលបរិច្ឆេទណាមួយសមស្របបំផុតក្នុង Metadata Payload សម្រាប់ធ្វើ Query 'ឯកសារចាប់ពីឆ្នាំ 2025 ឡើងទៅ'?",
+      options: [
+        "អត្ថបទខ្មែរ 'ថ្ងៃទី ១៥ ខែមករា ឆ្នាំ ២០២៥'",
+        "Integer Timestamp ឬ YYYYMMDD (ឧ. 20250115) ដែលគាំទ្រ Range Filter (>=)",
+        "Boolean True/False",
+        "លុបកាលបរិច្ឆេទចោល"
+      ],
+      correctIndex: 1,
+      explanation: "Numeric integers (Epoch timestamp ឬ YYYYMMDD) អាច Index និងប្រៀបធៀប Range (>=, <=) បានលឿន និងត្រឹមត្រូវក្នុង Vector DB។"
+    }
+  ]}
+/>
+
+### សំណួរសម្ភាសន៍វិស្វករ RAG (Interview Questions)
+
+<Accordions>
+  <Accordion title="១. ប្រសិនបើមានឯកសារ ១ លាន Chunks ហើយសិទ្ធិអ្នកប្រើ (acl_roles) ផ្លាស់ប្តូរញឹកញាប់ តើអ្នករចនា Metadata Update យ៉ាងដូចម្តេច?">
+    កុំ Re-embed Vector ឡើងវិញនៅពេលប្តូរតែ ACL! Vector DB ទំនើប (ដូចជា Qdrant / pgvector) អនុញ្ញាតឱ្យ Update **Payload only** ដោយមិនប៉ះ Vector index, ឬល្អជាងនេះទៀត គ្រប់គ្រង Document-to-Role mapping ក្នុង Relational DB / AuthZ service (ដូចជា SpiceDB) ឬ Filter តាម `doc_id` permissions។
+  </Accordion>
+  <Accordion title="២. តើការបន្ថែម Contextual Header វែងពេកនៅពីមុខគ្រប់ Chunk អាចបង្កផលប៉ះពាល់អវិជ្ជមានអ្វីខ្លះ?">
+    ប្រសិនបើ Contextual Header ដដែលៗវែងជាងខ្លឹមសារ Chunk ពិតប្រាកដ (ឧ. Header ១០០ ពាក្យ + Chunk ៤០ ពាក្យ) នោះគ្រប់ Chunk ក្នុងឯកសារតែមួយនឹងមាន Embedding ជិតគ្នាពេក ធ្វើឱ្យពិបាកបែងចែក Chunk ណាឆ្លើយចំសំណួរជាក់លាក់។ គួររក្សា Header ឱ្យខ្លីច្បាស់លាស់ ($\sim 15\text{–}60$ tokens)។
+  </Accordion>
+</Accordions>
+
+---
+
+## 11. សេចក្តីសង្ខេប (Summary)
+
+- **Metadata Schema** បែងចែកជា Security/System fields (`tenant_id`, `acl_roles`, `doc_id`) និង Domain filter fields (`effective_date`, `doc_type`)។
+- **Contextual Enrichment** (Breadcrumb headers ឬ LLM context summary) ភ្ជាប់អត្តសញ្ញាណឯកសារ និង Section ទៅក្នុង Chunk មុនពេល Embed និង Index។
+- ត្រូវអនុវត្ត **Deterministic Security Filtering** លើ Payload ជានិច្ច មិនត្រូវពឹងផ្អែកលើ Vector Similarity សម្រាប់ Access Control ឡើយ។

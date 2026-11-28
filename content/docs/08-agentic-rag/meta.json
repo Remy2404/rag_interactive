@@ -1,0 +1,11 @@
+{
+  "title": "08. Agentic RAG",
+  "collapsible": true,
+  "defaultOpen": false,
+  "pages": [
+    "query-routing-and-intent-classification",
+    "self-rag-and-crag",
+    "multi-step-iterative-retrieval",
+    "memory-and-multi-agent-rag"
+  ]
+}

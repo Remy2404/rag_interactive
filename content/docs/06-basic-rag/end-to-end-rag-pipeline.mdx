@@ -1,0 +1,425 @@
+---
+title: "End-to-End RAG Pipeline from Scratch"
+description: "ស្ថាបត្យកម្ម RAG ពេញលេញពីដើមដល់ចប់"
+---
+
+<LessonProgress
+  lessonId="06-basic-rag/end-to-end-rag-pipeline"
+  lessonTitle="Module 6 · Lesson 1: ស្ថាបត្យកម្ម RAG ពេញលេញពីដើមដល់ចប់"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- បែងចែកឱ្យដាច់រវាង **Offline Indexing Phase** (Ingestion) និង **Online Query Phase** (Retrieval + Generation) ក្នុងប្រព័ន្ធ RAG។
+- តភ្ជាប់គ្រប់សមាសធាតុ (Document Chunking $\to$ Embedding $\to$ Vector Store $\to$ Top-K Retriever $\to$ Grounded Generator) ដោយ **គ្មាន Framework Abstraction លាក់បាំង**។
+- ផ្ទៀងផ្ទាត់ Input/Output Contract និង Latency នៃដំណាក់កាលនីមួយៗតាមរយៈ **Pipeline Trace**។
+- សាងសង់ End-to-End Naive RAG Pipeline ដំណើរការបានពេញលេញក្នុង Python ពីដំបូង។
+
+---
+
+## 2. បញ្ហា និងការប្រៀបធៀបក្នុងជីវិតពិត (Problem & Real-World Analogy)
+
+### បញ្ហា៖ ហេតុអ្វីមិនគួរចាប់ផ្តើមពី Framework ខ្មៅងងឹត (Black-Box Magic)?
+
+Framework ដូចជា `chain.invoke(query)` ជួយឱ្យសរសេរកូដខ្លី ប៉ុន្តែនៅពេលប្រព័ន្ធ RAG ឆ្លើយខុស អ្នកមិនដឹងថាវាខូចនៅកន្លែងណាទេ៖
+- តើវាខូចដោយសារ **Chunking** កាត់ពាក់កណ្តាលប្រយោគ?
+- តើវាខូចដោយសារ **Vector Store** ទាញបានឯកសារខុស?
+- ឬដោយសារ **LLM Prompt** មិនបានបញ្ជូន Context ចូលត្រឹមត្រូវ?
+
+ការសាងសង់ Pipeline ពីដំបូង (Plain Python functions + typed dataclasses) ធ្វើឱ្យអ្នកមើលឃើញទិន្នន័យគ្រប់ជំហានដូចកញ្ចក់ថ្លា។
+
+### ការប្រៀបធៀប៖ ការប្រឡងបើកសៀវភៅ (Open-Book Exam)
+
+1. **Offline Indexing Phase (ការរៀបចំសៀវភៅមុនថ្ងៃប្រឡង)**៖
+   អ្នកកាត់អត្ថបទសំខាន់ៗជាកាតតូចៗ (Chunks) សរសេរលេខសម្គាល់ប្រធានបទលើកាតនីមួយៗ (Embeddings) រួចរៀបទុកក្នុងប្រអប់តាមលំដាប់ (Vector Store)។ ដំណាក់កាលនេះធ្វើតែម្តង ឬពេលមានឯកសារថ្មី។
+2. **Online Query Phase (ពេលកំពុងប្រឡង)**៖
+   - អានសំណួរប្រឡង (**User Query**),
+   - ស្វែងរកកាតដែលពាក់ព័ន្ធបំផុត ៣–៥ សន្លឹក (**Top-K Retrieval**),
+   - ដាក់កាតទាំងនោះជាមួយសំណួរលើតុ (**Prompt Augmentation**),
+   - សរសេរចម្លើយផ្អែកលើអ្វីដែលសរសេរលើកាតប៉ុណ្ណោះ (**Grounded Generation**)!
+
+---
+
+## 3. ទ្រឹស្តី (Theory)
+
+ប្រព័ន្ធ **Naive RAG** (ប្រភេទមូលដ្ឋានដែលមាន ៣ ដំណាក់កាលសំខាន់) រួមមានលំហូរ ២ ដាច់ដោយឡែកពីគ្នា៖
+
+### ១. Offline Phase (Indexing Pipeline)
+
+1. **Load & Clean**: អាន PDF/Markdown/HTML លុប Noise និងរក្សា Metadata (`source`, `page`, `tenant_id`)។
+2. **Chunking**: បំបែកឯកសារជាបំណែកតូចៗ (ឧ. 300–500 tokens, overlap 10–15%) ដើម្បីឱ្យអត្ថន័យច្បាស់ និងល្មមចូល Context Window។
+3. **Embedding**: ហៅ Embedding Model បំប្លែង Chunk នីមួយៗទៅជា Dense Vector $\mathbf{d}_i \in \mathbb{R}^d$ (L2-normalized)។
+4. **Upsert**: រក្សាទុក `(chunk_id, vector, text, metadata)` ចូលក្នុង Vector Store។
+
+### ២. Online Phase (Retrieval + Generation Pipeline)
+
+1. **Query Embedding**: បំប្លែងសំណួរអ្នកប្រើ $q$ ដោយប្រើ **Embedding Model ដូចគ្នាបេះបិទ** ទៅជា $\mathbf{q} \in \mathbb{R}^d$។
+2. **Top-K Retrieval**: ស្វែងរក Chunks ដែលមាន Cosine Similarity ខ្ពស់បំផុត $K$ គ្រាប់ (រួមទាំង Metadata Filters)។
+3. **Prompt Augmentation**: ផ្គុំ System Instructions + Retrieved Chunks (ភ្ជាប់ IDs) + User Query ទៅជា Prompt។
+4. **LLM Generation**: បញ្ជូន Prompt ទៅ LLM ដើម្បីបង្កើតចម្លើយដែលមានភស្តុតាងយោង (Grounded Answer) និងរក្សាទុក **Pipeline Trace** សម្រាប់ Debugging។
+
+<Callout type="info" title="ច្បាប់ដែកនៃ Embedding Parity">
+  Model ដែលប្រើក្នុង **Offline Indexing** និង **Online Query Embedding** ត្រូវតែជា Model តែមួយ និង Dimension តែមួយជានិច្ច! បើ Index ប្រើ `text-embedding-3-small` ហើយ Query ប្រើ `bge-m3` លទ្ធផល Retrieval នឹងក្លាយជាចៃដន្យ (Random) ទាំងស្រុង។
+</Callout>
+
+---
+
+## 4. ការពន្យល់តាមជំហានជាមួយរូបភាព (Step-by-Step Visual Explanation)
+
+តាមដានដំណាក់កាល Online RAG Pipeline ទាំង ៤ ពីសំណួរដើមរហូតដល់ចម្លើយដែលមានប្រភពយោង។
+
+<StepDiagram
+  title="លំហូរ Online End-to-End RAG Pipeline"
+  objective="បង្ហាញពី Input និង Output contract នៃដំណាក់កាលនីមួយៗក្នុង Online Query Phase។"
+  origin="simulated-toy"
+  nodes={[
+    { id: "q", label: "1. User Query", sublabel: "Natural Language", x: 16, y: 80, role: "query" },
+    { id: "enc", label: "2. Query Encoder", sublabel: "Same Model as Index", x: 204, y: 80, role: "process" },
+    { id: "ret", label: "3. Vector Retriever", sublabel: "Filter + Top-K ANN", x: 392, y: 80, role: "data" },
+    { id: "gen", label: "4. LLM Generator", sublabel: "Augment & Answer", x: 580, y: 80, role: "output" },
+  ]}
+  edges={[
+    { id: "e1", from: "q", to: "enc", label: "raw text" },
+    { id: "e2", from: "enc", to: "ret", label: "vector q" },
+    { id: "e3", from: "ret", to: "gen", label: "top-k chunks" },
+  ]}
+  steps={[
+    {
+      id: "s1",
+      title: "ទទួលសំណួរ និង Auth Context",
+      explanation: "API ទទួលសំណួរពីអ្នកប្រើ រួមជាមួយ Tenant/ACL context ដែលផ្ទៀងផ្ទាត់រួច។",
+      activeNodeIds: ["q"],
+      activeEdgeIds: [],
+      formula: 'query = "តើគោលការណ៍បង្វិលប្រាក់មានរយៈពេលប៉ុន្មានថ្ងៃ?"',
+    },
+    {
+      id: "s2",
+      title: "បំប្លែងសំណួរទៅជា Query Vector",
+      explanation: "Encoder model ដូចគ្នានឹងពេល Index បំប្លែងសំណួរទៅជា L2-normalized vector q ∈ ℝ^d។",
+      activeNodeIds: ["q", "enc"],
+      activeEdgeIds: ["e1"],
+      formula: "q = embed(query)  |  ‖q‖ = 1.0  (latency ≈ 25 ms)",
+    },
+    {
+      id: "s3",
+      title: "ទាញ Top-K Chunks ពី Vector Store",
+      explanation: "Vector Store រត់ Filtered HNSW ដើម្បីរក Top-K chunks (ឧ. K=4) ដែលមាន Cosine Similarity ខ្ពស់បំផុត។",
+      activeNodeIds: ["enc", "ret"],
+      activeEdgeIds: ["e2"],
+      formula: "hits = [Chunk#14 (0.91), Chunk#15 (0.78)] (latency ≈ 8 ms)",
+    },
+    {
+      id: "s4",
+      title: "Augment Prompt និង Generate ចម្លើយ",
+      explanation: "ប្រព័ន្ធដាក់ Chunks ចូល Prompt ហើយ LLM បង្កើតចម្លើយផ្អែកលើ Chunks ទាំងនោះ ព្រមទាំងកត់ត្រា Trace។",
+      activeNodeIds: ["ret", "gen"],
+      activeEdgeIds: ["e3"],
+      formula: "Answer + [Chunk#14, #15] + Trace Log",
+    },
+  ]}
+/>
+
+---
+
+## 5. មន្ទីរពិសោធន៍អន្តរកម្ម (Interactive Playground)
+
+ប្រើ **RAG Pipeline Explorer** ខាងក្រោមដើម្បីពិនិត្យមើល Payload ពិតប្រាកដនៅគ្រប់ដំណាក់កាលទាំង ៥ (User Query $\to$ Embedding $\to$ Top-K Retrieval $\to$ Prompt Augmentation $\to$ Grounded Answer)៖
+
+1. ចុច **Next** ឬ **Play** ក្នុង Mode **Healthy** ដើម្បីតាមដានលំហូរទិន្នន័យជោគជ័យ។
+2. បន្ទាប់មកសាកល្បងប្តូរ Mode ទៅ **Failure Mode** ដើម្បីមើលថាតើកំហុសនៅដំណាក់កាលទី ៣ (`Top-K Retrieval Missed!`) បង្កឥទ្ធិពលដល់ Prompt និងចម្លើយចុងក្រោយយ៉ាងដូចម្តេច។
+
+<RAGPipelineExplorer />
+
+---
+
+## 6. ការពន្យល់តាមគណិតវិទ្យា (Mathematical Explanation)
+
+### ១. សមីការ Latency សរុបនៃ Online RAG
+
+ពេលវេលាឆ្លើយតបសរុប $T_{\text{total}}$ (End-to-End Latency) ស្មើនឹងផលបូកនៃគ្រប់ដំណាក់កាលដែលរត់តាមលំដាប់៖
+
+$$
+T_{\text{total}} = T_{\text{embed}} + T_{\text{retrieve}} + T_{\text{augment}} + T_{\text{TTFT}} + N_{\text{out}} \cdot t_{\text{ITL}}
+$$
+
+ដែល៖
+- $T_{\text{embed}} \approx 15\text{–}60\text{ ms}$ (Query embedding latency)
+- $T_{\text{retrieve}} \approx 5\text{–}30\text{ ms}$ (Vector DB HNSW + network)
+- $T_{\text{augment}} \approx 1\text{ ms}$ (Template formatting ក្នុង RAM)
+- $T_{\text{TTFT}} \approx 250\text{–}800\text{ ms}$ (Time To First Token — អាស្រ័យលើទំហំ Input Context Tokens!)
+- $N_{\text{out}} \cdot t_{\text{ITL}}$ (ចំនួន Output tokens គុណនឹង Inter-Token Latency)
+
+### ២. Context Window Budget Constraint
+
+ការកំណត់ `top_k` និង `chunk_size` ត្រូវគោរពវិសមីការ Token Budget ជានិច្ច៖
+
+$$
+\text{Tokens}(P_{\text{sys}}) + \sum_{i=1}^{K} \text{Tokens}(C_i) + \text{Tokens}(Q) + M_{\text{max\_out}} \le W_{\text{model}}
+$$
+
+ឧទាហរណ៍៖ បើដាក់ `K = 5` និង `chunk_size = 400` tokens នោះ Context ប្រើ $\approx 2,000$ tokens ដែលជួយឱ្យ $T_{\text{TTFT}}$ លឿន និងថោកជាងការដាក់ `K = 50` ($20,000$ tokens) ឆ្ងាយ។
+
+---
+
+## 7. ឧទាហរណ៍ Python ដំណើរការបាន (Runnable Python Example)
+
+កូដខាងក្រោមសាងសង់ **Complete End-to-End Naive RAG Pipeline** ដោយគ្មាន External Libraries (ប្រើតែ Python 3.10+ stdlib) រួមមាន Chunker, Deterministic Word-Hash Embedder, Cosine Retriever, Prompt Augmenter, Mock Grounded LLM និង Structured `PipelineTrace`។
+
+- **តម្រូវការ**: Python 3.10+ (មិនត្រូវការ pip install)
+
+```python
+from dataclasses import dataclass
+import math
+import re
+from typing import Sequence
+
+
+@dataclass(frozen=True)
+class Chunk:
+    chunk_id: str
+    source: str
+    text: str
+    vector: list[float]
+
+
+@dataclass(frozen=True)
+class RetrievedChunk:
+    chunk: Chunk
+    score: float
+
+
+@dataclass(frozen=True)
+class PipelineTrace:
+    query: str
+    retrieved: list[RetrievedChunk]
+    augmented_prompt: str
+    answer: str
+
+
+def simple_chunk_text(text: str, max_words: int = 25, overlap: int = 5) -> list[str]:
+    words = text.split()
+    step = max(1, max_words - overlap)
+    return [" ".join(words[i : i + max_words]) for i in range(0, len(words), step)]
+
+
+def toy_hash_embed(text: str, dim: int = 64) -> list[float]:
+    """Deterministic feature-hashing embedder (stdlib demo for lexical/concept overlap)."""
+    vec = [0.0] * dim
+    tokens = re.findall(r"[a-z0-9]+", text.lower())
+    for tok in tokens:
+        idx = sum(ord(ch) * (pos + 1) for pos, ch in enumerate(tok)) % dim
+        vec[idx] += 1.0
+    norm = math.sqrt(sum(v * v for v in vec))
+    return [v / norm for v in vec] if norm > 0 else vec
+
+
+def cosine_sim(a: Sequence[float], b: Sequence[float]) -> float:
+    return sum(x * y for x, y in zip(a, b))
+
+
+def build_prompt(query: str, hits: list[RetrievedChunk]) -> str:
+    context_lines = [
+        f"[{h.chunk.chunk_id} | source={h.chunk.source} | score={h.score:.3f}] {h.chunk.text}"
+        for h in hits
+    ]
+    context_block = "\n".join(context_lines)
+    return (
+        "SYSTEM: Answer strictly using CONTEXT. Cite chunk IDs like [c-0].\n"
+        f"CONTEXT:\n{context_block}\n\n"
+        f"USER: {query}"
+    )
+
+
+def mock_grounded_llm(hits: list[RetrievedChunk]) -> str:
+    if not hits or hits[0].score < 0.15:
+        return "I could not find relevant evidence in the retrieved documents."
+    top = hits[0]
+    return f"Based on the policy: {top.chunk.text} [{top.chunk.chunk_id}]"
+
+
+def run_rag_pipeline(query: str, index: list[Chunk], top_k: int = 2) -> PipelineTrace:
+    q_vec = toy_hash_embed(query)
+    scored = [RetrievedChunk(chunk=c, score=cosine_sim(q_vec, c.vector)) for c in index]
+    scored.sort(key=lambda item: item.score, reverse=True)
+    top_hits = scored[:top_k]
+    prompt = build_prompt(query, top_hits)
+    answer = mock_grounded_llm(top_hits)
+    return PipelineTrace(query=query, retrieved=top_hits, augmented_prompt=prompt, answer=answer)
+
+
+if __name__ == "__main__":
+    # 1. Offline Indexing Phase
+    raw_docs = {
+        "refund_policy.md": (
+            "Customers can request a full refund within 14 days of purchase if the product is unused. "
+            "Digital licenses activated after download are non-refundable under standard terms."
+        ),
+        "shipping_faq.md": (
+            "Standard domestic shipping takes 3 to 5 business days via local courier. "
+            "Express air delivery arrives within 24 hours for Phnom Penh orders."
+        ),
+    }
+
+    vector_index: list[Chunk] = []
+    chunk_counter = 0
+    for source, doc_text in raw_docs.items():
+        for part in simple_chunk_text(doc_text, max_words=18, overlap=4):
+            cid = f"c-{chunk_counter}"
+            vector_index.append(Chunk(chunk_id=cid, source=source, text=part, vector=toy_hash_embed(part)))
+            chunk_counter += 1
+
+    # 2. Online Query Phase
+    trace = run_rag_pipeline("What is the refund window in days after purchase?", vector_index, top_k=2)
+
+    print("=== RETRIEVED CHUNKS ===")
+    for h in trace.retrieved:
+        print(f"  {h.chunk.chunk_id} ({h.chunk.source}) score={h.score:.3f}")
+    print("\n=== FINAL ANSWER ===")
+    print(trace.answer)
+```
+
+**លទ្ធផលរំពឹងទុក (Expected Output)**៖
+
+```text
+=== RETRIEVED CHUNKS ===
+  c-0 (refund_policy.md) score=0.431
+  c-1 (refund_policy.md) score=0.219
+
+=== FINAL ANSWER ===
+Based on the policy: Customers can request a full refund within 14 days of purchase if the product is unused. Digital licenses [c-0]
+```
+
+---
+
+## 8. ការអនុវត្តជាមួយ Library ជាក់ស្តែង (Library Implementation)
+
+ខាងក្រោមនេះគឺជាការភ្ជាប់ **SentenceTransformers + NumPy + OpenAI Python SDK** ដោយត្រង់ៗ (~២៥ បន្ទាត់) ដោយគ្មាន Abstraction ស្មុគស្មាញលាក់បាំង៖
+
+- **តម្រូវការ**: `pip install openai sentence-transformers numpy`
+- **ប្រភពផ្លូវការ**: [OpenAI Python SDK](https://github.com/openai/openai-python) · [Sentence Transformers](https://www.sbert.net/)
+
+```python
+import os
+import numpy as np
+from openai import OpenAI
+from sentence_transformers import SentenceTransformer
+
+embedder = SentenceTransformer("BAAI/bge-m3")
+llm = OpenAI(api_key=os.environ["OPENAI_API_KEY"])
+
+chunks = [
+    {"id": "c-0", "text": "Customers can request a full refund within 14 days of purchase."},
+    {"id": "c-1", "text": "Standard shipping takes 3 to 5 business days."},
+]
+chunk_vectors = embedder.encode([c["text"] for c in chunks], normalize_embeddings=True)
+
+def ask_rag(query: str, top_k: int = 2) -> str:
+    q_vec = embedder.encode(query, normalize_embeddings=True)
+    scores = chunk_vectors @ q_vec
+    top_idx = np.argsort(scores)[::-1][:top_k]
+
+    context = "\n".join(f"[{chunks[i]['id']}] {chunks[i]['text']}" for i in top_idx)
+    response = llm.chat.completions.create(
+        model="gpt-4o-mini",
+        temperature=0.0,
+        messages=[
+            {"role": "system", "content": "Answer strictly from CONTEXT and cite [chunk_id]."},
+            {"role": "user", "content": f"CONTEXT:\n{context}\n\nQUESTION: {query}"},
+        ],
+    )
+    return response.choices[0].message.content or ""
+```
+
+<Callout type="warn" title="Troubleshooting Tips ពេលភ្ជាប់ End-to-End Pipeline">
+  1. **កំណត់ `temperature=0.0` (ឬ `0.1`)**: សម្រាប់ RAG ព័ត៌មានផ្លូវការ កុំទុក `temperature` ខ្ពស់ (ដូចជា `1.0`) ព្រោះវាបង្កើនហានិភ័យ LLM បង្កើតពាក្យក្រៅ Context។
+  2. **Log Intermediate Outputs ជានិច្ច**: នៅពេលចម្លើយខុស ចូរ Print `context` និង `scores` មុនដាក់ទោស LLM — ជាង ៧០% នៃបញ្ហា Naive RAG កើតចេញពី **Retrieval ទាញខុស Chunks**!
+</Callout>
+
+---
+
+## 9. លំហាត់អនុវត្តផ្ទាល់ (Hands-on Exercises)
+
+1. **គណនា Latency Budget**: ប្រសិនបើ $T_{\text{embed}} = 35\text{ ms}$, $T_{\text{retrieve}} = 12\text{ ms}$, $T_{\text{TTFT}} = 420\text{ ms}$, $N_{\text{out}} = 120\text{ tokens}$ និង $t_{\text{ITL}} = 15\text{ ms/token}$ តើ Total End-to-End Latency ស្មើប៉ុន្មានវិនាទី?
+2. **Trace Inspection**: ក្នុងកូដ Python ផ្នែកទី ៧ បន្ថែម `print(trace.augmented_prompt)` ដើម្បីត្រួតពិនិត្យ Prompt ពេញលេញ ហើយសាកល្បងសួរសំណួរដែលគ្មានក្នុងឯកសារ (ឧ. *"What is the CEO's phone number?"*) ដើម្បីផ្ទៀងផ្ទាត់ថា Mock LLM បដិសេធដោយសុវត្ថិភាព។
+3. **Overlap Experiment**: ប្តូរ `overlap=0` ក្នុង `simple_chunk_text` ហើយសង្កេតមើលថាតើពាក្យនៅព្រំដែន Chunk (`c-0` និង `c-1`) អាចដាច់ប្រយោគយ៉ាងដូចម្តេច។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    **១. ការគណនា Total Latency:**
+    $$T_{\text{total}} = 35 + 12 + 420 + (120 \times 15) = 467 + 1800 = 2,267\text{ ms} \approx 2.27\text{ seconds}$$
+    (ចំណាំ៖ ជាមួយ Streaming អ្នកប្រើឃើញអក្សរដំបូងនៅ `467 ms` វិញ — លឿនជាងការរង់ចាំ ២.២៧ វិនាទី!)។
+
+    **២. ការផ្ទៀងផ្ទាត់សំណួរគ្មានក្នុងឯកសារ:**
+    ពេលសួរ `"What is the CEO's phone number?"` ពិន្ទុ Cosine similarity ជាមួយ `c-0`..`c-3` នឹងទាបជាង `0.15` (ឬ `0.000`) ដូច្នេះ `mock_grounded_llm` នឹងត្រឡប់ `"I could not find relevant evidence in the retrieved documents."`។
+
+    **៣. ផលប៉ះពាល់នៃ `overlap=0`:**
+    ប្រយោគមួយអាចត្រូវកាត់ចំកណ្តាល (ឧ. `"if the product"` នៅ `c-0` និង `"is unused"` នៅ `c-1`) ធ្វើឱ្យ Embedding នៃ Chunk នីមួយៗបាត់បង់បរិបទពេញលេញ។
+  </Accordion>
+</Accordions>
+
+---
+
+## 10. សំណួរវាយតម្លៃ និងសំណួរសម្ភាសន៍ (Quiz & Interview Questions)
+
+<InteractiveQuiz
+  lessonId="06-basic-rag/end-to-end-rag-pipeline"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វីបានជាការបង្កើត End-to-End RAG Pipeline ពីដំបូង (ដោយប្រើ Plain Python Functions) មានសារៈសំខាន់មុនប្រើ Frameworks ធំៗ?",
+      options: [
+        "ព្រោះ Frameworks មិនអាចប្រើជាមួយ OpenAI API បានទេ",
+        "ដើម្បីមើលឃើញ Input/Output Contract គ្រប់ដំណាក់កាល និងងាយបំបែកកំហុស Retrieval ពីកំហុស Generation",
+        "ព្រោះ Plain Python ដំណើរការលឿនជាង HNSW ក្នុង C++",
+        "ដើម្បីជៀសវាងការប្រើ Embeddings"
+      ],
+      correctIndex: 1,
+      explanation: "Visibility (Pipeline Trace) គឺជាគន្លឹះក្នុងការ Debug RAG។ នៅពេលគ្មាន Black-box abstraction អ្នកអាចពិនិត្យ Chunk scores និង Prompt ពិតប្រាកដភ្លាមៗ។"
+    },
+    {
+      id: "q2",
+      prompt: "តើអ្វីនឹងកើតឡើងប្រសិនបើ Offline Indexing ប្រើ `text-embedding-3-small` ប៉ុន្តែ Online Query ប្រើ `BAAI/bge-m3`?",
+      options: [
+        "ប្រព័ន្ធនឹងស្វែងរកបានត្រឹមត្រូវ ១០០% ព្រោះទាំងពីរជា Embeddings",
+        "Retrieval បរាជ័យទាំងស្រុង ព្រោះ Vector spaces និង dimensions ខុសគ្នា មិនអាចគណនា Cosine Similarity រួមគ្នាបានទេ",
+        "LLM នឹងបំប្លែង vector ដោយស្វ័យប្រវត្តិ",
+        "BM25 នឹងចូលជំនួសដោយស្វ័យប្រវត្តិ"
+      ],
+      correctIndex: 1,
+      explanation: "Embedding model នីមួយៗមាន Latent coordinate space ផ្ទាល់ខ្លួន។ ការប្រើ Model ខុសគ្នារវាង Index និង Query នឹងបង្កើត Dimension mismatch error ឬពិន្ទុចៃដន្យ។"
+    },
+    {
+      id: "q3",
+      prompt: "ក្នុង Online RAG Pipeline តើដំណាក់កាលណាដែលជាទូទៅចំណាយពេល Latency ច្រើនជាងគេ?",
+      options: [
+        "Prompt Template Formatting ក្នុង Python",
+        "LLM Generation (TTFT + Token Decoding)",
+        "Cosine Similarity លើ 10,000 chunks",
+        "JSON serialization"
+      ],
+      correctIndex: 1,
+      explanation: "Vector Search និង Prompt Formatting ចំណាយពេលត្រឹម 5–30 ms ប៉ុន្តែ LLM Generation (TTFT + Decoding) ចំណាយពេល 500–3,000+ ms។"
+    }
+  ]}
+/>
+
+### សំណួរសម្ភាសន៍វិស្វករ RAG (Interview Questions)
+
+<Accordions>
+  <Accordion title="១. នៅពេល User រាយការណ៍ថា Chatbot ឆ្លើយខុស តើជំហានដំបូង ៣ ដែលអ្នកធ្វើដើម្បី Debug End-to-End Pipeline គឺជាអ្វី?">
+    (១) ទាញ **Pipeline Trace** នៃ Request នោះមកពិនិត្យ **Retrieved Chunks និង Scores** — មើលថាតើ Chunk ដែលមានចម្លើយត្រឹមត្រូវជាប់ក្នុង `top_k` ឬអត់។ (២) បើ **គ្មាន** Chunk ត្រឹមត្រូវទេ កំហុសស្ថិតនៅ Ingestion/Chunking/Embedding/Retrieval (កែ Metadata filter, chunk size ឬ Hybrid search)។ (៣) បើ **មាន** Chunk ត្រឹមត្រូវក្នុង `context` ហើយ ប៉ុន្តែ LLM នៅតែឆ្លើយខុស កំហុសស្ថិតនៅ Prompt Grounding, Context ordering ឬ Model capability។
+  </Accordion>
+  <Accordion title="២. តើអ្នកកំណត់ `top_k` ដោយរបៀបណា? ហេតុអ្វីមិនដាក់ `top_k = 50` គ្រប់ពេលដើម្បីកុំឱ្យខកខាន?">
+    ការដាក់ `top_k = 50` បង្កើន Input Tokens ខ្លាំង (ថ្លៃដើម API និង `TTFT` កើនឡើង $5\times$–$10\times$) និងបង្កើត **Noise / Lost-in-the-Middle** ដែលធ្វើឱ្យ LLM វង្វេង។ ក្នុង Naive RAG គេចាប់ផ្តើមពី `top_k = 3` ដល់ `5` ហើយបើចង់បាន Recall ខ្ពស់ គេទាញ `top_20` រួចប្រើ **Reranker** ចម្រោះយក `top_5` (Module 07)។
+  </Accordion>
+</Accordions>
+
+---
+
+## 11. សេចក្តីសង្ខេប (Summary)
+
+- **RAG Pipeline** បំបែកជា **Offline Indexing** (Load $\to$ Chunk $\to$ Embed $\to$ Upsert) និង **Online Query** (Embed $\to$ Retrieve $\to$ Augment $\to$ Generate)។
+- **Embedding Parity** (ប្រើ Model ដូចគ្នាទាំង Index និង Query) និង **Pipeline Trace** (រក្សាទុក Chunks/Scores) គឺជាមូលដ្ឋានគ្រឹះនៃការ Debug ប្រព័ន្ធ RAG។
+- កសាង Pipeline ដោយត្រង់ៗជាមុនសិនមុននឹងបន្ថែម Abstraction ឬ Advanced Techniques។

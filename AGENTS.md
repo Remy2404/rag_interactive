@@ -15,7 +15,7 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 - **Framework**: Next.js 16 (App Router) + strict TypeScript + Fumadocs (`fumadocs-core`, `fumadocs-ui`, `fumadocs-mdx`).
 - **Content**: MDX lessons under `content/docs/`, compiled via `source.config.ts` with `remark-math` + `rehype-katex`.
 - **Interactive UI**: Client components under `components/learning/`, registered in `mdx-components.tsx`.
-- **Pure Domain / Math Layer**: `lib/learning/` (`vector-math.ts`, `rag-simulations.ts`, `progress.ts`) — pure, deterministic, UI-free, and tested in `tests/`.
+- **Pure Domain / Math Layer**: `lib/learning/` (`vector-math.ts`, `rag-simulations.ts`, `progress.ts`, `curriculum.ts`) — pure, deterministic, UI-free, and tested in `tests/`.
 - **Visual Libraries**: `motion/react` + inline SVG for step animations; `mafs` for interactive 2D Cartesian math plots; `lucide-react` for minimal icons.
 - **No Backend/DB/Auth/Online Python**: MVP is a static-first frontend interactive textbook with `localStorage` for optional lesson completion & quiz scores.
 
@@ -36,6 +36,14 @@ Import these directly in MDX lessons (registered globally in `mdx-components.tsx
 | `RAGPipelineExplorer` | 5-stage RAG trace with Healthy vs Failure Mode toggle | Step controls + payload inspector |
 | `InteractiveQuiz` | MCQ knowledge check with explanations & `localStorage` score save | `lessonId`, `title?`, `questions[]` |
 | `LessonProgress` | Persistent lesson completion toggle | `lessonId`, `lessonTitle` |
+| `CurriculumRoadmap` | All 12 modules with progress summary, filters, and lesson statuses | Uses `CURRICULUM_MODULES` + `localStorage` |
+| `CurriculumSidebarItem` | Custom Fumadocs sidebar item showing `Completed`/`Implemented`/`Planned` | Registered in `app/docs/layout.tsx` |
+| `LessonOutlineBanner` | Metadata banner for `Planned` / `In Progress` lesson outlines | `moduleLabel`, `status?`, `estimatedMinutes`, `prerequisites` |
+
+## Curriculum Structure (`content/docs/`)
+
+- 12 modules (`01-ai-fundamentals` through `12-advanced-ai-specialization`), each with `meta.json`, `index.mdx`, and lesson `.mdx` files.
+- Single source of truth for module/lesson metadata & completion rules lives in `lib/learning/curriculum.ts`. Only validated lessons may set `status: "Implemented"`.
 
 ## Design & Accessibility Guidelines
 

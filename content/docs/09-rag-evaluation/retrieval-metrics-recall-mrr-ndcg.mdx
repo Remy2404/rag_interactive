@@ -1,0 +1,470 @@
+---
+title: "Retrieval Metrics: Recall@K, MRR & NDCG"
+description: "រង្វាស់គុណភាព Retrieval៖ Recall@K, Precision@K, Hit Rate, Mean Reciprocal Rank (MRR) និង NDCG@K សម្រាប់វាយតម្លៃប្រព័ន្ធ RAG"
+---
+
+<LessonProgress
+  lessonId="09-rag-evaluation/retrieval-metrics-recall-mrr-ndcg"
+  lessonTitle="Module 9 · Lesson 1: Retrieval Metrics: Recall@K, MRR & NDCG"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- បែងចែកភាពខុសគ្នារវាង **Unranked Set Metrics** (`Recall@K`, `Precision@K`, `Hit Rate@K`) និង **Rank-Aware Metrics** (`MRR`, `NDCG@K`)។
+- ជ្រើសរើសរង្វាស់ត្រឹមត្រូវតាមប្រភេទនៃសំណួរ (Single-answer QA ទល់នឹង Multi-chunk synthesis ឬ Graded relevance)។
+- គណនា `Recall@K`, `MRR@K` និង `NDCG@K` ដោយដៃ និងដោយ Python លើ Golden Evaluation Set។
+- វិភាគមូលហេតុដែល Retrieval Metric ទាបធ្វើឱ្យ LLM បរាជ័យ (Garbage In, Garbage Out) ទោះបី LLM ខ្លាំងប៉ុណ្ណាក៏ដោយ។
+
+---
+
+## 2. បញ្ហា និងការប្រៀបធៀបក្នុងជីវិតពិត (Problem & Real-World Analogy)
+
+### បញ្ហា៖ ហេតុអ្វីមិនអាចមើលតែចម្លើយចុងក្រោយរបស់ LLM?
+
+ស្រមៃថាអ្នកផ្លាស់ប្តូរ `chunk_size` ពី `512` ទៅ `256` tokens ឬប្តូរ Embedding Model ថ្មី។ នៅពេលសួរ ៥ សំណួរដោយដៃ ប្រព័ន្ធហាក់ដូចជាឆ្លើយល្អ ប៉ុន្តែនៅក្នុង Production អ្នកប្រើប្រាស់ចាប់ផ្តើមរាយការណ៍ថា Chatbot ឆ្លើយខុសញឹកញាប់។ បញ្ហាចម្បងនៃប្រព័ន្ធ RAG ភាគច្រើនមិនមែនមកពី LLM ឆ្លើយមិនចេះទេ គឺមកពី **Retriever ទាញយក Chunk ត្រឹមត្រូវមិនបាន** ឬ **រុញ Chunk ត្រឹមត្រូវទៅបាតតារាង (ក្រៅ Top-K)**។
+
+ប្រសិនបើអ្នកវាស់តែចម្លើយចុងក្រោយ អ្នកមិនដឹងថាត្រូវជួសជុល Prompt, LLM ឬ Retriever ទេ។ ការបំបែកការវាយតម្លៃ Retrieval ចេញពី Generation ជួយឱ្យអ្នករកឃើញ Bottleneck ភ្លាមៗ និងវាស់វែងបានលឿនដោយមិនចាំបាច់ចំណាយថ្លៃ LLM Call។
+
+### ការប្រៀបធៀប៖ ជំនួយការរៀបចំឯកសារប្រជុំ (Legal Clerk Analogy)
+
+ស្រមៃថាអ្នកជាមេធាវីដែលត្រូវឡើងតុលាការ ហើយអ្នកសុំឱ្យជំនួយការយកឯកសារពាក់ព័ន្ធបំផុត ៥ ច្បាប់ (`K = 5`) ដាក់លើតុ៖
+
+- **Recall@5**៖ ក្នុងចំណោមឯកសារសំខាន់ទាំងអស់ដែលត្រូវការសម្រាប់សំណុំរឿងនេះ តើជំនួយការយកមកបានប៉ុន្មានភាគរយ? (បើខ្វះឯកសារសំខាន់ ១ ច្បាប់ មេធាវីអាចចាញ់ក្តី)។
+- **Precision@5**៖ ក្នុងឯកសារ ៥ ច្បាប់លើតុ តើមានប៉ុន្មានភាគរយដែលពិតជាពាក់ព័ន្ធ? (បើសុទ្ធតែឯកសារឥតប្រយោជន៍ មេធាវីនឹងវង្វេងដូចបញ្ហា **Lost in the Middle** របស់ LLM)។
+- **MRR (Mean Reciprocal Rank)**៖ តើឯកសារត្រឹមត្រូវ **ដំបូងគេ** ស្ថិតនៅលំដាប់ទីប៉ុន្មាន? (នៅខាងលើបំផុត ឬនៅចុងក្រោយ?)។
+- **NDCG@5**៖ ប្រសិនបើឯកសារខ្លះ "សំខាន់ខ្លាំង (Grade 3)" និងខ្លះទៀត "ពាក់ព័ន្ធបន្តិចបន្តួច (Grade 1)" តើជំនួយការដាក់ឯកសារសំខាន់ខ្លាំងនៅលេខរៀងទី ១ ដែរឬទេ?
+
+---
+
+## 3. ទ្រឹស្តី (Theory)
+
+ក្នុងការវាយតម្លៃ Retrieval យើងត្រូវការ **Golden Evaluation Set** ដែលមានសំណួរ $q$ នីមួយៗភ្ជាប់ជាមួយសំណុំឯកសារ/Chunk ដែលត្រឹមត្រូវ ($G_q$ ឬ Relevance Grades $rel(d)$)។
+
+### ១. Binary Set Metrics (មិនគិតលំដាប់ក្នុង Top-K)
+
+1. **Hit Rate@K (ឬ Success@K)**៖ ស្មើ `1` ប្រសិនបើមានឯកសារត្រឹមត្រូវយ៉ាងតិច ១ នៅក្នុង Top-K ហើយស្មើ `0` បើគ្មានសោះ។ ល្អសម្រាប់ស្វែងរកចម្លើយដែលមានក្នុង Chunk តែមួយ។
+2. **Recall@K**៖ ភាគរយនៃឯកសារត្រឹមត្រូវទាំងអស់ដែលត្រូវបានទាញយកមកក្នុង Top-K។ នេះជា Metric សំខាន់បំផុតសម្រាប់ Retrieval មុន Reranking ព្រោះអ្វីដែល Retriever រកមិនឃើញ Reranker ក៏មិនអាចស្រោចស្រង់បានដែរ។
+3. **Precision@K**៖ ភាគរយនៃឯកសារក្នុង Top-K ដែលពាក់ព័ន្ធ។ ប្រើសម្រាប់វាស់កម្រិត Noise ដែលចូលទៅក្នុង Context Window របស់ LLM។
+
+### ២. Rank-Aware Metrics (គិតលំដាប់ទីតាំង)
+
+1. **MRR (Mean Reciprocal Rank)**៖ វាស់ទីតាំងនៃលទ្ធផលត្រឹមត្រូវ **ដំបូងគេ** ($\text{rank}_1$)។ បើនៅលំដាប់ទី ១ ពិន្ទុគឺ $1/1 = 1.0$, លំដាប់ទី ២ គឺ $1/2 = 0.5$, លំដាប់ទី ១០ គឺ $0.1$។ ទោះជាយ៉ាងណា MRR មិនខ្វល់ពីលទ្ធផលត្រឹមត្រូវទី ២ ឬទី ៣ ឡើយ។
+2. **NDCG@K (Normalized Discounted Cumulative Gain)**៖ ជាស្តង់ដារមាស (Gold Standard) នៅពេលឯកសារមានកម្រិតពាក់ព័ន្ធច្រើនកម្រិត (ឧ. `0 = មិនពាក់ព័ន្ធ`, `1 = ពាក់ព័ន្ធតិច`, `2 = ល្អ`, `3 = ចម្លើយផ្ទាល់`)។ ឯកសារល្អដែលនៅលំដាប់លើទទួលបានពិន្ទុខ្ពស់ជាងឯកសារល្អដែលធ្លាក់ទៅក្រោមដោយសារ Logarithmic Discount។
+
+<Callout type="warn" title="ជៀសវាងអន្ទាក់ Recall@K ខ្ពស់ដោយដាក់ K ធំពេក">
+  ការបង្កើន `K` ពី 5 ទៅ 50 តែងតែធ្វើឱ្យ `Recall@K` កើនឡើង ប៉ុន្តែវាក៏បង្កើនថ្លៃដើម Token, បង្កើន Latency និងធ្វើឱ្យ `Precision@K` ធ្លាក់ចុះ។ ក្នុង Production យើងវាស់ **Recall@50** សម្រាប់ Stage-1 Retriever និង **NDCG@5 / Precision@5** បន្ទាប់ពី Reranker។
+</Callout>
+
+---
+
+## 4. ការពន្យល់តាមជំហានជាមួយរូបភាព (Step-by-Step Visual Explanation)
+
+តាមដានដំណើរការវាយតម្លៃ Retrieval ពីសំណួរ Golden Set រហូតដល់ការគណនា Metrics ក្នុងដ្យាក្រាមខាងក្រោម៖
+
+<StepDiagram
+  title="លំហូរវាយតម្លៃ Retrieval Metrics"
+  objective="បង្ហាញរបៀបប្រៀបធៀបលទ្ធផល Top-K ពី Retriever ធៀបនឹង Ground Truth ដើម្បីផលិត Recall, MRR និង NDCG។"
+  origin="exact-math"
+  nodes={[
+    { id: "golden", label: "1. Golden Query", sublabel: "Query + Relevance Set", x: 16, y: 80, role: "query" },
+    { id: "retrieve", label: "2. Top-K Search", sublabel: "Ranked Chunk IDs", x: 204, y: 80, role: "process" },
+    { id: "match", label: "3. Label Lookup", sublabel: "Binary & Graded Rel", x: 392, y: 80, role: "data" },
+    { id: "score", label: "4. Aggregate", sublabel: "Recall, MRR, NDCG", x: 580, y: 80, role: "output" },
+  ]}
+  edges={[
+    { id: "e1", from: "golden", to: "retrieve", label: "query text" },
+    { id: "e2", from: "retrieve", to: "match", label: "[d1, d2, d3, d5]" },
+    { id: "e3", from: "match", to: "score", label: "[0, 1, 0, 1]" },
+  ]}
+  steps={[
+    {
+      id: "s1",
+      title: "ផ្ទុកសំណួរ និង Ground Truth",
+      explanation: "យើងមានសំណួរតេស្ត q និងសំណុំឯកសារត្រឹមត្រូវ G = {d2, d5} (ឬកម្រិតពិន្ទុ Graded Relevance)។",
+      activeNodeIds: ["golden"],
+      activeEdgeIds: [],
+      formula: "G = {d2, d5}  ⇒  |G| = 2",
+    },
+    {
+      id: "s2",
+      title: "ដំណើរការ Retriever យក Top-4",
+      explanation: "Retriever បញ្ជូនលំដាប់ Chunk IDs លេខរៀង 1 ដល់ 4 មកវិញ។ លំដាប់នេះមានសារៈសំខាន់សម្រាប់ MRR និង NDCG។",
+      activeNodeIds: ["golden", "retrieve"],
+      activeEdgeIds: ["e1"],
+      formula: "Retrieved@4 = [d1, d2, d3, d5]",
+    },
+    {
+      id: "s3",
+      title: "ផ្ទៀងផ្ទាត់ភាពពាក់ព័ន្ធ (Binary / Graded)",
+      explanation: "ធៀបលទ្ធផលជាមួយ Ground Truth៖ d1=0, d2=1 (Rank 2), d3=0, d5=1 (Rank 4)។",
+      activeNodeIds: ["retrieve", "match"],
+      activeEdgeIds: ["e2"],
+      formula: "hits = [0, 1, 0, 1]",
+    },
+    {
+      id: "s4",
+      title: "គណនា Recall@4, Precision@4 និង MRR",
+      explanation: "រកឃើញ 2 ក្នុងចំណោម 2 (Recall=1.0), ត្រូវ 2 ក្នុង 4 (Precision=0.5), ឯកសារត្រូវដំបូងនៅ Rank 2 (RR=0.5)។",
+      activeNodeIds: ["match", "score"],
+      activeEdgeIds: ["e3"],
+      formula: "Recall@4 = 1.00, Precision@4 = 0.50, RR = 0.50",
+    },
+  ]}
+/>
+
+---
+
+## 5. មន្ទីរពិសោធន៍អន្តរកម្ម (Interactive Playground)
+
+ប្រើប្រាស់ Interactive Explainer ខាងក្រោមដើម្បីមើលភាពខុសគ្នារវាង `Recall@4`, `MRR` និង `NDCG@4` នៅពេលលំដាប់ឯកសារផ្លាស់ប្តូរ៖
+
+<AnimatedExplainer
+  title="ការប្រៀបធៀប Recall@4, MRR និង NDCG@4 លើលទ្ធផល Ranked List"
+  objective="សង្កេតមើលថាហេតុអ្វីបានជា Recall@4 ដូចគ្នា (1.000) ប៉ុន្តែ MRR និង NDCG@4 ផ្លាស់ប្តូរខ្លាំងទៅតាមទីតាំង Rank។"
+  origin="exact-math"
+  steps={[
+    {
+      id: "case-a",
+      title: "ករណី A: ឯកសារពាក់ព័ន្ធនៅបាតតារាង",
+      explanation: "ប្រសិនបើ Ground Truth គឺ {d2 (grade 3), d5 (grade 2)} ហើយ Retriever ដាក់វានៅ Rank 3 និង Rank 4 នោះ Recall@4 នៅតែ 1.000 ប៉ុន្តែ MRR ធ្លាក់មកត្រឹម 0.333។",
+      formula: "hits=[0, 0, 1, 1], grades=[0, 0, 3, 2], ideal=[3, 2, 0, 0]",
+      inputPreview: "Retrieved@4: [d1, d3, d2, d5]\nIdeal@4:     [d2(3), d5(2), ...]",
+      outputPreview: "Recall@4 = 1.000 | MRR = 0.333 | NDCG@4 = 0.579",
+      visualBars: [
+        { label: "Recall@4", value: 1.0, highlight: false },
+        { label: "MRR", value: 0.333, highlight: false },
+        { label: "NDCG@4", value: 0.579, highlight: true },
+      ],
+    },
+    {
+      id: "case-b",
+      title: "ករណី B: ឯកសារល្អបំផុតឡើងមក Rank 1 ក្រោយ Rerank",
+      explanation: "ក្រោយប្រើ Reranker រុញ d2(grade 3) ទៅ Rank 1 និង d5(grade 2) ទៅ Rank 2 ពិន្ទុ Recall@4 នៅដដែល 1.000 ប៉ុន្តែ MRR និង NDCG@4 ឡើងដល់កម្រិតអតិបរមា 1.000។",
+      formula: "hits=[1, 1, 0, 0], grades=[3, 2, 0, 0], ideal=[3, 2, 0, 0]",
+      inputPreview: "Retrieved@4: [d2, d5, d1, d3]\nIdeal@4:     [d2(3), d5(2), ...]",
+      outputPreview: "Recall@4 = 1.000 | MRR = 1.000 | NDCG@4 = 1.000",
+      visualBars: [
+        { label: "Recall@4", value: 1.0, highlight: true },
+        { label: "MRR", value: 1.0, highlight: true },
+        { label: "NDCG@4", value: 1.0, highlight: true },
+      ],
+    },
+    {
+      id: "case-c",
+      title: "ករណី C: Rank 1 មានឯកសារ grade 2 តែបាត់ grade 3 នៅ Rank 4",
+      explanation: "បើ d5(grade 2) នៅ Rank 1 និង d2(grade 3) នៅ Rank 4 នោះ MRR ស្មើ 1.000 (ព្រោះមាន Hit នៅ Rank 1) ប៉ុន្តែ NDCG@4 ចាប់បានថាឯកសារលេខ ៣ មិនទាន់នៅកំពូលទេ (0.854)។",
+      formula: "grades=[2, 0, 0, 3], DCG = 3/1 + 7/log2(5) = 6.015, IDCG = 8.893",
+      inputPreview: "Retrieved@4: [d5(2), d1(0), d3(0), d2(3)]",
+      outputPreview: "Recall@4 = 1.000 | MRR = 1.000 | NDCG@4 = 0.676",
+      visualBars: [
+        { label: "Recall@4", value: 1.0, highlight: false },
+        { label: "MRR", value: 1.0, highlight: false },
+        { label: "NDCG@4", value: 0.676, highlight: true },
+      ],
+    },
+  ]}
+/>
+
+សាកល្បងផ្លាស់ប្តូរ Similarity Metric និង `Top-K` ក្នុង **Vector Search Playground** ខាងក្រោម ដើម្បីសង្កេតមើលពីរបៀបដែលលំដាប់ឯកសារផ្លាស់ប្តូរ៖
+
+<VectorSearchPlayground />
+
+---
+
+## 6. ការពន្យល់តាមគណិតវិទ្យា (Mathematical Explanation)
+
+តាង $R_K(q) = [d_1, d_2, \dots, d_K]$ ជាបញ្ជីឯកសារ Top-K ដែលប្រព័ន្ធទាញយកមក និង $G_q$ ជាសំណុំឯកសារពាក់ព័ន្ធពិតប្រាកដ ($|G_q| > 0$)។
+
+### ១. Recall@K និង Precision@K
+
+$$
+\text{Recall@K}(q) = \frac{|R_K(q) \cap G_q|}{|G_q|}, \qquad \text{Precision@K}(q) = \frac{|R_K(q) \cap G_q|}{K}
+$$
+
+### ២. Mean Reciprocal Rank (MRR)
+
+សម្រាប់សំណួរ $N$ ដោយ $\text{rank}_q$ ជាទីតាំង ($1$-indexed) នៃឯកសារត្រឹមត្រូវដំបូងគេក្នុង $R_K(q)$៖
+
+$$
+\text{MRR@K} = \frac{1}{N} \sum_{q=1}^{N} \text{RR}(q), \qquad \text{RR}(q) = \begin{cases} \frac{1}{\text{rank}_q} & \text{if } R_K(q) \cap G_q \neq \emptyset \\ 0 & \text{otherwise} \end{cases}
+$$
+
+### ៣. Discounted Cumulative Gain (DCG@K & NDCG@K)
+
+សម្រាប់ Graded Relevance $\text{rel}_i \in \{0, 1, 2, 3\}$ នៅលំដាប់ទី $i \in \{1, \dots, K\}$៖
+
+$$
+\text{DCG@K} = \sum_{i=1}^{K} \frac{2^{\text{rel}_i} - 1}{\log_2(i + 1)}, \qquad \text{NDCG@K} = \frac{\text{DCG@K}}{\text{IDCG@K}}
+$$
+
+ដែល $\text{IDCG@K}$ គឺជា $\text{DCG@K}$ នៃការតម្រៀបល្អឥតខ្ចោះ (Ideal Ranking ពីពិន្ទុខ្ពស់បំផុតទៅទាប)។ ប្រសិនបើ $\text{IDCG@K} = 0$ (គ្មានឯកសារពាក់ព័ន្ធក្នុង Corpus) ត្រូវកំណត់ $\text{NDCG@K} = 0$។
+
+### ភាពស្មុគស្មាញនៃក្បួនដោះស្រាយ (Time & Space Complexity)
+
+- សម្រាប់ ១ សំណួរនៅតម្លៃ $K$៖
+  - `Recall@K`, `Precision@K`, `MRR@K`៖ Time Complexity $O(K)$ ដោយប្រើ Hash Set lookup $O(1)$ សម្រាប់ $G_q$។
+  - `NDCG@K`៖ Time Complexity $O(K + |G_q| \log |G_q|)$ ដើម្បីតម្រៀប Ideal Grades រក $\text{IDCG@K}$។
+  - Space Complexity៖ $O(K + |G_q|)$។
+
+---
+
+## 7. ឧទាហរណ៍ Python ដំណើរការបាន (Runnable Python Example)
+
+ស្គ្រីបខាងក្រោមប្រើតែ **Python Standard Library (`math`)** សុទ្ធដើម្បីគណនា `Recall@K`, `Precision@K`, `Hit Rate@K`, `MRR@K` និង `NDCG@K` លើសំណុំតេស្ត ៣ សំណួរ។
+
+- **តម្រូវការ**: Python 3.10+
+- **ដំណើរការ**: `python retrieval_metrics_demo.py`
+
+```python
+import math
+from typing import Mapping, Sequence
+
+
+def recall_at_k(retrieved: Sequence[str], relevant: set[str], k: int) -> float:
+    if not relevant:
+        return 0.0
+    top_k = retrieved[:k]
+    hits = sum(1 for doc_id in top_k if doc_id in relevant)
+    return hits / len(relevant)
+
+
+def precision_at_k(retrieved: Sequence[str], relevant: set[str], k: int) -> float:
+    if k <= 0:
+        return 0.0
+    top_k = retrieved[:k]
+    if not top_k:
+        return 0.0
+    hits = sum(1 for doc_id in top_k if doc_id in relevant)
+    return hits / len(top_k)
+
+
+def reciprocal_rank_at_k(retrieved: Sequence[str], relevant: set[str], k: int) -> float:
+    for rank, doc_id in enumerate(retrieved[:k], start=1):
+        if doc_id in relevant:
+            return 1.0 / rank
+    return 0.0
+
+
+def dcg_at_k(relevances: Sequence[int], k: int) -> float:
+    return sum(
+        ((2**rel) - 1) / math.log2(idx + 1)
+        for idx, rel in enumerate(relevances[:k], start=1)
+    )
+
+
+def ndcg_at_k(
+    retrieved: Sequence[str], relevance_grades: Mapping[str, int], k: int
+) -> float:
+    actual_rels = [relevance_grades.get(doc_id, 0) for doc_id in retrieved[:k]]
+    ideal_rels = sorted(relevance_grades.values(), reverse=True)
+    idcg = dcg_at_k(ideal_rels, k)
+    if idcg == 0.0:
+        return 0.0
+    return dcg_at_k(actual_rels, k) / idcg
+
+
+if __name__ == "__main__":
+    eval_cases = [
+        {
+            "query": "How many days for full refund?",
+            "retrieved": ["d1", "d2", "d3", "d5"],
+            "grades": {"d2": 3, "d5": 2},
+        },
+        {
+            "query": "Khmer Unicode normalization rules",
+            "retrieved": ["d4", "d1", "d8", "d9"],
+            "grades": {"d4": 3, "d7": 2, "d9": 1},
+        },
+        {
+            "query": "Kubernetes HNSW memory tuning",
+            "retrieved": ["d1", "d2", "d3", "d8"],
+            "grades": {"d6": 3},
+        },
+    ]
+
+    k = 4
+    recalls, precisions, rrs, ndcgs, hits = [], [], [], [], []
+    for case in eval_cases:
+        ret = case["retrieved"]
+        grades = case["grades"]
+        rel_set = {doc for doc, g in grades.items() if g > 0}
+        r = recall_at_k(ret, rel_set, k)
+        p = precision_at_k(ret, rel_set, k)
+        rr = reciprocal_rank_at_k(ret, rel_set, k)
+        ndcg = ndcg_at_k(ret, grades, k)
+        recalls.append(r)
+        precisions.append(p)
+        rrs.append(rr)
+        ndcgs.append(ndcg)
+        hits.append(1.0 if r > 0 else 0.0)
+        print(f"{case['query']:<36} R@{k}={r:.3f} P@{k}={p:.3f} RR={rr:.3f} NDCG@{k}={ndcg:.3f}")
+
+    n = len(eval_cases)
+    print("-" * 78)
+    print(
+        f"Mean across {n} queries: "
+        f"HitRate@{k}={sum(hits)/n:.4f}, "
+        f"Recall@{k}={sum(recalls)/n:.4f}, "
+        f"MRR@{k}={sum(rrs)/n:.4f}, "
+        f"NDCG@{k}={sum(ndcgs)/n:.4f}"
+    )
+```
+
+**លទ្ធផលរំពឹងទុក (Expected Output)**៖
+
+```text
+How many days for full refund?       R@4=1.000 P@4=0.500 RR=0.500 NDCG@4=0.642
+Khmer Unicode normalization rules    R@4=0.667 P@4=0.500 RR=1.000 NDCG@4=0.791
+Kubernetes HNSW memory tuning        R@4=0.000 P@4=0.000 RR=0.000 NDCG@4=0.000
+------------------------------------------------------------------------------
+Mean across 3 queries: HitRate@4=0.6667, Recall@4=0.5556, MRR@4=0.5000, NDCG@4=0.4777
+```
+
+---
+
+## 8. ការអនុវត្តជាមួយ Library ជាក់ស្តែង (Library Implementation)
+
+នៅក្នុងគម្រោងជាក់ស្តែង គេនិយមប្រើ **`ranx`** ឬ **`pytrec_eval`** ដើម្បីគណនា IR Metrics លឿន (ប្រើ Numba/C++) និងធ្វើ Statistical Significance Testing (ឧ. Paired t-test / Fisher's randomization test) រវាង Retriever ២ ជំនាន់។
+
+- **តម្រូវការ**: `pip install ranx`
+- **ប្រភពផ្លូវការ**: [ranx Documentation](https://amenra.github.io/ranx/)
+
+```python
+from ranx import Qrels, Run, compare
+
+# Ground truth relevance (qrels)
+qrels = Qrels({
+    "q1": {"d2": 3, "d5": 2},
+    "q2": {"d4": 3, "d7": 2, "d9": 1},
+    "q3": {"d6": 3},
+})
+
+# Baseline Dense Retriever vs Hybrid + Cross-Encoder Rerank
+baseline_run = Run({
+    "q1": {"d1": 0.91, "d2": 0.85, "d3": 0.72, "d5": 0.65},
+    "q2": {"d4": 0.88, "d1": 0.80, "d8": 0.74, "d9": 0.60},
+    "q3": {"d1": 0.75, "d2": 0.70, "d3": 0.68, "d8": 0.61},
+})
+
+reranked_run = Run({
+    "q1": {"d2": 0.98, "d5": 0.94, "d1": 0.61, "d3": 0.50},
+    "q2": {"d4": 0.96, "d9": 0.82, "d1": 0.59, "d8": 0.51},
+    "q3": {"d6": 0.91, "d1": 0.65, "d2": 0.55, "d3": 0.44},
+})
+
+report = compare(
+    qrels=qrels,
+    runs=[baseline_run, reranked_run],
+    metrics=["recall@4", "mrr@4", "ndcg@4"],
+    max_p=0.05,
+)
+print(report)
+```
+
+<Callout type="info" title="Troubleshooting Tips">
+  1. ប្រសិនបើប្រើ Chunk IDs ជាលទ្ធផល ត្រូវប្រាកដថាអ្នកផ្គូផ្គងតាម `doc_id` ឬ `chunk_id` ឱ្យស៊ីគ្នាជាមួយ Golden Set — កុំប្រៀបធៀប `chunk_id` ថ្មី (ក្រោយប្តូរ `chunk_size`) ជាមួយ `chunk_id` ចាស់ដោយផ្ទាល់ គួរផ្គូផ្គងតាម `doc_id` + character span overlap វិញ។
+  2. ត្រូវកាត់ Duplicate `doc_id` ចេញមុនគណនា `Recall@K` បើឯកសារ ១ មាន Chunks ច្រើនជាប់គ្នានៅក្នុង Top-K កុំឱ្យរាប់ Hit ស្ទួនគ្នា។
+</Callout>
+
+---
+
+## 9. លំហាត់អនុវត្តផ្ទាល់ (Hands-on Exercises)
+
+1. **គណនាដោយដៃ**: ឧបមាថាសំណួរមួយមាន Ground Truth `{A, B, C}` ហើយ Retriever បង្ហាញ Top-5 គឺ `[X, B, Y, Z, A]`។ គណនា `HitRate@5`, `Recall@5`, `Precision@5` និង `MRR@5`។
+2. **វិភាគ NDCG@3**: សំណួរមួយមាន Graded Relevance `{d1: 3, d2: 2}`។ ប្រៀបធៀប `NDCG@3` រវាងលំដាប់ `[d2, d3, d1]` (ដែល `d3` មានពិន្ទុ `0`) និងលំដាប់ល្អឥតខ្ចោះ `[d1, d2, d3]`។
+3. **ការពារ Chunk Duplication**: កែប្រែអនុគមន៍ `recall_at_k` ក្នុងផ្នែកទី ៧ ដើម្បីទទួលយក `retrieved` ដែលអាចមាន ID ស្ទួន (ឧ. `["d2", "d2", "d5"]`) ដោយមិនឱ្យ `Recall@K` លើសពី `1.0`។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    **១. គណនាដោយដៃ៖**
+    - Hits ក្នុង Top-5៖ `{B, A}` (មាន 2 ឯកសារ)។
+    - `HitRate@5 = 1.0`
+    - `Recall@5 = 2 / 3 ≈ 0.6667`
+    - `Precision@5 = 2 / 5 = 0.4000`
+    - `MRR@5`: ឯកសារត្រឹមត្រូវដំបូងគឺ `B` នៅ Rank 2 ដូច្នេះ `RR = 1 / 2 = 0.5000`។
+
+    **២. វិភាគ NDCG@3៖**
+    - សម្រាប់ `[d2, d3, d1]` (grades `[2, 0, 3]`)៖
+      - $\text{DCG@3} = \frac{2^2 - 1}{\log_2(2)} + \frac{0}{\log_2(3)} + \frac{2^3 - 1}{\log_2(4)} = \frac{3}{1} + 0 + \frac{7}{2} = 6.5$
+    - សម្រាប់ Ideal `[d1, d2, d3]` (grades `[3, 2, 0]`)៖
+      - $\text{IDCG@3} = \frac{7}{1} + \frac{3}{\log_2(3)} \approx 7 + \frac{3}{1.5850} \approx 8.8928$
+    - ដូច្នេះ $\text{NDCG@3} = \frac{6.5}{8.8928} \approx 0.7309$។
+
+    **៣. ការពារ ID ស្ទួនក្នុង `recall_at_k`៖**
+    ```python
+    def recall_at_k_dedup(retrieved: Sequence[str], relevant: set[str], k: int) -> float:
+        if not relevant:
+            return 0.0
+        unique_hits = set(retrieved[:k]) & relevant
+        return len(unique_hits) / len(relevant)
+    ```
+  </Accordion>
+</Accordions>
+
+---
+
+## 10. សំណួរវាយតម្លៃ និងសំណួរសម្ភាសន៍ (Quiz & Interview Questions)
+
+<InteractiveQuiz
+  lessonId="09-rag-evaluation/retrieval-metrics-recall-mrr-ndcg"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ប្រសិនបើអ្នកកំពុងវាយតម្លៃ Stage-1 Retriever មុនពេលបញ្ជូន Top-50 Chunks ទៅឱ្យ Cross-Encoder Reranker តើ Metric ណាសំខាន់ជាងគេ?",
+      options: [
+        "Precision@50 ព្រោះយើងចង់ឱ្យទាំង ៥០ chunks ត្រូវទាំងអស់",
+        "Recall@50 ព្រោះបើ Stage-1 មិនទាញ Chunk ត្រឹមត្រូវចូលទេ Reranker ក៏រកមិនឃើញដែរ",
+        "MRR@5 ព្រោះ Stage-1 ត្រូវតែដាក់ចម្លើយនៅលេខ ១ ជាដាច់ខាត",
+        "Token Per Second (TPS)"
+      ],
+      correctIndex: 1,
+      explanation: "Reranker អាចតម្រៀបបានតែបេក្ខជនដែល Stage-1 រកឃើញប៉ុណ្ណោះ។ ដូច្នេះ Stage-1 ត្រូវផ្តោតលើ Recall@50 (ឬ Recall@100) ជាអាទិភាព។"
+    },
+    {
+      id: "q2",
+      prompt: "ហេតុអ្វីបានជា NDCG@5 ប្រសើរជាង MRR@5 នៅពេលសំណួរមួយត្រូវការផ្គុំព័ត៌មានពី Chunks ៣ ខុសៗគ្នា?",
+      options: [
+        "MRR គណនាលើកម្រិតពាក់ព័ន្ធជាពហុភាសាតែប៉ុណ្ណោះ",
+        "MRR មើលឃើញតែឯកសារត្រឹមត្រូវដំបូងគេប៉ុណ្ណោះ ឯ NDCG វាស់ទាំងទីតាំង និងកម្រិតពាក់ព័ន្ធនៃឯកសារទាំងអស់ក្នុង Top-5",
+        "NDCG មិនចាំបាច់មាន Ground Truth Labels ទេ",
+        "MRR តែងតែផ្តល់តម្លៃធំជាង 1.0"
+      ],
+      correctIndex: 1,
+      explanation: "MRR ឈប់ពិនិត្យត្រឹមឯកសារត្រឹមត្រូវទី ១ ប៉ុន្តែសម្រាប់ Multi-chunk synthesis យើងត្រូវការឯកសារពាក់ព័ន្ធទី ២ និងទី ៣ នៅលំដាប់លើដែរ ដែល NDCG វាស់វែងបានយ៉ាងច្បាស់។"
+    },
+    {
+      id: "q3",
+      prompt: "ប្រសិនបើ Ground Truth មានឯកសារ ២ ហើយ Top-4 ទាញយកបានទាំង ២ នៅ Rank 3 និង Rank 4 តើ Recall@4 និង MRR@4 ស្មើប៉ុន្មាន?",
+      options: [
+        "Recall@4 = 0.50, MRR@4 = 0.50",
+        "Recall@4 = 1.00, MRR@4 = 0.333",
+        "Recall@4 = 1.00, MRR@4 = 0.25",
+        "Recall@4 = 0.333, MRR@4 = 1.00"
+      ],
+      correctIndex: 1,
+      explanation: "ទាញយកបាន 2/2 ដូច្នេះ Recall@4 = 1.00។ ឯកសារត្រូវដំបូងនៅ Rank 3 ដូច្នេះ RR = 1/3 ≈ 0.333។"
+    }
+  ]}
+/>
+
+### សំណួរសម្ភាសន៍វិស្វករ RAG (Interview Questions)
+
+<Accordions>
+  <Accordion title="១. ប្រសិនបើអ្នកផ្លាស់ប្តូរ Chunking Strategy (ឧ. ពី 512 ទៅ 256 tokens) តើអ្នកវាស់ Recall@K ដោយវិធីណាឱ្យយុត្តិធម៌?">
+    អ្នក **មិនអាច** ប្រើ `chunk_id` ជា Ground Truth បានទេ ព្រោះ `chunk_id` នឹងផ្លាស់ប្តូរទាំងអស់រាល់ពេល Re-chunk។ ជំនួសមកវិញ ត្រូវកំណត់ Ground Truth ជា **Document ID + Character Offset Span** (ឬ Sentence/Answer Substring) រួចរាប់ថា Retrieved Chunk មានភាពត្រួតស៊ីគ្នា (Overlap) ជាមួយ Gold Span ឬមានចម្លើយស្នូលនៅក្នុង Chunk នោះឬអត់។
+  </Accordion>
+  <Accordion title="២. តើករណីណាដែល Retrieval Recall@5 = 1.00 ប៉ុន្តែ LLM នៅតែឆ្លើយខុស?">
+    មានមូលហេតុ ៣ សំខាន់ៗ៖ (១) **Lost in the Middle** នៅពេល K ធំហើយ Distractor chunks រំខាន LLM, (២) Chunk ដាច់កន្ទុយបាត់លក្ខខណ្ឌកំណត់ (ឧ. កាត់បាត់បន្ទាត់ "លើកលែងតែ...") និង (៣) **Unfaithful Generation** ដែល LLM ជ្រើសរើសប្រើ Parametric Memory ផ្ទាល់ខ្លួនជាជាង Context។
+  </Accordion>
+</Accordions>
+
+---
+
+## 11. សេចក្តីសង្ខេប (Summary)
+
+- ការវាយតម្លៃ **Retrieval** ដាច់ដោយឡែកពី **Generation** គឺជាមូលដ្ឋានគ្រឹះនៃការកែលម្អ RAG ដោយផ្អែកលើទិន្នន័យ (Data-driven iteration)។
+- **Recall@K** វាស់ថាឯកសារត្រឹមត្រូវត្រូវបានរកឃើញគ្រប់ឬអត់ (សំខាន់សម្រាប់ Stage-1 Retrieval)។
+- **MRR@K** វាស់ភាពរហ័សនៃលទ្ធផលត្រឹមត្រូវ **ទី ១** ខណៈ **NDCG@K** វាយតម្លៃលំដាប់នៃឯកសារទាំងអស់ដោយគិតពី **Graded Relevance**។
+- កុំបំភ្លេចតុល្យភាពរវាង `Recall@K` និង `Precision@K` ព្រោះការបញ្ចូល Noise ច្រើនពេកទៅក្នុង Prompt ធ្វើឱ្យគុណភាពចម្លើយ និងថ្លៃដើម Token ខូចខាតដូចគ្នា។

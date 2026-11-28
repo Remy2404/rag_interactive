@@ -8,7 +8,7 @@ import {
 } from "fumadocs-ui/layouts/docs/page";
 import { createRelativeLink } from "fumadocs-ui/mdx";
 import type { Metadata } from "next";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 
 interface DocsRouteProps {
   params: Promise<{ slug?: string[] }>;
@@ -16,6 +16,14 @@ interface DocsRouteProps {
 
 export default async function Page(props: DocsRouteProps) {
   const params = await props.params;
+  if (
+    params.slug?.length === 2 &&
+    params.slug[0] === "foundations" &&
+    params.slug[1] === "embeddings-and-cosine-similarity"
+  ) {
+    redirect("/docs/02-mathematics/embeddings-and-cosine-similarity");
+  }
+
   const page = source.getPage(params.slug);
   if (!page) notFound();
 
