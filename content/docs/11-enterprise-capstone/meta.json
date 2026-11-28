@@ -6,6 +6,7 @@
     "capstone-architecture-and-spec",
     "capstone-ingestion-and-acl-index",
     "capstone-hybrid-rerank-and-eval",
-    "capstone-deployment-and-review"
+    "capstone-deployment-and-review",
+    "enterprise-rag-project-structure"
   ]
 }

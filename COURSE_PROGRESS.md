@@ -1,6 +1,6 @@
 # RAG Academy — Course Implementation Progress
 
-**Status**: `48 / 48` lessons implemented across all `12 / 12` modules (`0` placeholders remaining).
+**Status**: `50 / 50` lessons implemented across all `12 / 12` modules (`0` placeholders remaining).
 
 ## Summary
 
@@ -8,10 +8,10 @@
 |---|---|
 | Total Modules | 12 |
 | Total Module Index Pages | 12 |
-| Total Lessons | 48 |
-| Implemented & Validated Lessons | 48 |
+| Total Lessons | 50 |
+| Implemented & Validated Lessons | 50 |
 | Planned / Placeholder Lessons | 0 |
-| Estimated Total Curriculum Time | ~29.8 hours |
+| Estimated Total Curriculum Time | ~31.8 hours |
 
 ## Module & Lesson Tracker
 
@@ -74,12 +74,14 @@
 - [x] [Document ACLs, PII & Prompt Injection Defense](content/docs/10-production-rag/security-pii-and-acl-filtering.mdx) — **Implemented** (`StepDiagram`, `AnimatedExplainer`, `InteractiveQuiz`, `LessonProgress`)
 - [x] [Observability, Tracing & Feedback Loops](content/docs/10-production-rag/observability-tracing-and-feedback.mdx) — **Implemented** (`StepDiagram`, `AnimatedExplainer`, `InteractiveQuiz`, `LessonProgress`)
 - [x] [Zero-Downtime Re-Indexing & SLAs](content/docs/10-production-rag/scaling-index-updates-and-slas.mdx) — **Implemented** (`StepDiagram`, `AnimatedExplainer`, `InteractiveQuiz`, `LessonProgress`)
+- [x] [End-to-End RAG System Architecture](content/docs/10-production-rag/end-to-end-rag-system-architecture.mdx) — **Implemented** (`SystemArchitectureDiagram`, `DatabaseERDiagram`, `StepDiagram`, `AnimatedExplainer`, `RAGPipelineExplorer`, `VectorSearchPlayground`, `InteractiveQuiz`, `LessonProgress`)
 
 ### Module 11: Enterprise RAG Capstone (`11-enterprise-capstone/`)
 - [x] [Capstone Spec: Enterprise Knowledge Assistant](content/docs/11-enterprise-capstone/capstone-architecture-and-spec.mdx) — **Implemented** (`StepDiagram`, `AnimatedExplainer`, `InteractiveQuiz`, `LessonProgress`)
 - [x] [Capstone Part 2: Ingestion & ACL Vector Index](content/docs/11-enterprise-capstone/capstone-ingestion-and-acl-index.mdx) — **Implemented** (`StepDiagram`, `ChunkingPlayground`, `InteractiveQuiz`, `LessonProgress`)
 - [x] [Capstone Part 3: Hybrid Reranking & Eval Suite](content/docs/11-enterprise-capstone/capstone-hybrid-rerank-and-eval.mdx) — **Implemented** (`StepDiagram`, `VectorSearchPlayground`, `InteractiveQuiz`, `LessonProgress`)
 - [x] [Capstone Part 4: Production Hardening & Review](content/docs/11-enterprise-capstone/capstone-deployment-and-review.mdx) — **Implemented** (`StepDiagram`, `RAGPipelineExplorer`, `InteractiveQuiz`, `LessonProgress`)
+- [x] [Enterprise RAG Project Structure & Implementation Blueprint](content/docs/11-enterprise-capstone/enterprise-rag-project-structure.mdx) — **Implemented** (`ProjectTreeExplorer`, `StepDiagram`, `AnimatedExplainer`, `InteractiveQuiz`, `LessonProgress`)
 
 ### Module 12: Advanced AI Specialization (`12-advanced-ai-specialization/`)
 - [x] [Multimodal RAG: Vision Encoders & ColPali](content/docs/12-advanced-ai-specialization/multimodal-rag-images-and-tables.mdx) — **Implemented** (`StepDiagram`, `AnimatedExplainer`, `InteractiveQuiz`, `LessonProgress`)

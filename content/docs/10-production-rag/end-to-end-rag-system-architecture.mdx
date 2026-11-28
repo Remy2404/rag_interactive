@@ -1,0 +1,460 @@
+---
+title: "End-to-End RAG System Architecture"
+description: "ស្ថាបត្យកម្មពេញលេញនៃ Enterprise FAQ RAG System៖ Modular Monolith, Ingestion 12 ជំហាន, Retrieval 13 ជំហាន, PostgreSQL + pgvector 12 Tables និង Deterministic RAG vs Agentic RAG"
+---
+
+<LessonProgress
+  lessonId="10-production-rag/end-to-end-rag-system-architecture"
+  lessonTitle="Module 10 · Lesson 5: End-to-End RAG System Architecture"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- រចនាស្ថាបត្យកម្ម **Modular Monolith + Async Background Workers** សម្រាប់ **Enterprise FAQ RAG System** ដោយបែងចែក Frontend, Backend API, Workers និង Infrastructure ច្បាស់លាស់។
+- បំបែកលំហូរ **Document Ingestion Pipeline (១២ ជំហាន Async)** ចេញពី **Query & Retrieval Pipeline (១៣ ជំហាន Sync)**។
+- រចនា **PostgreSQL + pgvector Database Schema (១២ Tables)** រួមមាន `knowledge_versions`, `chunks` (HNSW + Full-Text Search), `knowledge_gaps` និង `audit_logs`។
+- សម្រេចចិត្តត្រឹមត្រូវរវាង **Deterministic RAG Pipeline** (Direct LLM Invocation) និង **Agentic RAG (`create_agent`)** សម្រាប់ប្រព័ន្ធ FAQ ដែលត្រូវការគោរពគោលការណ៍ ១០០%។
+
+<Callout type="info" title="តំណភ្ជាប់ទៅ Module 11 (Capstone Implementation)">
+  បន្ទាប់ពីយល់ពីស្ថាបត្យកម្មប្រព័ន្ធក្នុងមេរៀននេះ សូមបន្តទៅ [Enterprise RAG Project Structure & Implementation Blueprint](/docs/11-enterprise-capstone/enterprise-rag-project-structure) និង [Capstone Spec](/docs/11-enterprise-capstone/capstone-architecture-and-spec) ដើម្បីមើល Monorepo directory tree, FastAPI layers, API contracts និង Docker Compose។
+</Callout>
+
+---
+
+## 2. បញ្ហា និងការប្រៀបធៀបក្នុងជីវិតពិត (Problem & Real-World Analogy)
+
+### បញ្ហា៖ ហេតុអ្វី RAG Prototype ងាយបរាជ័យនៅកម្រិត Enterprise?
+
+ក្នុង Tutorial ធម្មតា មនុស្សជាច្រើនសរសេរ Script តែមួយដែលទទួល PDF Upload ក្នុង HTTP Request ផ្ទាល់ រួច Parse, Chunk, Embed និង Save ចូល Vector Store ក្នុងពេលតែមួយ។ នៅពេលដាក់ឱ្យប្រើក្នុងក្រុមហ៊ុនពិត៖
+1. **HTTP Timeouts**៖ ឯកសារ PDF ១២០ ទំព័រជាមួយ OCR ចំណាយពេល ៤៥ វិនាទី — ធ្វើឱ្យ Browser/Load Balancer ផ្តាច់ Connection (504 Gateway Timeout)។
+2. **Draft Leaks (បែកធ្លាយឯកសារមិនទាន់អនុម័ត)**៖ បើ Chunk ចូល Vector Store ភ្លាមៗដោយគ្មាន `published_version_id` អ្នកប្រើសាធារណៈអាចសួរ Chatbot ហើយទទួលបានព័ត៌មាន Draft ដែលមិនទាន់ត្រួតពិនិត្យ ឬខុសច្បាប់។
+3. **Microservices Overhead**៖ ការបំបែកជា ៧ Microservices តាំងពីថ្ងៃដំបូងបង្កើន Network Hops, Distributed Tracing complexity និង Deployment failures ដោយគ្មានផលប្រយោជន៍។
+
+### ការប្រៀបធៀប៖ រោងចក្រផលិតសៀវភៅ និងបណ្ណាល័យសាធារណៈ
+
+គិតដល់ប្រព័ន្ធ Enterprise FAQ ដូចជា **រោងពុម្ព (Async Ingestion)** និង **បណ្ណាល័យ (Sync Retrieval)**៖
+- **រោងពុម្ព (Celery + Redis + Docling)** ធ្វើការនៅខាងក្រោយ៖ ទទួលសៀវភៅដើមដាក់ក្នុងឃ្លាំង (**S3**), វាយអក្សរ/ស្កេន OCR, ចងជាជំពូក (**HybridChunker**), ដាក់ស្លាកសន្ទស្សន៍ (**pgvector**), ហើយបញ្ជូនទៅ **អ្នកត្រួតពិនិត្យ (Knowledge Review)** មុននឹងបិទត្រា **Published**។
+- **បណ្ណារក្ស (FastAPI Sync Retrieval)** ឆ្លើយសំណួរអតិថិជនក្នុង ១–២ វិនាទី ដោយអានតែសៀវភៅដែលមានត្រា **Published** ប៉ុណ្ណោះ ហើយប្រសិនបើមានកំហុស គណៈគ្រប់គ្រងអាចដកត្រា **Emergency Unpublish** ភ្លាមៗក្នុង ១ វិនាទីដោយមិនបាច់លុបទិន្នន័យចោល។
+
+---
+
+## 3. Section A & B: Architecture Fundamentals & Technology Stack
+
+### ១. Modular Monolith vs Microservices
+
+| កត្តាពិចារណា | Modular Monolith (Recommended) | Premature Microservices |
+|---|---|---|
+| **Code Boundaries** | បំបែក Module ច្បាស់លាស់ (`ingestion`, `retrieval`, `publishing`, `generation`) ក្នុង API repo តែមួយ | បំបែកជា Service ដាច់ពីគ្នាឆ្លង HTTP/gRPC |
+| **Transactions** | ACID Transaction តែមួយលើ `knowledge_items`, `knowledge_versions`, `chunks` និង `audit_logs` | ត្រូវការ Saga Pattern / Distributed Locks |
+| **Scaling** | Scale Stateless FastAPI API និង CPU/GPU Celery Workers ដាច់ពីគ្នាបានភ្លាម | Complexity ខ្ពស់លើ Service Discovery និង CI/CD |
+
+### ២. Primary vs Optional Technology Stack
+
+| Layer | Technology | Role | Tier |
+|---|---|---|---|
+| **Frontend** | **Next.js + TypeScript** | Public Chat, Admin Dashboard, Knowledge Review & Widget | **Primary** |
+| **Backend API** | **FastAPI (Modular Monolith)** | Validation, Auth/RBAC, Retrieval/Generation Orchestration | **Primary** |
+| **Parsing** | **Docling** | Multi-format PDF/DOCX/HTML layout parsing & OCR extraction | **Primary** |
+| **Chunking** | **Docling HybridChunker** | Structure-aware + token-bounded chunking | **Primary** |
+| **Embeddings** | **Sentence Transformers** | Local/self-hosted multilingual dense embeddings | **Primary** |
+| **Vector & Relational DB** | **PostgreSQL + pgvector** | Single source of truth: relational tables + HNSW + FTS | **Primary** |
+| **Hybrid Retrieval** | **pgvector + PostgreSQL FTS** | Cosine similarity + `tsvector` keyword search | **Primary** |
+| **Reranking** | **Cross-Encoder** | Second-stage precision reranking over top-K candidates | **Optional** |
+| **LLM & Framework** | **OpenRouter + LangChain** | Unified LLM gateway (`ChatOpenAI`) & structured prompts | **Primary** |
+| **Async Queue & Worker** | **Celery + Redis** | Background parsing, embedding & retries | **Primary** |
+| **Object Storage** | **S3-compatible (MinIO / S3)** | Immutable raw document storage | **Primary** |
+| **Migrations** | **Alembic** | Version-controlled SQL + pgvector schema migrations | **Primary** |
+| **Evaluation & Obs.** | **Ragas + Langfuse** | Faithfulness/Recall evals & LLM/Retrieval tracing | **Primary** |
+| **Deployment** | **Docker Compose** | Reproducible multi-container orchestration | **Primary** |
+
+---
+
+## 4. Section C: High-Level Architecture (Interactive Diagram)
+
+ដ្យាក្រាមខាងក្រោមបង្ហាញពីទំនាក់ទំនងពេញលេញរវាង Client Applications, Next.js Frontend, FastAPI Backend, Application Services, PostgreSQL/Redis/S3, Celery Worker និង AI Integrations៖
+
+<SystemArchitectureDiagram />
+
+---
+
+## 5. Section D & E: Document Ingestion (12 Steps) & Query Retrieval (13 Steps)
+
+### ១. Document Ingestion Pipeline (១២ ជំហាន Asynchronous)
+
+<StepDiagram
+  title="Async Document Ingestion & Publishing Flow"
+  objective="បង្ហាញការបំបែក HTTP Upload (Sync) ចេញពី Heavy Parsing/Embedding (Async Celery) និង Approval Gate។"
+  origin="simulated-toy"
+  nodes={[
+    { id: "upload", label: "1-3. Upload & S3", sublabel: "API → S3 → Job", x: 16, y: 80, role: "query" },
+    { id: "worker", label: "4-7. Celery + Docling", sublabel: "Redis → Parse + OCR", x: 204, y: 80, role: "process" },
+    { id: "index", label: "8-10. Chunk & Embed", sublabel: "HybridChunker → pgvector", x: 392, y: 80, role: "data" },
+    { id: "publish", label: "11-12. Review & Live", sublabel: "Draft → Published", x: 580, y: 80, role: "output" },
+  ]}
+  edges={[
+    { id: "e1", from: "upload", to: "worker", label: "Redis queue" },
+    { id: "e2", from: "worker", to: "index", label: "Docling doc" },
+    { id: "e3", from: "index", to: "publish", label: "draft version" },
+  ]}
+  steps={[
+    {
+      id: "ing-1",
+      title: "Upload, S3 Storage & Job Creation (Steps 1–3)",
+      explanation: "Admin upload PDF ទៅ FastAPI → គណនា SHA-256 → រក្សាទុកក្នុង S3 → បង្កើត row ក្នុង ingestion_jobs (status='queued') និងត្រឡប់ 202 Accepted ភ្លាមៗ។",
+      activeNodeIds: ["upload"],
+      activeEdgeIds: [],
+      formula: "POST /documents/upload -> 202 { job_id, status: 'queued' }",
+    },
+    {
+      id: "ing-2",
+      title: "Redis Queue, Celery Worker, Docling & OCR (Steps 4–7)",
+      explanation: "Celery Worker ទាញ Job ពី Redis, ទាញ File ពី S3, រត់ Docling layout parser + OCR (បើជា scanned PDF) និងទាញ Metadata (title, section, page)។",
+      activeNodeIds: ["upload", "worker"],
+      activeEdgeIds: ["e1"],
+      formula: "doc = docling_converter.convert(local_pdf)",
+    },
+    {
+      id: "ing-3",
+      title: "HybridChunker, Embedding & pgvector Storage (Steps 8–10)",
+      explanation: "Docling HybridChunker កាត់ឯកសារតាម Heading/Token limits, Sentence Transformers បង្កើត vector(1024) ហើយរក្សាទុកក្នុង PostgreSQL ជា draft version។",
+      activeNodeIds: ["worker", "index"],
+      activeEdgeIds: ["e2"],
+      formula: "INSERT INTO chunks (version_id, content, embedding, search_tsv)",
+    },
+    {
+      id: "ing-4",
+      title: "Knowledge Review & Atomic Publishing (Steps 11–12)",
+      explanation: "Admin ពិនិត្យ Chunks/Draft ក្នុង Dashboard រួចចុច Publish។ ប្រព័ន្ធធ្វើ Atomic UPDATE knowledge_items SET published_version_id = :ver_id និងកត់ត្រា audit_logs។",
+      activeNodeIds: ["index", "publish"],
+      activeEdgeIds: ["e3"],
+      formula: "published_version_id = ver_id -> Live for Query!",
+    },
+  ]}
+/>
+
+<AnimatedExplainer
+  title="១២ ជំហានលម្អិតនៃ Document Ingestion Pipeline"
+  objective="តាមដានគ្រប់ជំហានពី Document Upload (Step 1) រហូតដល់ Publishing (Step 12)។"
+  origin="simulated-toy"
+  steps={[
+    { id: "d1", title: "1–3: Upload → S3 → Job Record", explanation: "Admin Upload ឯកសារ។ FastAPI រក្សាឯកសារដើមក្នុង S3-compatible storage, បង្កើត record ក្នុង `ingestion_jobs` ដោយពិនិត្យ SHA-256 ការពារការ Upload ស្ទួន។", inputPreview: "policy_2026.pdf (4.2 MB)", outputPreview: "s3://faq-raw/sha256/9f8a...pdf\njob_id=job_104 (queued)" },
+    { id: "d2", title: "4–5: Redis Queue → Celery Worker", explanation: "FastAPI បោះ Task ID ចូល Redis Broker។ Celery Worker ដែលមាន Memory/CPU គ្រប់គ្រាន់ទទួលយក Task ដើម្បីដំណើរការ Async ដោយមិនប៉ះពាល់ API Latency។", inputPreview: "Redis LPUSH celery:ingest", outputPreview: "Worker-02 claimed job_104 (running)" },
+    { id: "d3", title: "6–7: Docling Parsing + OCR & Metadata", explanation: "Docling បម្លែង PDF/DOCX ទៅជា Structured Document (Headings, Tables, Lists) និងប្រើ OCR សម្រាប់ទំព័រស្កេន រួមទាំងទាញ Page Number & Section Hierarchy។", inputPreview: "Raw PDF bytes", outputPreview: "DoclingDocument(pages=18, tables=3, lang='km+en')" },
+    { id: "d4", title: "8–9: HybridChunker → Sentence Transformers", explanation: "Docling HybridChunker រួមបញ្ចូល Structure-aware splitting ជាមួយ Tokenizer limit រួច Sentence Transformers បង្កើត Normalized Vector Embeddings (Batch size 32)។", inputPreview: "DoclingDocument", outputPreview: "42 chunks -> embeddings shape (42, 1024)" },
+    { id: "d5", title: "10–12: pgvector Draft → Review → Publish", explanation: "រក្សាទុក Chunks ចូល PostgreSQL ភ្ជាប់នឹង `knowledge_versions(approval_status='draft')`។ ក្រោយ Admin Review & Publish ទើប `knowledge_items.published_version_id` ចង្អុលទៅកំណែថ្មី។", inputPreview: "42 draft chunks", outputPreview: "published_version_id = v3 (Live + Audited)" },
+  ]}
+/>
+
+### ២. Query and Retrieval Pipeline (១៣ ជំហាន Synchronous)
+
+<AnimatedExplainer
+  title="១៣ ជំហាននៃ Query & Retrieval Pipeline"
+  objective="សង្កេតដំណើរការពីសំណួរអ្នកប្រើរហូតដល់ Grounded Answer ឬ Knowledge Gap Fallback។"
+  origin="simulated-toy"
+  steps={[
+    { id: "q1", title: "1–4: Question → Session → Language → Processing", explanation: "ទទួលសំណួរពី Web/Widget → ផ្ទៀងផ្ទាត់ `chat_sessions` & Rate Limit → Detect Language (km/en) → Normalize Unicode NFC និងបង្កើត Query សមស្រប។", inputPreview: 'q = "តើឈប់សម្រាកប្រចាំឆ្នាំបានប៉ុន្មានថ្ងៃ?"', outputPreview: "session=valid, lang=km, normalized_q=..." },
+    { id: "q2", title: "5–7: Query Embed → Vector Search → Published Filter", explanation: "Sentence Transformers Embed សំណួរ → pgvector HNSW Cosine Search ដោយ JOIN លើ `knowledge_items.published_version_id = chunks.version_id` (ហាមអាន Draft!)។", formula: "WHERE ki.status = 'published' AND ki.published_version_id = c.version_id", outputPreview: "Top-20 vector candidates" },
+    { id: "q3", title: "8–9: Optional Hybrid Search & Cross-Encoder Rerank", explanation: "បញ្ចូល PostgreSQL Full-Text Search (`tsvector`) តាម RRF និងបើ Enable Optional Cross-Encoder នឹង Rerank Top-20 មក Top-5 ដោយពិនិត្យ Similarity Threshold។", outputPreview: "Top-5 chunks (max_score = 0.86)" },
+    { id: "q4", title: "10–13: Context → LLM → Citation Check → Answer/Fallback", explanation: "ប្រសិនបើគ្មាន Chunk លើស Threshold ប្រព័ន្ធកត់ត្រា `knowledge_gaps` និងត្រឡប់ Fallback។ បើមាន Context គ្រប់គ្រាន់ LangChain ហៅ OpenRouter ហើយ Citation Validator ផ្ទៀងផ្ទាត់ `[chunk_id]` មុនត្រឡប់ចម្លើយ។", outputPreview: "Grounded answer + valid citations + Langfuse trace" },
+  ]}
+/>
+
+សាកល្បងដំណើរការ Retrieval Trace និងប្តូរ Metric Comparison ខាងក្រោម៖
+
+<RAGPipelineExplorer />
+
+<VectorSearchPlayground />
+
+---
+
+## 6. Section F: Database Architecture (12 Tables & pgvector SQL)
+
+ចុចលើ Table នីមួយៗក្នុង **ER Diagram** ខាងក្រោមដើម្បីស្វែងយល់ពី Foreign Keys, Vector Indexing និង Versioning៖
+
+<DatabaseERDiagram />
+
+### Practical PostgreSQL + pgvector DDL & Query Examples
+
+```sql
+-- 1. Enable pgvector extension (managed via Alembic migration)
+CREATE EXTENSION IF NOT EXISTS vector;
+
+-- 2. Chunks table holding both dense pgvector and lexical tsvector
+CREATE TABLE chunks (
+    id UUID PRIMARY KEY,
+    version_id UUID NOT NULL REFERENCES knowledge_versions(id) ON DELETE CASCADE,
+    chunk_index INT NOT NULL,
+    content TEXT NOT NULL,
+    embedding vector(1024) NOT NULL,
+    search_tsv tsvector GENERATED ALWAYS AS (to_tsvector('simple', content)) STORED,
+    metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 3. HNSW index for fast cosine distance (<=>) and GIN index for Full-Text Search
+CREATE INDEX idx_chunks_embedding_hnsw
+    ON chunks USING hnsw (embedding vector_cosine_ops)
+    WITH (m = 16, ef_construction = 64);
+
+CREATE INDEX idx_chunks_search_tsv ON chunks USING gin (search_tsv);
+CREATE INDEX idx_chunks_version_id ON chunks (version_id);
+
+-- 4. Production Query: STRICTLY retrieve from published_version_id only!
+SELECT
+    c.id AS chunk_id,
+    ki.id AS knowledge_item_id,
+    c.content,
+    c.metadata,
+    1 - (c.embedding <=> :query_embedding::vector) AS cosine_similarity
+FROM chunks c
+JOIN knowledge_versions kv ON kv.id = c.version_id
+JOIN knowledge_items ki ON ki.published_version_id = kv.id
+WHERE ki.status = 'published'
+  AND (:category_slug IS NULL OR ki.category_id = (SELECT id FROM categories WHERE slug = :category_slug))
+ORDER BY c.embedding <=> :query_embedding::vector
+LIMIT 10;
+```
+
+### Mathematical Explanation (Cosine Distance & Hybrid RRF)
+
+ក្នុង `pgvector`, Operator `<=>` គណនា **Cosine Distance** ($1 - \cos\theta$) ដែលត្រូវបម្លែងមកជា Similarity Score:
+
+$$
+\text{sim}(\mathbf{q}, \mathbf{c}) = 1 - (\mathbf{q} \mathbin{\langle=\rangle} \mathbf{c}) = \frac{\mathbf{q} \cdot \mathbf{c}}{\|\mathbf{q}\|_2 \|\mathbf{c}\|_2}
+$$
+
+នៅពេលផ្សំ **pgvector Dense Search** ($r_{\text{vec}}$) និង **PostgreSQL Full-Text Search** ($r_{\text{fts}}$) ដោយ Reciprocal Rank Fusion ($k = 60$):
+
+$$
+\text{RRF}(c) = \frac{1}{k + r_{\text{vec}}(c)} + \frac{1}{k + r_{\text{fts}}(c)}
+$$
+
+---
+
+## 7. Section G: Reliability, Production Engineering & LLM Architecture Decision
+
+### ១. Important LLM Architecture Decision: Deterministic RAG vs Agentic RAG (`create_agent`)
+
+| Aspect | Deterministic FAQ RAG (Direct LLM Invocation) | Agentic RAG (`create_agent`) |
+|---|---|---|
+| **Control Flow** | តម្រូវឱ្យ Retrieve ១០០% រាល់សំណួរ (`Retrieve -> Filter Published -> Validate -> Generate`) | LLM ជាអ្នកសម្រេចចិត្តថាហៅ Tool ឬអត់ និងរត់ Loop ប៉ុន្មានជំហាន |
+| **Policy Enforcement** | **Strict**: មិនអាចរំលង Published-only filter ឬឆ្លើយពី Parametric memory បានទេ | Agent អាចសម្រេចចិត្តមិនហៅ Retrieval Tool លើសំណួរងាយៗ |
+| **Latency & Cost** | Predictable (1 LLM call + 1 DB query) | Variable (2–6+ LLM calls, យឺតជាង និងថ្លៃជាង) |
+| **Best Use Case** | **Enterprise FAQ, HR/Legal Policy, Compliance Chatbots** | Multi-hop research, SQL + API orchestration, dynamic planning |
+
+<Callout type="warn" title="គោលការណ៍ស្ថាបត្យកម្មសំខាន់">
+  កុំបង្ខំប្រើ Autonomous Agent (`create_agent`) សម្រាប់ប្រព័ន្ធ Enterprise FAQ ធម្មតា។ សម្រាប់ FAQ ដែលទាមទារភាពជាក់លាក់ គោរពកំណែ Published និងតម្លៃទាប **Deterministic RAG Pipeline** ជាមួយ Direct LLM Invocation គឺសាមញ្ញ លឿន និងសុវត្ថិភាពជាង។
+</Callout>
+
+### ២. Production Reliability Checklist (12 Controls & Trade-offs)
+
+1. **Error Handling & Retry Mechanisms**: Celery tasks ប្រើ exponential backoff (`max_retries=3`) ចំពោះ transient S3/network failures; ប្រើ Circuit Breaker/timeout ចំពោះ OpenRouter API calls។
+2. **Idempotency**: រក្សា `sha256` លើ `ingestion_jobs` ដើម្បីការពារការ Upload ឯកសារដដែលច្រើនដងបង្កើត Chunks ស្ទួន។
+3. **Background Job Failures**: Task ដែលបរាជ័យក្រោយ retries ត្រូវកត់ត្រា `status='failed'` និង `error_message` ឱ្យ Admin មើល និង Retry ដោយដៃ។
+4. **Document Versioning & Emergency Unpublishing**: ការកែប្រែឯកសារបង្កើត `knowledge_versions` ថ្មីជា `draft`។ បើរកឃើញកំហុសធ្ងន់ធ្ងរលើ Production គ្រាន់តែកំណត់ `published_version_id = NULL` (ឬ Point ទៅ `v_prev`) + Audit Log → **Instant Rollback ដោយមិនបាច់ Re-embed**!
+5. **Access Control (RBAC)**: Public users អាច Query តែ Chunks ដែល `published`; Reviewer/Admin role ផ្ទៀងផ្ទាត់តាម Server-side JWT/Session ប៉ុណ្ណោះ។
+6. **Prompt Injection Protection**: ដាក់ Retrieved chunks ក្នុង XML tags (`<context>`) ដោយប្រាប់ System prompt ឱ្យចាត់ទុក Context ជា Untrusted Data មិនមែន Instructions។
+7. **Citation Validation**: Regex/Parser ផ្ទៀងផ្ទាត់ថារាល់ `[chunk_id]` ក្នុងចម្លើយ LLM ពិតជាស្ថិតក្នុង `retrieved_chunk_ids` ដែលបានផ្ញើទៅ Prompt (ការពារ Fabricated Citations)។
+8. **Rate Limiting**: Redis sliding-window rate limiter តាម IP/Session ID ការពារ LLM Token abuse។
+9. **Observability (Langfuse)**: ភ្ជាប់ `trace_id` ជាមួយ Latency breakdown, Retrieval scores, Token counts និង User feedback។
+10. **Performance Optimization**: Keep Sentence Transformers warm in memory (`lifespan`), use HNSW index, និង Cache identical normalized FAQ queries ជាមួយ Short TTL (Invalidate on Publish/Unpublish)។
+
+---
+
+## 8. ឧទាហរណ៍ Python ដំណើរការបាន (Deterministic FAQ RAG + Citation Validator)
+
+ស្គ្រីបខាងក្រោម (Python 3.10+ Stdlib) បង្ហាញយន្តការស្នូលនៃ Deterministic FAQ RAG៖ **Published-only filtering**, **Threshold Abstention**, **Knowledge Gap Logging** និង **Citation Validation**៖
+
+```python
+import re
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Set
+
+
+@dataclass(frozen=True)
+class ChunkRow:
+    chunk_id: str
+    item_id: str
+    version_status: str  # "draft" | "published" | "retired"
+    is_active_published: bool
+    content: str
+    similarity: float
+
+
+def retrieve_published_chunks(
+    rows: List[ChunkRow], min_similarity: float = 0.72, top_k: int = 3
+) -> List[ChunkRow]:
+    eligible = [
+        r for r in rows
+        if r.version_status == "published" and r.is_active_published and r.similarity >= min_similarity
+    ]
+    eligible.sort(key=lambda r: r.similarity, reverse=True)
+    return eligible[:top_k]
+
+
+def validate_citations(answer: str, allowed_ids: Set[str]) -> bool:
+    cited = set(re.findall(r"\[([a-zA-Z0-9_-]+)\]", answer))
+    if not cited:
+        return False
+    return cited.issubset(allowed_ids)
+
+
+def handle_faq_query(question: str, db_rows: List[ChunkRow]) -> Dict[str, object]:
+    chunks = retrieve_published_chunks(db_rows)
+    if not chunks:
+        # Log into knowledge_gaps table for admin follow-up
+        return {
+            "status": "fallback",
+            "answer": "សុំទោស មិនទាន់មានព័ត៌មានផ្លូវការសម្រាប់សំណួរនេះទេ។",
+            "log_knowledge_gap": question,
+            "citations": [],
+        }
+
+    # Simulated deterministic LLM output referencing retrieved chunk_ids
+    top = chunks[0]
+    draft_answer = f"យោងតាមគោលការណ៍ផ្លូវការ៖ {top.content} [{top.chunk_id}]"
+    allowed = {c.chunk_id for c in chunks}
+
+    if not validate_citations(draft_answer, allowed):
+        return {"status": "abstained", "answer": "Citation validation failed.", "citations": []}
+
+    return {"status": "grounded", "answer": draft_answer, "citations": sorted(allowed)}
+
+
+if __name__ == "__main__":
+    sample_db = [
+        ChunkRow("chk_draft_9", "item_1", "published", False, "UNAPPROVED 30-day policy", 0.95),
+        ChunkRow("chk_pub_2", "item_1", "published", True, "Annual leave is 18 paid days per year.", 0.89),
+    ]
+    print("Known FAQ:", handle_faq_query("How many annual leave days?", sample_db))
+    print("Unknown FAQ:", handle_faq_query("What is the Mars office address?", []))
+```
+
+**លទ្ធផលរំពឹងទុក (Expected Output)**:
+
+```text
+Known FAQ: {'status': 'grounded', 'answer': 'យោងតាមគោលការណ៍ផ្លូវការ៖ Annual leave is 18 paid days per year. [chk_pub_2]', 'citations': ['chk_pub_2']}
+Unknown FAQ: {'status': 'fallback', 'answer': 'សុំទោស មិនទាន់មានព័ត៌មានផ្លូវការសម្រាប់សំណួរនេះទេ។', 'log_knowledge_gap': 'What is the Mars office address?', 'citations': []}
+```
+
+### ការអនុវត្តជាមួយ Primary Stack (LangChain + OpenRouter + Langfuse)
+
+```python
+from langchain_openai import ChatOpenAI
+from langchain_core.messages import SystemMessage, HumanMessage
+
+llm = ChatOpenAI(
+    model="openai/gpt-4o-mini",
+    base_url="https://openrouter.ai/api/v1",
+    api_key=settings.OPENROUTER_API_KEY,
+    temperature=0.0,  # Deterministic FAQ responses
+    timeout=15.0,
+)
+
+# Direct invocation (no autonomous agent loop needed for FAQ)
+response = llm.invoke(
+    [
+        SystemMessage(content="Answer ONLY from <context>. Cite [chunk_id]. If missing, say you do not know."),
+        HumanMessage(content=f"<context>\n{packed_context}\n</context>\nQuestion: {question}"),
+    ],
+    config={"callbacks": [langfuse_handler]},
+)
+```
+
+---
+
+## 9. លំហាត់អនុវត្តផ្ទាល់ (Hands-on Exercises)
+
+1. **Emergency Unpublish Design**: សរសេរ SQL Transaction ដើម្បីដកកំណែខុសចេញពី Production ភ្លាមៗ (`published_version_id = NULL` ឬត្រឡប់ទៅ `v_prev`) និងកត់ត្រាចូល `audit_logs` ក្នុង Transaction តែមួយ។
+2. **Draft Leak Prevention**: ប្រសិនបើ Admin Upload កំណែ `v2` (draft) នៃឯកសារ `item_1` ខណៈ `v1` កំពុង Published តើ Query SQL ត្រូវ Join យ៉ាងដូចម្តេចដើម្បីកុំឱ្យ `v2` ចូលក្នុងលទ្ធផល?
+3. **Architecture Choice**: ក្រុមហ៊ុនមាន FAQ ៥,០០០ ទំព័រ។ តើគួរប្រើ `create_agent` ឬ Deterministic RAG Pipeline? ពន្យល់ពីផលប៉ះពាល់លើ Latency និង Policy Compliance។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    **១. Emergency Unpublish Transaction:**
+    ```sql
+    BEGIN;
+    UPDATE knowledge_items
+    SET published_version_id = NULL, status = 'draft'
+    WHERE id = :item_id;
+
+    INSERT INTO audit_logs (id, actor_id, action, target_id, diff)
+    VALUES (gen_random_uuid(), :admin_id, 'EMERGENCY_UNPUBLISH', :item_id, '{"reason": "incorrect policy"}'::jsonb);
+    COMMIT;
+    ```
+
+    **២. Draft Leak Prevention:**
+    Join លើ `ki.published_version_id = c.version_id` ជំនួស `kv.knowledge_item_id = ki.id`។ ដោយសារ `published_version_id` នៅចង្អុលទៅ `v1` នោះ `chunks` របស់ `v2` នឹងមិនអាចត្រូវបាន Query ឡើយ។
+
+    **៣. Deterministic Pipeline vs `create_agent`:**
+    ប្រើ **Deterministic RAG Pipeline** ព្រោះរាល់សំណួរ FAQ ត្រូវតែឆ្លងកាត់ Mandatory Published Retrieval, Strict Citation Check និង Knowledge Gap Logging ក្នុង Latency ថេរ ($\approx 1\text{–}2\text{s}$)។
+  </Accordion>
+</Accordions>
+
+---
+
+## 10. សំណួរវាយតម្លៃ និងសំណួរសម្ភាសន៍ (Quiz & Interview Questions)
+
+<InteractiveQuiz
+  lessonId="10-production-rag/end-to-end-rag-system-architecture"
+  questions={[
+    {
+      id: "q1",
+      prompt: "ហេតុអ្វី Document Parsing (Docling) និង Embedding Generation ត្រូវដាក់ក្នុង Celery + Redis Worker ជំនួសការរត់ក្នុង FastAPI Request?",
+      options: [
+        "FastAPI មិនអាចហៅ Python libraries បានទេ",
+        "Parsing និង Embedding ឯកសារធំចំណាយពេលយូរ អាចបណ្តាលឱ្យ HTTP Timeout និង Block API Workers",
+        "Celery រក្សាទុក Vectors ជំនួស PostgreSQL",
+        "Redis អាចបកប្រែភាសាខ្មែរបានដោយស្វ័យប្រវត្តិ"
+      ],
+      correctIndex: 1,
+      explanation: "ការបំបែក Heavy Ingestion ទៅ Celery + Redis ធានាថា FastAPI ត្រឡប់ 202 Accepted ភ្លាមៗ និងរក្សា Query API ឱ្យលឿន និង Stable។"
+    },
+    {
+      id: "q2",
+      prompt: "ក្នុង Database Schema តើ Field ណាដែលធានាថាការ Emergency Unpublish អាចកើតឡើងភ្លាមៗដោយមិនបាច់លុប Chunks?",
+      options: [
+        "chunks.embedding",
+        "knowledge_items.published_version_id",
+        "feedback.rating",
+        "ingestion_jobs.celery_task_id"
+      ],
+      correctIndex: 1,
+      explanation: "Retrieval Query តម្រូវឱ្យ JOIN លើ `knowledge_items.published_version_id = chunks.version_id`។ ការកំណត់វាទៅ NULL ឬ Version ចាស់បញ្ឈប់កំណែខុសភ្លាមៗ។"
+    },
+    {
+      id: "q3",
+      prompt: "សម្រាប់ Enterprise FAQ Chatbot ដែលត្រូវគោរពគោលការណ៍ផ្លូវការ ១០០% តើពេលណាអ្នកគួរជ្រើស Deterministic RAG ជាជាង `create_agent`?",
+      options: [
+        "ជាទូទៅជានិច្ច សម្រាប់ FAQ — ព្រោះវាធានា Mandatory Retrieval, Predictable Latency និង No Bypass",
+        "មិនគួរប្រើ Deterministic RAG ទេ ព្រោះគ្រប់ប្រព័ន្ធ RAG ត្រូវតែមាន Autonomous Agent",
+        "តែនៅពេលប្រើ SQLite ប៉ុណ្ណោះ",
+        "តែនៅពេលគ្មាន Vector Database"
+      ],
+      correctIndex: 0,
+      explanation: "Deterministic RAG ធានាថាគ្មានសំណួរណារំលង Published Knowledge Filter ឡើយ ខណៈ `create_agent` បន្ថែម Latency, Cost និង Non-determinism ដែលមិនចាំបាច់សម្រាប់ FAQ។"
+    }
+  ]}
+/>
+
+### សំណួរសម្ភាសន៍វិស្វករ (Technical Interview Questions)
+
+<Accordions>
+  <Accordion title="១. ហេតុអ្វីប្រព័ន្ធនេះប្រើ PostgreSQL + pgvector ជំនួសការរត់ PostgreSQL បូក Dedicated Vector DB ដាច់ដោយឡែក?">
+    ការរក្សា Relational tables (`knowledge_items`, `knowledge_versions`, `audit_logs`) និង `chunks` (`vector(1024)` + `tsvector`) ក្នុង PostgreSQL តែមួយផ្តល់ **ACID Consistency**, Single-Query Joins លើ `published_version_id` និង Full-Text Hybrid Search ដោយគ្មាន Sync Drift ឬ Dual-Write failures។
+  </Accordion>
+  <Accordion title="២. តើ `knowledge_gaps` table ជួយអ្វីខ្លះដល់ Product & Engineering Teams?">
+    រាល់ពេល Retrieval រកមិនឃើញ Chunk ដែលមាន Similarity គ្រប់គ្រាន់ ប្រព័ន្ធ Fallback ដោយសុវត្ថិភាព និងកត់ត្រាសំណួរនោះចូល `knowledge_gaps` ដើម្បីឱ្យ Content Team ដឹងច្បាស់ថាឯកសារអ្វីខ្លះខ្វះខាត ហើយបង្កើត FAQ ថ្មីផ្អែកលើតម្រូវការពិតរបស់អ្នកប្រើ។
+  </Accordion>
+</Accordions>
+
+---
+
+## 11. សេចក្តីសង្ខេប (Summary)
+
+- **Modular Monolith + Celery/Redis** ផ្តល់ភាពសាមញ្ញក្នុងការ Deploy, ACID Transactions និងការ Scale API ដាច់ពី Heavy Ingestion Workers។
+- **PostgreSQL + pgvector** គ្រប់គ្រងទាំង 12 Relational Tables, HNSW Vector Search និង Full-Text Search ក្នុង Engine តែមួយ ជាមួយ `published_version_id` សម្រាប់ Safe Publishing & Instant Rollback។
+- **Deterministic RAG Pipeline** (Direct LangChain + OpenRouter invocation + Citation Validation) គឺជាជម្រើសប្រសើរបំផុតសម្រាប់ Enterprise FAQ ដោយទុក `create_agent` សម្រាប់ Multi-tool agentic workflows។
+- បន្តទៅមេរៀនដៃគូ៖ [Enterprise RAG Project Structure & Implementation Blueprint](/docs/11-enterprise-capstone/enterprise-rag-project-structure)។

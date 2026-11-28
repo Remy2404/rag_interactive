@@ -24,9 +24,9 @@ describe("curriculum structure", () => {
     });
   });
 
-  it("has unique lesson IDs/slugs and every module index + complete 11-section lesson MDX exists on disk", () => {
+  it("has unique lesson IDs/slugs and every module index + complete lesson MDX exists on disk", () => {
     const lessons = getAllLessons();
-    assert.equal(lessons.length, 48);
+    assert.equal(lessons.length, 50);
     const ids = new Set(lessons.map((l) => l.id));
     const slugs = new Set(lessons.map((l) => l.slug));
     assert.equal(ids.size, lessons.length);
@@ -61,16 +61,16 @@ describe("curriculum structure", () => {
         `${lesson.slug} is missing <InteractiveQuiz>`
       );
       assert.ok(
-        content.includes("## 11."),
-        `${lesson.slug} is missing Section 11 Summary`
+        content.includes("សេចក្តីសង្ខេប (Summary)"),
+        `${lesson.slug} is missing Summary section`
       );
     }
   });
 
-  it("marks all 48 lessons Implemented and keeps Planned lessons from counting as Completed", () => {
+  it("marks all 50 lessons Implemented and keeps Planned lessons from counting as Completed", () => {
     const lessons = getAllLessons();
     const implemented = lessons.filter((l) => l.status === "Implemented");
-    assert.equal(implemented.length, 48);
+    assert.equal(implemented.length, 50);
 
     const syntheticPlanned: CurriculumLesson = {
       id: "synthetic/planned-lesson",
@@ -90,15 +90,20 @@ describe("curriculum structure", () => {
 
     const summary = computeCourseProgress(completedSet);
     assert.equal(summary.totalModules, 12);
-    assert.equal(summary.implementedLessons, 48);
+    assert.equal(summary.implementedLessons, 50);
     assert.equal(summary.plannedLessons, 0);
     assert.equal(summary.userCompletedLessons, 1);
   });
 
-  it("resolves lessons cleanly from sidebar URLs", () => {
-    const found = findLessonByUrl("/docs/07-advanced-rag/query-rewriting-and-hyde");
-    assert.ok(found);
-    assert.equal(found.status, "Implemented");
+  it("resolves existing and new architecture/blueprint lessons cleanly from sidebar URLs", () => {
+    const arch = findLessonByUrl("/docs/10-production-rag/end-to-end-rag-system-architecture");
+    assert.ok(arch);
+    assert.equal(arch.status, "Implemented");
+
+    const blueprint = findLessonByUrl("/docs/11-enterprise-capstone/enterprise-rag-project-structure");
+    assert.ok(blueprint);
+    assert.equal(blueprint.status, "Implemented");
+
     assert.equal(findLessonByUrl("/docs/non-existent/page"), undefined);
   });
 });

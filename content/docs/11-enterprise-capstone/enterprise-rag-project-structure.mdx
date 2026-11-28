@@ -1,0 +1,541 @@
+---
+title: "Enterprise RAG Project Structure & Implementation Blueprint"
+description: "រចនាសម្ព័ន្ធ Monorepo, Backend Layered Architecture (FastAPI), Frontend (Next.js), API Contracts, Docker Compose និងផែនទីអនុវត្ត Capstone ពេញលេញ"
+---
+
+<LessonProgress
+  lessonId="11-enterprise-capstone/enterprise-rag-project-structure"
+  lessonTitle="Module 11 · Lesson 5: Enterprise RAG Project Structure & Implementation Blueprint"
+/>
+
+## 1. គោលបំណងសិក្សា (Learning Objectives)
+
+បន្ទាប់ពីបញ្ចប់មេរៀននេះ អ្នកនឹងអាច៖
+
+- រៀបចំ **Monorepo (`enterprise-faq-rag/`)** ដែលបំបែក **Next.js Frontend (`apps/web`)**, **FastAPI Modular Monolith (`apps/api`)** និង **Infrastructure (`infrastructure/`)** យ៉ាងមានរបៀប។
+- អនុវត្ត **Dependency Direction** (`Controller/Router → Service → Repository → Database`) ដោយគ្មាន Layer Leakage ឬ Circular Dependencies។
+- សរសេរកូដជាក់ស្តែងសម្រាប់ **FastAPI Routers**, **Pydantic v2 Schemas**, **SQLAlchemy + pgvector Models**, **Repository/Service Classes**, **Alembic Migrations** និង **Celery Tasks**។
+- រចនា **REST API Endpoints**, **Next.js Public Chat + Admin Dashboard + Embeddable Widget** និង **Docker Compose Stack** ពី Repository ទទេរហូតដល់ប្រព័ន្ធដំណើរការពេញលេញ។
+
+<Callout type="info" title="តំណភ្ជាប់ទៅ Module 10 (System Architecture)">
+  មេរៀននេះបម្លែងប្លង់ស្ថាបត្យកម្មពី [End-to-End RAG System Architecture](/docs/10-production-rag/end-to-end-rag-system-architecture) ទៅជារចនាសម្ព័ន្ធកូដ និងឯកសារជាក់ស្តែងសម្រាប់ [Enterprise RAG Capstone](/docs/11-enterprise-capstone/capstone-architecture-and-spec)។
+</Callout>
+
+---
+
+## 2. Section A: Monorepo Architecture & Layer Boundaries
+
+### ១. ហេតុអ្វីប្រើ Monorepo + Modular Monolith?
+
+នៅពេលសាងសង់ Enterprise FAQ RAG System មាន Frontend (Next.js), Backend API (FastAPI), Async Worker (Celery) និង Infrastructure (Docker + Postgres Init):
+- **Single Source of Truth**: Frontend `types/` និង Backend `schemas/` អាចផ្ទៀងផ្ទាត់ទន្ទឹមគ្នាក្នុង Pull Request តែមួយ ការពារ Breaking API Drift។
+- **Atomic Releases**: ការផ្លាស់ប្តូរ Endpoint ឬ Migration ចេញទៅជាមួយគ្នាដោយមិនចាំបាច់ Synchronize Cross-Repo Versions។
+- **Modular Monolith inside `apps/api`**: ជំនួសការដាក់ Logic ទាំងអស់ក្នុង Route handlers យើងបំបែក `services/` ជា ៦ ផ្នែក (`ingestion`, `retrieval`, `generation`, `publishing`, `evaluation`, `analytics`) ដែលមាន Dependency Direction តែមួយទិសដៅ៖
+
+`API Router (HTTP) → Service (Business Rules) → Repository (SQL/pgvector) → Database`
+
+<StepDiagram
+  title="Strict Layer Dependency Direction"
+  objective="បង្ហាញការហូរទិន្នន័យពី HTTP Router ទៅ Database ដោយមិនឱ្យ Repository ហៅ Service ឬ UI ហៅ DB ដោយផ្ទាល់។"
+  origin="exact-math"
+  nodes={[
+    { id: "router", label: "1. FastAPI Router", sublabel: "app/api/ + schemas/", x: 16, y: 80, role: "query" },
+    { id: "service", label: "2. Service Layer", sublabel: "app/services/*", x: 204, y: 80, role: "process" },
+    { id: "repo", label: "3. Repository", sublabel: "app/repositories/*", x: 392, y: 80, role: "data" },
+    { id: "db", label: "4. PostgreSQL", sublabel: "pgvector + FTS", x: 580, y: 80, role: "output" },
+  ]}
+  edges={[
+    { id: "e1", from: "router", to: "service", label: "DTO + user" },
+    { id: "e2", from: "service", to: "repo", label: "domain params" },
+    { id: "e3", from: "repo", to: "db", label: "SQLAlchemy" },
+  ]}
+  steps={[
+    {
+      id: "l1",
+      title: "Router (Controller) Layer",
+      explanation: "ផ្ទៀងផ្ទាត់ HTTP Payload តាម Pydantic Schemas, ទាញ Current User ពី JWT/Session (Depends), រួចបញ្ជូនទៅ Service។ ហាមសរសេរ SQL ឬ Business Rules ក្នុង Router!",
+      activeNodeIds: ["router"],
+      activeEdgeIds: [],
+      formula: "POST /api/v1/chat -> ChatRequest -> ChatService.answer()",
+    },
+    {
+      id: "l2",
+      title: "Service Layer (Orchestration)",
+      explanation: "អនុវត្ត Business Logic: ហៅ RetrievalService ទាញ Chunks, ហៅ GenerationService បង្កើតចម្លើយ, ផ្ទៀងផ្ទាត់ Citations និងកត់ត្រា Knowledge Gap បើគ្មានលទ្ធផល។",
+      activeNodeIds: ["router", "service"],
+      activeEdgeIds: ["e1"],
+      formula: "chunks = retrieval.search_published(q_vec); validate_citations(ans)",
+    },
+    {
+      id: "l3",
+      title: "Repository Layer (Data Access Only)",
+      explanation: "អនុវត្ត SQLAlchemy + pgvector queries តែប៉ុណ្ណោះ (Select, Insert, Update)។ Repository មិនស្គាល់ HTTP Status Codes ឬ OpenRouter Prompts ឡើយ។",
+      activeNodeIds: ["service", "repo"],
+      activeEdgeIds: ["e2"],
+      formula: "session.execute(select(Chunk).join(KnowledgeItem)...)",
+    },
+    {
+      id: "l4",
+      title: "Database & Transactions",
+      explanation: "ប្រតិបត្តិការសរសេរទៅច្រើន Table (ឧ. Publishing version + Audit Log) ត្រូវរុំក្នុង Single DB Transaction ដើម្បី Rollback ទាំងស្រុងបើមានកំហុស។",
+      activeNodeIds: ["repo", "db"],
+      activeEdgeIds: ["e3"],
+      formula: "COMMIT / ROLLBACK ACID Transaction",
+    },
+  ]}
+/>
+
+---
+
+## 3. Section B: Complete Project Structure (`enterprise-faq-rag/`)
+
+ចុចពង្រីក ឬចុចលើ Folder/File នីមួយៗក្នុង Explorer ខាងក្រោមដើម្បីអានតួនាទីពិតប្រាកដរបស់វា៖
+
+<ProjectTreeExplorer />
+
+### តារាងសង្ខេបទំនួលខុសត្រូវ (Directory Responsibility Matrix)
+
+| Path | Responsibility | Forbidden |
+|---|---|---|
+| `apps/web/src/app/` | Next.js App Router pages (Public Chat, Admin, Widget) | Direct SQL queries or secret API keys |
+| `apps/api/app/api/` | FastAPI routers, dependency injection & HTTP status mapping | Raw SQL or LLM prompt strings |
+| `apps/api/app/services/` | Domain workflows (`ingestion`, `retrieval`, `generation`, `publishing`, `evaluation`, `analytics`) | Returning FastAPI `Response` objects |
+| `apps/api/app/repositories/` | SQLAlchemy & `pgvector` database queries only | Calling external LLMs or Celery tasks |
+| `apps/api/app/integrations/` | Adapters wrapping OpenRouter, SentenceTransformers, Docling, S3, Langfuse | Business logic or HTTP routing |
+| `apps/api/app/workers/` | Celery worker entrypoint & async ingestion tasks | Synchronous web request handling |
+
+---
+
+## 4. Section C: Backend Architecture (FastAPI + SQLAlchemy + Alembic + Celery)
+
+ខាងក្រោមនេះជាគំរូកូដផលិតកម្មដែលបង្ហាញលំហូរ **Router → Schema → Model → Repository → Service → Celery Worker → Alembic**:
+
+### ១. Domain Exception & Pydantic Schemas (`core/exceptions.py`, `schemas/chat.py`)
+
+```python
+# apps/api/app/core/exceptions.py
+class DomainError(Exception):
+    def __init__(self, message: str, status_code: int = 400) -> None:
+        self.message = message
+        self.status_code = status_code
+        super().__init__(message)
+
+
+class ResourceNotFoundError(DomainError):
+    def __init__(self, resource: str) -> None:
+        super().__init__(f"{resource} not found.", status_code=404)
+```
+
+```python
+# apps/api/app/schemas/chat.py
+from uuid import UUID
+from pydantic import BaseModel, Field
+
+
+class ChatRequest(BaseModel):
+    session_id: UUID | None = None
+    question: str = Field(min_length=2, max_length=2000)
+    category_slug: str | None = None
+
+
+class CitationOut(BaseModel):
+    chunk_id: UUID
+    knowledge_item_id: UUID
+    title: str
+    similarity: float
+
+
+class ChatResponse(BaseModel):
+    session_id: UUID
+    message_id: UUID
+    answer: str
+    grounded: bool
+    citations: list[CitationOut]
+```
+
+### ២. SQLAlchemy 2.0 Model & Repository (`models/knowledge.py`, `repositories/chunk_repo.py`)
+
+```python
+# apps/api/app/models/knowledge.py
+import uuid
+from pgvector.sqlalchemy import Vector
+from sqlalchemy import ForeignKey, Integer, Text
+from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Chunk(Base):
+    __tablename__ = "chunks"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    version_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("knowledge_versions.id", ondelete="CASCADE"), index=True
+    )
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    embedding: Mapped[list[float]] = mapped_column(Vector(1024), nullable=False)
+    meta: Mapped[dict] = mapped_column("metadata", JSONB, default=dict)
+```
+
+```python
+# apps/api/app/repositories/chunk_repo.py
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from app.models.knowledge import Chunk, KnowledgeItem, KnowledgeVersion
+
+
+class ChunkRepository:
+    def __init__(self, db: AsyncSession) -> None:
+        self.db = db
+
+    async def search_published_vector(
+        self, query_vec: list[float], limit: int = 10, category_slug: str | None = None
+    ) -> list[tuple[Chunk, str, float]]:
+        distance = Chunk.embedding.cosine_distance(query_vec)
+        stmt = (
+            select(Chunk, KnowledgeItem.title, (1.0 - distance).label("similarity"))
+            .join(KnowledgeVersion, KnowledgeVersion.id == Chunk.version_id)
+            .join(KnowledgeItem, KnowledgeItem.published_version_id == KnowledgeVersion.id)
+            .where(KnowledgeItem.status == "published")
+            .order_by(distance)
+            .limit(limit)
+        )
+        if category_slug:
+            stmt = stmt.where(KnowledgeItem.category_slug == category_slug)
+        rows = (await self.db.execute(stmt)).all()
+        return [(row[0], row[1], float(row[2])) for row in rows]
+```
+
+### ៣. Service Layer, Dependency Injection & FastAPI Router
+
+```python
+# apps/api/app/services/generation/chat_service.py
+class ChatService:
+    def __init__(self, chunk_repo, embedder, llm_client, gap_repo) -> None:
+        self.chunk_repo = chunk_repo
+        self.embedder = embedder
+        self.llm_client = llm_client
+        self.gap_repo = gap_repo
+
+    async def answer_question(self, req: ChatRequest) -> ChatResponse:
+        q_vec = self.embedder.encode_query(req.question)
+        candidates = await self.chunk_repo.search_published_vector(
+            q_vec, limit=5, category_slug=req.category_slug
+        )
+        valid = [c for c in candidates if c[2] >= 0.70]
+        if not valid:
+            await self.gap_repo.record_gap(req.question, max_similarity=candidates[0][2] if candidates else 0.0)
+            return ChatResponse(..., answer="សុំទោស មិនទាន់មានព័ត៌មានផ្លូវការក្នុងប្រព័ន្ធទេ។", grounded=False, citations=[])
+
+        answer = await self.llm_client.generate_grounded(req.question, valid)
+        # Verify citations against retrieved chunk IDs before returning
+        return build_validated_response(answer, valid)
+```
+
+```python
+# apps/api/app/api/v1/chat.py
+from fastapi import APIRouter, Depends
+
+router = APIRouter(prefix="/api/v1/chat", tags=["Chat"])
+
+
+@router.post("", response_model=ChatResponse)
+async def post_chat(
+    payload: ChatRequest,
+    chat_service: ChatService = Depends(get_chat_service),
+) -> ChatResponse:
+    return await chat_service.answer_question(payload)
+```
+
+### ៤. Celery Background Ingestion Task (`workers/ingestion_tasks.py`) & Alembic Migration
+
+```python
+# apps/api/app/workers/ingestion_tasks.py
+from celery import Celery
+
+celery_app = Celery("enterprise_faq", broker=settings.REDIS_URL)
+
+
+@celery_app.task(bind=True, max_retries=3, default_retry_delay=15)
+def process_document_job(self, job_id: str) -> dict[str, str]:
+    try:
+        # 1. Mark job running  2. Download S3 file  3. Docling + HybridChunker
+        # 4. SentenceTransformers batch encode  5. Save draft version + chunks
+        return ingestion_service.run_job_sync(job_id)
+    except TransientStorageError as exc:
+        raise self.retry(exc=exc)
+```
+
+```python
+# apps/api/migrations/versions/0001_init_pgvector.py
+from alembic import op
+
+def upgrade() -> None:
+    op.execute("CREATE EXTENSION IF NOT EXISTS vector")
+    # Create tables + HNSW index
+    op.execute(
+        "CREATE INDEX idx_chunks_embedding_hnsw ON chunks "
+        "USING hnsw (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64)"
+    )
+```
+
+---
+
+## 5. Section D & E: Frontend Architecture & REST API Design
+
+### ១. Next.js App Router Surfaces (`apps/web/src/`)
+
+- **Public Chat (`/chat`)**: Streaming answer UI, expandable source citations linking to published FAQ versions, and thumbs-up/down feedback buttons.
+- **Embeddable Chat Widget (`/widget`)**: Lightweight standalone route embedded on external company portals via an `iframe` (isolated origin/CSS, communicating size & theme via `window.postMessage`).
+- **Admin Dashboard (`/admin/knowledge`, `/admin/gaps`, `/admin/analytics`)**:
+  - Upload PDF/DOCX and poll `GET /api/v1/jobs/{job_id}` progress.
+  - Review Draft chunks side-by-side, click **Publish** or **Emergency Unpublish**.
+  - Convert top **Knowledge Gaps** directly into new verified FAQs.
+
+### ២. Core REST API Contracts
+
+| Endpoint | Method | Purpose | Sample Payload / Response |
+|---|---|---|---|
+| `/api/v1/chat` | `POST` | Deterministic FAQ query | Req: `{ "question": "...", "session_id": "..." }` → Res: `{ "answer": "...", "grounded": true, "citations": [...] }` |
+| `/api/v1/documents/upload` | `POST` | Multipart PDF/DOCX upload | Res `202`: `{ "job_id": "uuid", "status": "queued", "sha256": "..." }` |
+| `/api/v1/jobs/{job_id}` | `GET` | Poll Celery ingestion status | Res: `{ "status": "done", "version_id": "uuid", "chunk_count": 42 }` |
+| `/api/v1/faqs` | `POST` | Create/update direct FAQ | Req: `{ "title": "...", "content": "...", "category_slug": "hr" }` |
+| `/api/v1/knowledge/{id}/publish` | `POST` | Promote approved version live | Req: `{ "version_id": "uuid" }` → Atomic swap + Audit log |
+| `/api/v1/knowledge/{id}/unpublish` | `POST` | Emergency unpublish | Sets `published_version_id = NULL` immediately |
+| `/api/v1/feedback` | `POST` | Submit message rating | Req: `{ "message_id": "uuid", "rating": -1, "reason": "outdated" }` |
+| `/api/v1/analytics/overview` | `GET` | Grounded rate, P95, feedback | Res: `{ "total_queries": 1420, "grounded_rate": 0.91, "p95_ms": 1180 }` |
+| `/api/v1/knowledge-gaps` | `GET` | Unanswered user questions | Res: `{ "items": [{ "question": "...", "count": 14, "max_similarity": 0.52 }] }` |
+
+---
+
+## 6. Section F & G: Infrastructure, Docker Compose & Implementation Roadmap
+
+### `infrastructure/docker-compose.yml`
+
+```yaml
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: enterprise_rag
+      POSTGRES_USER: rag_user
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports: ["5432:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./database/init-pgvector.sql:/docker-entrypoint-initdb.d/init.sql
+
+  redis:
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    ports: ["9000:9000", "9001:9001"]
+
+  api:
+    build:
+      context: ../apps/api
+      dockerfile: ../../infrastructure/docker/api.Dockerfile
+    env_file: ../.env
+    depends_on: [postgres, redis, minio]
+    ports: ["8000:8000"]
+
+  worker:
+    build:
+      context: ../apps/api
+      dockerfile: ../../infrastructure/docker/api.Dockerfile
+    command: celery -A app.workers.ingestion_tasks.celery_app worker --loglevel=info
+    env_file: ../.env
+    depends_on: [postgres, redis, minio]
+
+  web:
+    build:
+      context: ../apps/web
+      dockerfile: ../../infrastructure/docker/web.Dockerfile
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:8000
+    depends_on: [api]
+    ports: ["3000:3000"]
+
+volumes:
+  pgdata:
+```
+
+### Interactive Implementation Roadmap (Empty Repo → Running System)
+
+<AnimatedExplainer
+  title="៦ ដំណាក់កាលសាងសង់ Capstone ពី Repository ទទេ"
+  objective="តាមដានលំដាប់អនុវត្តដែលកាត់បន្ថយហានិភ័យ Integration Failures។"
+  origin="exact-math"
+  steps={[
+    { id: "r1", title: "1. Infrastructure & Migrations", explanation: "បង្កើត Docker Compose (Postgres+pgvector, Redis, MinIO), .env.example និងរត់ Alembic migration ដំបូងសម្រាប់ 12 tables + HNSW index។", outputPreview: "docker compose up -d postgres redis minio && alembic upgrade head" },
+    { id: "r2", title: "2. Core Repositories & Publishing", explanation: "សរសេរ SQLAlchemy models & repositories រួមទាំង `search_published_vector` និង atomic publish/unpublish transaction tests។", outputPreview: "pytest tests/repositories/ (100% pass on real pgvector)" },
+    { id: "r3", title: "3. Async Ingestion Worker", explanation: "ភ្ជាប់ S3 upload, Redis/Celery worker, Docling parser, HybridChunker និង Sentence Transformers embedding generation។", outputPreview: "Upload PDF -> Job done -> Draft version visible in DB" },
+    { id: "r4", title: "4. Deterministic Chat & Citations", explanation: "អនុវត្ត Retrieval (Vector + FTS), LangChain + OpenRouter invocation, Citation Validator និង Knowledge Gap logging។", outputPreview: "POST /api/v1/chat -> grounded answer with verified [chunk_id]" },
+    { id: "r5", title: "5. Next.js UI & Embeddable Widget", explanation: "សាងសង់ Public Chat, Admin Knowledge Review/Publish Dashboard, Knowledge Gaps view និង `/widget` iframe route។", outputPreview: "http://localhost:3000/chat & /admin/knowledge live" },
+    { id: "r6", title: "6. Ragas Eval & Langfuse Tracing", explanation: "ដំណើរការ Ragas golden benchmark (`faithfulness >= 0.90`), បើក Langfuse traces និងពិនិត្យ Production Readiness Checklist។", outputPreview: "ragas eval passed · Ready for production deploy" },
+  ]}
+/>
+
+### Runnable Python Contract Verification (Controller → Service → Repository)
+
+```python
+from dataclasses import dataclass
+from typing import Dict, List
+
+
+@dataclass
+class FakeChunkRepo:
+    published_rows: List[Dict[str, object]]
+
+    def fetch_published(self, query: str) -> List[Dict[str, object]]:
+        return [r for r in self.published_rows if r["published"] and r["sim"] >= 0.70]
+
+
+class FAQService:
+    def __init__(self, repo: FakeChunkRepo) -> None:
+        self.repo = repo
+
+    def ask(self, question: str) -> Dict[str, object]:
+        if len(question.strip()) < 2:
+            raise ValueError("Question too short")
+        hits = self.repo.fetch_published(question)
+        if not hits:
+            return {"grounded": False, "answer": "No published FAQ found."}
+        return {"grounded": True, "answer": hits[0]["text"], "citation": hits[0]["id"]}
+
+
+def api_controller(payload: Dict[str, str], service: FAQService) -> Dict[str, object]:
+    try:
+        return {"status": 200, "body": service.ask(payload.get("question", ""))}
+    except ValueError as err:
+        return {"status": 422, "body": {"error": str(err)}}
+
+
+if __name__ == "__main__":
+    repo = FakeChunkRepo([{"id": "c_10", "published": True, "sim": 0.88, "text": "Refund within 14 days."}])
+    svc = FAQService(repo)
+    print(api_controller({"question": "Refund policy?"}, svc))
+    print(api_controller({"question": " "}, svc))
+```
+
+**លទ្ធផលរំពឹងទុក (Expected Output)**:
+
+```text
+{'status': 200, 'body': {'grounded': True, 'answer': 'Refund within 14 days.', 'citation': 'c_10'}}
+{'status': 422, 'body': {'error': 'Question too short'}}
+```
+
+### Mathematical Complexity & Common Mistakes
+
+- **Latency Budget**: សម្រាប់ Deterministic FAQ query ($N_{\text{chunks}} = 100{,}000$, HNSW search + Postgres FTS + LLM):
+
+$$
+T_{\text{e2e}} = T_{\text{embed}} + T_{\text{pgvector+FTS}} + T_{\text{rerank (opt)}} + T_{\text{TTFT}}
+$$
+
+- **Common Mistakes**:
+  1. ដាក់ `db.execute(...)` ផ្ទាល់ក្នុង FastAPI router → ពិបាក Mock/Test និងបំពាន Layer Boundaries។
+  2. មិនដាក់ **SHA-256 Idempotency Check** លើ Ingestion → Admin ចុច Upload ២ ដងបង្កើត Chunks ស្ទួនគ្នា ធ្វើឱ្យ Top-K retrieval បាត់បង់ Diversity។
+  3. ទុក `ALLOW_ORIGINS=["*"]` លើ Admin endpoints ឬមិនបំបែក Widget CORS ចេញពី Admin RBAC។
+
+---
+
+## 7. លំហាត់អនុវត្តផ្ទាល់ (Hands-on Exercises)
+
+1. **Repository Isolation**: សរសេរ Method `publish_version(item_id, version_id, actor_id)` ក្នុង `PublishingService` ដែលធ្វើ Atomic Update លើ `knowledge_items` និង Insert `audit_logs` ក្នុង Transaction តែមួយ។
+2. **API Error Mapping**: បន្ថែម FastAPI `@app.exception_handler(DomainError)` ដើម្បីបម្លែង `ResourceNotFoundError` ទៅជា HTTP `404` JSON ស្អាតដោយមិនលេច Stack Trace។
+3. **Widget Security**: រចនា Security Header (`Content-Security-Policy: frame-ancestors`) សម្រាប់ `/widget` route ដើម្បីអនុញ្ញាតឱ្យ Embed តែលើ Domain របស់អតិថិជនដែលបានអនុញ្ញាត។
+
+<Accordions>
+  <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
+    **១. Atomic Publishing Service:**
+    ```python
+    async with db.begin():
+        await knowledge_repo.set_published_version(item_id, version_id)
+        await audit_repo.log_event(actor_id, "PUBLISH_VERSION", item_id, {"version_id": str(version_id)})
+    ```
+
+    **២. FastAPI Domain Exception Handler:**
+    ```python
+    @app.exception_handler(DomainError)
+    async def domain_error_handler(_request: Request, exc: DomainError):
+        return JSONResponse(status_code=exc.status_code, content={"error": exc.message})
+    ```
+
+    **៣. Widget CSP:**
+    កំណត់ Response header `Content-Security-Policy: frame-ancestors 'self' https://portal.company.com;` នៅលើ Route `/widget` ក្នុង `next.config.ts` ឬ Middleware។
+  </Accordion>
+</Accordions>
+
+---
+
+## 8. សំណួរវាយតម្លៃ និងសំណួរសម្ភាសន៍ (Quiz & Interview Questions)
+
+<InteractiveQuiz
+  lessonId="11-enterprise-capstone/enterprise-rag-project-structure"
+  questions={[
+    {
+      id: "q1",
+      prompt: "តាមក្បួន Dependency Direction ក្នុង `apps/api` តើ Layer ណាដែលអនុញ្ញាតឱ្យសរសេរ SQLAlchemy / pgvector Queries?",
+      options: [
+        "apps/web/src/components/",
+        "apps/api/app/api/ (FastAPI Routers)",
+        "apps/api/app/repositories/",
+        "apps/api/app/schemas/"
+      ],
+      correctIndex: 2,
+      explanation: "Repository layer (`app/repositories/`) ជាអ្នកទទួលខុសត្រូវ Data Access តែមួយគត់។ Router និង Service ហៅ Repository តាម Dependency Injection។"
+    },
+    {
+      id: "q2",
+      prompt: "ហេតុអ្វី External AI Clients (OpenRouter, Docling, SentenceTransformers, S3) ត្រូវរុំទុកក្នុង `app/integrations/`?",
+      options: [
+        "ដើម្បីប្តូរ Provider ឬ Mock ក្នុង Unit Tests ងាយស្រួល ដោយមិនបាច់កែ Business Logic ក្នុង `app/services/`",
+        "ព្រោះ FastAPI ហាម import library ក្នុង `services/`",
+        "ដើម្បីរត់កូដ Python ក្នុង Browser",
+        "ដើម្បីជំនួស Alembic migrations"
+      ],
+      correctIndex: 0,
+      explanation: "ការរុំ External SDKs ក្នុង `integrations/` កាត់បន្ថយ Coupling, ជួយឱ្យ Services អាច Test បានលឿនជាមួយ Fakes និងងាយប្តូរ LLM/Storage providers។"
+    },
+    {
+      id: "q3",
+      prompt: "តើ Database Service ក្នុង `docker-compose.yml` គួរប្រើ Image ណាដើម្បីគាំទ្រ Vector Search ភ្លាមៗ?",
+      options: [
+        "postgres:16-alpine ដោយមិនបាច់ extension",
+        "pgvector/pgvector:pg16 រួមជាមួយ Alembic migration បើក `CREATE EXTENSION vector`",
+        "redis:7-alpine ជា Primary SQL database",
+        "minio/minio សម្រាប់ SQL joins"
+      ],
+      correctIndex: 1,
+      explanation: "Image `pgvector/pgvector:pg16` ភ្ជាប់មកជាមួយ pgvector binary រួចជាស្រេច ហើយ Alembic migration បើក extension និងបង្កើត HNSW index។"
+    }
+  ]}
+/>
+
+### សំណួរសម្ភាសន៍វិស្វករ (Technical Interview Questions)
+
+<Accordions>
+  <Accordion title="១. តើអ្នកបែងចែក API Contracts រវាង Pydantic Schemas (`schemas/`) និង SQLAlchemy Models (`models/`) ដោយសារអ្វី?">
+    ការបំបែក DTO Schemas ពី DB Models ការពារការលេចធ្លាយ Internal fields (ដូចជា `password_hash`, `embedding` vectors 1024-dim ឬ internal metadata) ទៅ Client និងអនុញ្ញាតឱ្យ Refactor Database Schema ដោយមិនបំបែក REST API contract។
+  </Accordion>
+  <Accordion title="២. តើអ្នករៀបចំ CI/CD Test Pyramid សម្រាប់ Monorepo នេះដូចម្តេច?">
+    ១) Fast Unit Tests លើ `services/` ដោយប្រើ Fake repositories, ២) Repository Integration Tests លើ Ephemeral Postgres+pgvector container (សាកល្បង HNSW + `published_version_id` filter), ៣) API Contract Tests លើ FastAPI `TestClient`, និង ៤) Scheduled/PR Ragas Evaluation regression gate។
+  </Accordion>
+</Accordions>
+
+---
+
+## 9. សេចក្តីសង្ខេប (Summary)
+
+- **Monorepo (`enterprise-faq-rag/`)** រក្សា Next.js Web, FastAPI Modular Monolith, Celery Workers និង Docker Infrastructure ឱ្យស៊ីសង្វាក់គ្នា។
+- **Layer Discipline** (`Router → Service → Repository → Database`) + `integrations/` wrappers ធ្វើឱ្យកូដងាយ Test, ងាយ Debug និងគ្មាន Circular Dependencies។
+- **Docker Compose + Alembic + S3 + Redis + pgvector** បង្កើតជា Environment ផលិតកម្មពេញលេញដែលអាចដំណើរការបានទាំង Local និង Production។
+- ត្រឡប់ទៅមើលប្លង់ស្ថាបត្យកម្ម៖ [End-to-End RAG System Architecture](/docs/10-production-rag/end-to-end-rag-system-architecture)។

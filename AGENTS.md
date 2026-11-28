@@ -39,6 +39,9 @@ Import these directly in MDX lessons (registered globally in `mdx-components.tsx
 | `CurriculumRoadmap` | All 12 modules with progress summary, filters, and lesson statuses | Uses `CURRICULUM_MODULES` + `localStorage` |
 | `CurriculumSidebarItem` | Custom Fumadocs sidebar item showing `Completed`/`Implemented`/`Planned` | Registered in `app/docs/layout.tsx` |
 | `LessonOutlineBanner` | Metadata banner for `Planned` / `In Progress` lesson outlines | `moduleLabel`, `status?`, `estimatedMinutes`, `prerequisites` |
+| `SystemArchitectureDiagram` | Interactive layered SVG+Motion Enterprise FAQ RAG architecture diagram | Flow filters (`overview`/`query`/`ingestion`) + node inspector |
+| `DatabaseERDiagram` | Interactive 12-table PostgreSQL + pgvector ER diagram | Clickable tables showing columns, relations & versioning notes |
+| `ProjectTreeExplorer` | Expandable `enterprise-faq-rag/` monorepo directory explorer | Expand/Collapse All + layer responsibility inspector |
 
 ## Curriculum Structure (`content/docs/`)
 

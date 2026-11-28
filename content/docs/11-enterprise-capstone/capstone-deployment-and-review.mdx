@@ -290,9 +290,9 @@ def handle_rag_query(query: str, role_hash: str) -> dict:
 <Accordions>
   <Accordion title="បើកមើលចម្លើយគំរូ (Worked Solutions)">
     **១. ការគណនា Monthly Cost៖**
-    - ថ្លៃដើម ១ Query (គ្មាន Cache): $\frac{2500 \times 0.15 + 300 \times 0.60}{10^6} = \frac{375 + 180}{10^6} = \$0.000555$
-    - សម្រាប់ 100,000 Queries (គ្មាន Cache): $100,000 \times 0.000555 = \$55.50$
-    - ជាមួយ Cache Hit $30\%$ ($1 - h = 0.70$): $\$55.50 \times 0.70 = \$38.85$ (សន្សំបាន $\$16.65$/ខែ)។
+    - ថ្លៃដើម ១ Query (គ្មាន Cache): $\frac{2500 \times 0.15 + 300 \times 0.60}{10^6} = \frac{375 + 180}{10^6} = 0.000555\text{ USD}$
+    - សម្រាប់ 100,000 Queries (គ្មាន Cache): $100,000 \times 0.000555 = 55.50\text{ USD}$
+    - ជាមួយ Cache Hit $30\%$ ($1 - h = 0.70$): $55.50 \times 0.70 = 38.85\text{ USD}$ (សន្សំបាន $16.65\text{ USD}$/ខែ)។
 
     **២. Incident Runbook (Faithfulness Drop ក្រោយ Index Swap)៖**
     1. **Mitigate ភ្លាមៗ (MTTR $\lt 1\text{ min}$)**: Atomic Swap Alias `kb_live` ត្រឡប់ទៅ `kb_v1` (Blue) វិញ។

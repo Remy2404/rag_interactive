@@ -6,6 +6,7 @@
     "latency-caching-and-cost-optimization",
     "security-pii-and-acl-filtering",
     "observability-tracing-and-feedback",
-    "scaling-index-updates-and-slas"
+    "scaling-index-updates-and-slas",
+    "end-to-end-rag-system-architecture"
   ]
 }

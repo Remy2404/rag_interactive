@@ -10,12 +10,15 @@ import { AnimatedExplainer } from "@/components/learning/AnimatedExplainer";
 import { ChunkingPlayground } from "@/components/learning/ChunkingPlayground";
 import { CosineSimilarityLab } from "@/components/learning/CosineSimilarityLab";
 import { CurriculumRoadmap } from "@/components/learning/CurriculumRoadmap";
+import { DatabaseERDiagram } from "@/components/learning/DatabaseERDiagram";
 import { EmbeddingPlot } from "@/components/learning/EmbeddingPlot";
 import { InteractiveQuiz } from "@/components/learning/InteractiveQuiz";
 import { LessonOutlineBanner } from "@/components/learning/LessonOutlineBanner";
 import { LessonProgress } from "@/components/learning/LessonProgress";
+import { ProjectTreeExplorer } from "@/components/learning/ProjectTreeExplorer";
 import { RAGPipelineExplorer } from "@/components/learning/RAGPipelineExplorer";
 import { StepDiagram } from "@/components/learning/StepDiagram";
+import { SystemArchitectureDiagram } from "@/components/learning/SystemArchitectureDiagram";
 import { TokenizationPlayground } from "@/components/learning/TokenizationPlayground";
 import { VectorPlayground } from "@/components/learning/VectorPlayground";
 import { VectorSearchPlayground } from "@/components/learning/VectorSearchPlayground";
@@ -36,12 +39,15 @@ export function getMDXComponents(components?: MDXComponents): MDXComponents {
     ChunkingPlayground,
     CosineSimilarityLab,
     CurriculumRoadmap,
+    DatabaseERDiagram,
     EmbeddingPlot,
     InteractiveQuiz,
     LessonOutlineBanner,
     LessonProgress,
+    ProjectTreeExplorer,
     RAGPipelineExplorer,
     StepDiagram,
+    SystemArchitectureDiagram,
     TokenizationPlayground,
     VectorPlayground,
     VectorSearchPlayground,

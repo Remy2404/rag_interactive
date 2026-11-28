@@ -39,8 +39,13 @@ interface StepDiagramProps {
   origin?: DataOrigin;
 }
 
-const NODE_WIDTH = 148;
-const NODE_HEIGHT = 60;
+const NODE_WIDTH = 172;
+const NODE_HEIGHT = 68;
+
+function scaleX(rawX: number): number {
+  // Expand default 760px-grid node spacing (16, 204, 392, 580) to spacious 920px grid (16, 254, 492, 730)
+  return 16 + ((rawX - 16) / 188) * 238;
+}
 
 function roleColor(role?: DiagramNode["role"]): string {
   switch (role) {
@@ -69,7 +74,8 @@ export function StepDiagram({
   const [speed, setSpeed] = useState<PlaybackSpeed>(1);
 
   const activeStep = steps[Math.min(stepIndex, Math.max(0, steps.length - 1))];
-  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  const scaledNodes = nodes.map((n) => ({ ...n, sx: scaleX(n.x) }));
+  const nodeMap = new Map(scaledNodes.map((n) => [n.id, n]));
 
   const handleNext = useCallback(() => {
     setIsPlaying(false);
@@ -124,10 +130,10 @@ export function StepDiagram({
       </header>
 
       <div className="p-4">
-        <div className="overflow-x-auto rounded-md border border-fd-border bg-fd-background p-2">
+        <div className="overflow-x-auto rounded-md border border-fd-border bg-fd-muted/20 p-3">
           <svg
-            viewBox="0 0 760 220"
-            className="h-auto w-full min-w-[560px]"
+            viewBox="0 0 920 200"
+            className="h-auto w-full min-w-[660px]"
             role="img"
             aria-label={`${title} — ${activeStep.title}`}
           >
@@ -137,22 +143,22 @@ export function StepDiagram({
                 viewBox="0 0 10 10"
                 refX="8"
                 refY="5"
-                markerWidth="6"
-                markerHeight="6"
+                markerWidth="5.5"
+                markerHeight="5.5"
                 orient="auto-start-reverse"
               >
-                <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor" className="text-fd-muted-foreground" />
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="currentColor" className="text-fd-muted-foreground" />
               </marker>
               <marker
                 id="rag-arrow-active"
                 viewBox="0 0 10 10"
                 refX="8"
                 refY="5"
-                markerWidth="6"
-                markerHeight="6"
+                markerWidth="5.5"
+                markerHeight="5.5"
                 orient="auto-start-reverse"
               >
-                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--rag-accent)" />
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--rag-accent)" />
               </marker>
             </defs>
 
@@ -161,12 +167,13 @@ export function StepDiagram({
               const toNode = nodeMap.get(edge.to);
               if (!fromNode || !toNode) return null;
               const isEdgeActive = activeStep.activeEdgeIds.includes(edge.id);
-              const x1 = fromNode.x + NODE_WIDTH;
+              const x1 = fromNode.sx + NODE_WIDTH;
               const y1 = fromNode.y + NODE_HEIGHT / 2;
-              const x2 = toNode.x - 4;
+              const x2 = toNode.sx - 4;
               const y2 = toNode.y + NODE_HEIGHT / 2;
               const midX = (x1 + x2) / 2;
-              const midY = (y1 + y2) / 2 - 10;
+              const midY = (y1 + y2) / 2 - 16;
+              const labelW = edge.label ? Math.max(40, edge.label.length * 6 + 12) : 0;
 
               return (
                 <g key={edge.id}>
@@ -176,7 +183,7 @@ export function StepDiagram({
                     x2={x2}
                     y2={y2}
                     stroke={isEdgeActive ? "var(--rag-accent)" : "var(--rag-border)"}
-                    strokeWidth={isEdgeActive ? 2.5 : 1.5}
+                    strokeWidth={isEdgeActive ? 2.2 : 1.4}
                     strokeDasharray={isEdgeActive ? undefined : "4 3"}
                     markerEnd={isEdgeActive ? "url(#rag-arrow-active)" : "url(#rag-arrow-muted)"}
                     animate={
@@ -187,20 +194,32 @@ export function StepDiagram({
                     transition={{ duration: 0.2 }}
                   />
                   {edge.label ? (
-                    <text
-                      x={midX}
-                      y={midY}
-                      textAnchor="middle"
-                      className="fill-fd-muted-foreground font-mono text-[10px]"
-                    >
-                      {edge.label}
-                    </text>
+                    <g opacity={isEdgeActive ? 1 : 0.75}>
+                      <rect
+                        x={midX - labelW / 2}
+                        y={midY - 9}
+                        width={labelW}
+                        height={16}
+                        rx={4}
+                        fill="var(--color-fd-background)"
+                        stroke="var(--rag-border)"
+                        strokeWidth={0.75}
+                      />
+                      <text
+                        x={midX}
+                        y={midY + 2.5}
+                        textAnchor="middle"
+                        className="fill-fd-muted-foreground font-mono text-[9.5px]"
+                      >
+                        {edge.label}
+                      </text>
+                    </g>
                   ) : null}
                 </g>
               );
             })}
 
-            {nodes.map((node) => {
+            {scaledNodes.map((node) => {
               const isActive = activeStep.activeNodeIds.includes(node.id);
               const accent = roleColor(node.role);
 
@@ -219,23 +238,23 @@ export function StepDiagram({
                   className="cursor-pointer"
                 >
                   <motion.rect
-                    x={node.x}
+                    x={node.sx}
                     y={node.y}
                     width={NODE_WIDTH}
                     height={NODE_HEIGHT}
                     rx={8}
-                    fill="var(--color-fd-card)"
+                    fill="var(--color-fd-background)"
                     stroke={isActive ? accent : "var(--rag-border)"}
                     strokeWidth={isActive ? 2.2 : 1.2}
                     animate={
                       prefersReducedMotion
                         ? undefined
-                        : { opacity: isActive ? 1 : 0.58 }
+                        : { opacity: isActive ? 1 : 0.6 }
                     }
                     transition={{ duration: 0.2 }}
                   />
                   <rect
-                    x={node.x}
+                    x={node.sx}
                     y={node.y}
                     width={5}
                     height={NODE_HEIGHT}
@@ -244,17 +263,17 @@ export function StepDiagram({
                     opacity={isActive ? 1 : 0.35}
                   />
                   <text
-                    x={node.x + 14}
-                    y={node.y + 25}
+                    x={node.sx + 14}
+                    y={node.y + 27}
                     className="fill-fd-foreground text-[12px] font-semibold"
                   >
                     {node.label}
                   </text>
                   {node.sublabel ? (
                     <text
-                      x={node.x + 14}
-                      y={node.y + 43}
-                      className="fill-fd-muted-foreground font-mono text-[10px]"
+                      x={node.sx + 14}
+                      y={node.y + 47}
+                      className="fill-fd-muted-foreground font-mono text-[9.5px]"
                     >
                       {node.sublabel}
                     </text>
