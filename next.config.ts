@@ -1,9 +1,10 @@
+import { createMDX } from "fumadocs-mdx/next";
 import type { NextConfig } from "next";
 
+const withMDX = createMDX();
+
 const nextConfig: NextConfig = {
-  /* config options here */
-  cacheComponents: true,
-  partialPrefetching: true,
+  reactStrictMode: true,
   turbopack: {
     rules: {
       "*.css": {
@@ -14,4 +15,4 @@ const nextConfig: NextConfig = {
   },
 };
 
-export default nextConfig;
+export default withMDX(nextConfig);

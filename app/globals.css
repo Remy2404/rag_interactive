@@ -1,26 +1,100 @@
 @import "tailwindcss";
+@import "fumadocs-ui/css/neutral.css";
+@import "fumadocs-ui/css/preset.css";
+@import "katex/dist/katex.css";
+@import "mafs/core.css";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --font-sans: var(--font-inter), var(--font-khmer), system-ui, -apple-system, sans-serif;
+  --font-mono: var(--font-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Semantic learning grammar tokens (WCAG 2.2 AA tuned) */
+  --rag-surface: var(--color-fd-card);
+  --rag-surface-subtle: var(--color-fd-muted);
+  --rag-border: var(--color-fd-border);
+  --rag-text: var(--color-fd-foreground);
+  --rag-text-muted: var(--color-fd-muted-foreground);
+
+  --rag-accent: #1d4ed8;
+  --rag-accent-soft: rgba(29, 78, 216, 0.1);
+  --rag-query: #0f766e;
+  --rag-query-soft: rgba(15, 118, 110, 0.12);
+  --rag-doc: #b45309;
+  --rag-doc-soft: rgba(180, 83, 9, 0.12);
+  --rag-match: #15803d;
+  --rag-match-soft: rgba(21, 128, 61, 0.12);
+  --rag-warn: #b91c1c;
+  --rag-warn-soft: rgba(185, 28, 28, 0.12);
+}
+
+.dark {
+  --rag-accent: #60a5fa;
+  --rag-accent-soft: rgba(96, 165, 250, 0.14);
+  --rag-query: #2dd4bf;
+  --rag-query-soft: rgba(45, 212, 191, 0.14);
+  --rag-doc: #fbbf24;
+  --rag-doc-soft: rgba(251, 191, 36, 0.14);
+  --rag-match: #4ade80;
+  --rag-match-soft: rgba(74, 222, 128, 0.14);
+  --rag-warn: #f87171;
+  --rag-warn-soft: rgba(248, 113, 113, 0.14);
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --font-sans: var(--font-inter), var(--font-khmer), system-ui, sans-serif;
+  --font-mono: var(--font-mono), ui-monospace, monospace;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
-}
-
+/* Ensure Khmer + Latin editorial readability without clipping diacritics */
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-sans);
+  line-height: 1.75;
+}
+
+.prose :where(p, li, td, blockquote) {
+  line-height: 1.8;
+}
+
+.prose :where(h1, h2, h3, h4) {
+  line-height: 1.4;
+  letter-spacing: -0.01em;
+}
+
+/* Mafs light/dark synchronization with textbook surfaces */
+.MafsView {
+  --mafs-bg: var(--color-fd-card);
+  --mafs-fg: var(--color-fd-foreground);
+  --mafs-origin-color: var(--color-fd-muted-foreground);
+  --mafs-line-color: var(--color-fd-border);
+  --grid-line-subdivision-color: rgba(120, 120, 128, 0.14);
+  --mafs-blue: var(--rag-accent);
+  --mafs-green: var(--rag-query);
+  --mafs-orange: var(--rag-doc);
+  --mafs-red: var(--rag-warn);
+  --mafs-violet: #7c3aed;
+  border-radius: 0.5rem;
+  border: 1px solid var(--rag-border);
+}
+
+.dark .MafsView {
+  --grid-line-subdivision-color: rgba(200, 200, 220, 0.1);
+  --mafs-violet: #a78bfa;
+}
+
+/* KaTeX overflow safety on narrow viewports */
+.katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-block: 0.5rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

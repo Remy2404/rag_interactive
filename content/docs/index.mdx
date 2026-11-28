@@ -1,0 +1,43 @@
+---
+title: RAG Engineering Curriculum
+description: ផែនទីកម្មវិធីសិក្សា RAG Academy ពីមូលដ្ឋានគ្រឹះរហូតដល់ប្រព័ន្ធផលិតកម្ម (Production RAG)
+---
+
+# RAG Engineering Curriculum (Zero to Advanced)
+
+សូមស្វាគមន៍មកកាន់ **RAG Academy** — សៀវភៅសិក្សាអន្តរកម្មសម្រាប់វិស្វករ AI ដែលចង់យល់ជ្រៅអំពី **Retrieval-Augmented Generation (RAG)** ចាប់ពីគណិតវិទ្យាមូលដ្ឋាន រហូតដល់ការរចនាប្រព័ន្ធស្វែងរកកម្រិត Production។
+
+<Callout type="info" title="ស្ថានភាពកម្មវិធីសិក្សា (Curriculum Status)">
+  មេរៀនដំបូង (Flagship Lesson) ស្តីពី **Embeddings & Cosine Similarity** ត្រូវបានបញ្ចប់ពេញលេញទាំងទ្រឹស្តី រូបភាពអន្តរកម្ម កូដ Python និងសំណួរវាយតម្លៃ។ មេរៀនបន្ទាប់ត្រូវបានគ្រោងទុកក្នុងតារាងខាងក្រោម ហើយប្រើប្រាស់ Component ដែលបានសាកល្បងរួចនៅក្នុង Platform នេះ។
+</Callout>
+
+## ផែនទីមេរៀន (Course Roadmap)
+
+| Module | Lesson | Status | Key Interactive Lab |
+|---|---|---|---|
+| **01. Foundations** | [Embeddings និង Cosine Similarity](/docs/foundations/embeddings-and-cosine-similarity) | **Implemented** | `EmbeddingPlot`, `VectorPlayground`, `CosineSimilarityLab` |
+| **01. Foundations** | End-to-End RAG Architecture | Planned | `RAGPipelineExplorer`, `StepDiagram` |
+| **02. Text Processing** | Tokenization & Multilingual UTF-8 Pitfalls | Planned | `TokenizationPlayground` |
+| **02. Text Processing** | Document Chunking & Overlap Strategies | Planned | `ChunkingPlayground` |
+| **03. Vector Retrieval** | Cosine vs Dot Product vs Euclidean & HNSW | Planned | `VectorSearchPlayground` |
+| **04. Production RAG** | Hybrid Search (BM25 + Dense), Reranking & Evaluation | Planned | `RAGPipelineExplorer`, `InteractiveQuiz` |
+
+---
+
+## មន្ទីរពិសោធន៍រួម (Shared Component Preview)
+
+ខាងក្រោមនេះគឺជាគំរូនៃ Playground ដែលបានបង្កើតរួចសម្រាប់មេរៀនបន្តបន្ទាប់ (ប្រើប្រាស់ទិន្នន័យ **Simulated Toy Data** សម្រាប់ការបង្ហាញ):
+
+### 1. RAG Pipeline Explorer
+
+<RAGPipelineExplorer />
+
+### 2. Tokenization & Chunking Playgrounds
+
+<TokenizationPlayground />
+
+<ChunkingPlayground />
+
+### 3. Vector Search Metric Comparator
+
+<VectorSearchPlayground />
